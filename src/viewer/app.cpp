@@ -37,6 +37,7 @@
 #include <viewer/camera_transition.hpp>
 #include <viewer/dynamic_render_scale.hpp>
 #include <viewer/project_fs.hpp>
+#include <viewer/scene_present_gate.hpp>
 #include <viewer/viewer_connection.hpp>
 
 #include <imgui.h>
@@ -523,6 +524,25 @@ struct App::Impl {
     void tickCameraTransition();
     void processCommands();
     void publishPresentedFrame();
+
+    /// Boolean-cut pipeline snapshot for the "scene is finished" gates (headless
+    /// screenshot, embed ScenePresented). See scene_present_gate.hpp.
+    [[nodiscard]] BooleanCutStatus booleanCutStatus() const {
+        const auto session_phase = build_controller_.session().phase();
+        return BooleanCutStatus{
+            .enabled = cfg.boolean_cut,
+            .cut_uploaded = cut_uploaded,
+            .cut_upload_pending = cut_scene && !cut_uploaded && cut_renderer.uploadError().empty(),
+            .build_in_progress = build_controller_.inProgress() ||
+                                 session_phase == BuildPhase::Stale ||
+                                 session_phase == BuildPhase::ResolvedReady,
+            .rebuild_pending = build_controller_.pendingCutRebuild(),
+            .built_start_deg = build_controller_.cutBuiltStartDeg(),
+            .built_end_deg = build_controller_.cutBuiltEndDeg(),
+            .committed_start_deg = cfg.angle_cut_start_deg,
+            .committed_end_deg = cfg.angle_cut_end_deg,
+        };
+    }
 
     static void initCb(void *user) { static_cast<Impl *>(user)->onInit(); }
     static void frameCb(void *user) { static_cast<Impl *>(user)->onFrame(); }
@@ -1918,6 +1938,17 @@ void App::Impl::publishPresentedFrame() {
     if (!cfg.connection || !scene || !scene_uploaded || !camera_framed) {
         return;
     }
+    // With the Boolean cut enabled the base scene is drawn first with the shader
+    // discard, and the capped cut bake replaces it a few frames later. Hold the
+    // announcement (and, by returning before last_published_camera_ is set, any
+    // CameraChanged) until the frame just rendered drew the settled cut scene, so
+    // an embedding host does not fade into the interim preview and then see it
+    // pop. If the cut has stalled (failed build/upload, nothing in flight) the
+    // base frame is announced instead: a host left waiting forever is worse than
+    // a shader-cut view.
+    if (!scene_presented_ && !scenePresentable(booleanCutStatus(), last_shown_cut)) {
+        return;
+    }
     if (!scene_presented_) {
         cfg.connection->publish(events::ScenePresented{camera});
         scene_presented_ = true;
@@ -2915,10 +2946,7 @@ void App::Impl::onFrame() {
     // Gate the export on the cut bake being resident and matching the committed
     // angle so headless renders capture the finished Boolean-cut scene, not the
     // interim preview. (No-op when boolean_cut is off — nothing to wait for.)
-    const bool cut_settled =
-        !cfg.boolean_cut || (cut_uploaded && !build_controller_.pendingCutRebuild() &&
-                             build_controller_.cutBuiltStartDeg() == cfg.angle_cut_start_deg &&
-                             build_controller_.cutBuiltEndDeg() == cfg.angle_cut_end_deg);
+    const bool cut_settled = booleanCutSettled(booleanCutStatus());
 
     // A headless screenshot has no UI to surface a stuck build: without this
     // check, a missing/unresolvable config or geometry key (or a project/build
