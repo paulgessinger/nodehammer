@@ -193,12 +193,16 @@ test-command = "pytest {project}/tests/python -q"
 # one the wheel's graph contains: the other five are the viewer's, and the wheel
 # builds with viewer=False. See recipes/cli11/conanfile.py for why it is vendored
 # at all. Keep the version in step with conanfile.py, the Justfile and ci/build.sh.
+#
+# cibuildwheel also exports the wheel environment during before-all. The wheel
+# toolchain is an output of conan install. Keep it out of dependency builds
+# and their CMake compiler probes, which use each package's own toolchain.
 before-all = [
     "dnf install -y ccache",
     "python3 -m pip install conan==2.30.0",
     "conan profile detect --force",
     "conan export {project}/recipes/cli11 --version=2.7.2",
-    "python3 {project}/ci/conan-cache.py {project} -of /tmp/conan -s build_type=Release -s:a compiler.cppstd=23 --build=missing",
+    "env -u CMAKE_TOOLCHAIN_FILE python3 {project}/ci/conan-cache.py {project} -of /tmp/conan -s build_type=Release -s:a compiler.cppstd=23 --build=missing",
 ]
 
 # cibuildwheel copies the project into the container *without* .git, so
@@ -226,10 +230,11 @@ CMAKE_ARGS = "-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=c
 # version step can call it, and `just` already builds wheels through it.
 # The cli11 export is the Linux list's, for the same reason and against the same
 # CONAN_HOME -- uvx gives each invocation a fresh environment, not a fresh cache.
+# As on Linux, only the wheel build should see its generated toolchain.
 before-all = [
     "uvx --from conan==2.30.0 conan profile detect --force",
     "uvx --from conan==2.30.0 conan export {project}/recipes/cli11 --version=2.7.2",
-    "uv run --no-project --with conan==2.30.0 python {project}/ci/conan-cache.py {project} -of /tmp/nh-conan -s build_type=Release -s:a compiler.cppstd=23 -s os.version=13.3 --build=missing",
+    "env -u CMAKE_TOOLCHAIN_FILE uv run --no-project --with conan==2.30.0 python {project}/ci/conan-cache.py {project} -of /tmp/nh-conan -s build_type=Release -s:a compiler.cppstd=23 -s os.version=13.3 --build=missing",
 ]
 
 [tool.cibuildwheel.macos.environment]
