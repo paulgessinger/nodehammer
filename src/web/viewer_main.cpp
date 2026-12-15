@@ -175,14 +175,13 @@ __attribute__((used)) int nh_viewer_start(const char *opts_json) {
         cfg.connection = nodehammer::viewer::makeWebEmbedConnection();
     }
 
-    std::string archiveUrl;
     bool lock = true; // viewer-mode publications are content-locked by default
-    readField(j, "archive", archiveUrl);
+    readField(j, "archive", cfg.web_archive_url);
     readField(j, "lock", lock);
 
     nodehammer::viewer::App::Handle application(cfg);
 
-    if (!archiveUrl.empty()) {
+    if (!cfg.web_archive_url.empty()) {
         // Viewer mode: fetch the .nhproj bytes; the callback installs a Remote,
         // content-locked project. The App runs with its empty working set until the
         // archive lands (a brief loading state). `lock` rides along in userData.
@@ -206,7 +205,7 @@ __attribute__((used)) int nh_viewer_start(const char *opts_json) {
             std::fprintf(stderr, "viewer: failed to fetch archive (HTTP %d)\n", f->status);
             emscripten_fetch_close(f);
         };
-        emscripten_fetch(&attr, archiveUrl.c_str());
+        emscripten_fetch(&attr, cfg.web_archive_url.c_str());
     } else if (cfg.presentation != nodehammer::viewer::PresentationMode::Surface) {
         // Application mode (no sidecar-provided archive): the App keeps its
         // eagerly-allocated empty working set. Kick an async IndexedDB restore so a

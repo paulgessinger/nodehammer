@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <sstream>
 
 namespace nodehammer::viewer {
@@ -176,7 +177,37 @@ void readCullOverride(const toml::table &tbl, std::string_view key, CullOverride
     }
 }
 
+// FNV-1a 64-bit as 16 hex characters.
+std::string contentHashHex(std::span<const std::byte> bytes) {
+    std::uint64_t h = 0xcbf29ce484222325ULL;
+    for (const std::byte b : bytes) {
+        h ^= static_cast<std::uint64_t>(std::to_integer<unsigned char>(b));
+        h *= 0x00000100000001B3ULL;
+    }
+    return std::format("{:016x}", h);
+}
+
 } // namespace
+
+std::string publishedArchiveName(std::span<const std::byte> bytes) {
+    return "project." + contentHashHex(bytes) + ".nhproj";
+}
+
+std::string viewerConfigStateKey(std::string_view archive_url) {
+    if (archive_url.empty()) {
+        return "viewer-state.toml"; // native and web app keep their existing state
+    }
+    // The shell resolves the archive URL independently of page camera controls.
+    // Keep the URL itself (including any signed query) out of localStorage.
+    return "viewer-state." + contentHashHex(std::as_bytes(std::span{archive_url})) + ".toml";
+}
+
+bool canSaveViewerState(const Config &cfg, bool camera_framed) {
+    // Leaving a publication during fetch or tessellation must never save the
+    // empty scene's camera as the starting pose for the next visit.
+    return cfg.presentation != PresentationMode::Surface &&
+           (cfg.web_archive_url.empty() || camera_framed);
+}
 
 ViewerConfigState viewerConfigStateFrom(const Config &cfg, const Camera &camera) {
     ViewerConfigState state;
