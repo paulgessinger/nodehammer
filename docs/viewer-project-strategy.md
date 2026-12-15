@@ -280,6 +280,11 @@ not a scratchpad:
   reproduces the **content** only when it is URL-reachable (a sidecar/remote archive) —
   so "share my screen" is intrinsically a viewer-mode capability and closes the
   authoring→publishing loop.
+- The interactive web viewer stores the camera, view settings, panel visibility,
+  and sync preferences separately for each resolved archive URL. This keeps the
+  app's saved view and project selection intact when visiting a publication on
+  the same origin. A publication waits for the first framed scene before saving
+  or syncing its view. Dock layout and render quality remain shared.
 - **Publish package** emits a self-contained static folder (`viewer.html` + the three
   runtime pairs + `nh_manifest.json` + `project.<hash>.nhproj`), droppable on any
   static host with zero server code (§6.6). Web app-mode publish fetches its own

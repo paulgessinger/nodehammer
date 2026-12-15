@@ -6,6 +6,28 @@
 
 using namespace nodehammer::viewer;
 
+TEST_CASE("published archives keep independent viewer settings on a shared origin") {
+    const std::string cld = "https://example.org/cld/scene.nhproj?token=private";
+    const std::string idea = "https://example.org/idea/scene.nhproj?token=private";
+    const auto key = viewerConfigStateKey(cld);
+    CHECK(viewerConfigStateKey("") == "viewer-state.toml");
+    CHECK(key != viewerConfigStateKey(""));
+    CHECK(key != viewerConfigStateKey(idea));
+    CHECK(key == viewerConfigStateKey(cld));
+    CHECK(key.find("private") == std::string::npos);
+    CHECK(publishedArchiveName({}) == "project.cbf29ce484222325.nhproj");
+}
+
+TEST_CASE("a publication only saves a view once its camera is framed") {
+    Config cfg;
+    CHECK(canSaveViewerState(cfg, false)); // app can save selection before a build
+    cfg.web_archive_url = "https://example.org/cld/scene.nhproj";
+    CHECK_FALSE(canSaveViewerState(cfg, false));
+    CHECK(canSaveViewerState(cfg, true));
+    cfg.presentation = PresentationMode::Surface;
+    CHECK_FALSE(canSaveViewerState(cfg, true));
+}
+
 TEST_CASE("viewer config state round-trips through TOML") {
     Config cfg;
     cfg.cull = CullOverride::ForceNoCull;

@@ -150,13 +150,13 @@ std::string makeScreenshotFilename() {
 
 } // namespace
 
-constexpr const char *kViewerConfigStateKey = "viewer-state.toml";
 constexpr const char *kRenderQualityStateKey = "viewer-render-quality.toml";
 constexpr const char *kImGuiStateKey = "imgui.ini";
 constexpr double kPersistenceSaveIntervalSeconds = 1.0;
 
 struct App::Impl {
     Config cfg;
+    const std::string viewer_state_key = viewerConfigStateKey(cfg.web_archive_url);
     bool launch_had_initial_camera{false};
     bool quit{false};
 
@@ -434,10 +434,8 @@ struct App::Impl {
     void applyStartupOverrides();
     void loadImGuiState();
     [[nodiscard]] std::string currentViewerConfigStateToml() const;
-    /// Write the viewer config state (incl. the active root selection) to
-    /// persistent storage immediately, bypassing the throttled/exit save. Called
-    /// on selection change so a reload reproduces it even if no later frame saves.
-    void persistViewerConfigStateNow();
+    /// Root selection changes force an immediate save, bypassing the throttle.
+    void persistViewerConfigState(bool force);
     void loadRenderQualityState();
     [[nodiscard]] std::string currentRenderQualityStateToml() const;
     void savePersistentState(bool force);
@@ -554,7 +552,7 @@ void App::Impl::loadViewerConfigState() {
     if (cfg.presentation == PresentationMode::Surface) {
         return; // the host owns all state; never read localStorage
     }
-    auto bytes = platform_->loadPersistentText(kViewerConfigStateKey);
+    auto bytes = platform_->loadPersistentText(viewer_state_key);
     if (!bytes || bytes->empty()) {
         return;
     }
@@ -623,13 +621,15 @@ std::string App::Impl::currentViewerConfigStateToml() const {
     return viewerConfigStateToToml(state);
 }
 
-void App::Impl::persistViewerConfigStateNow() {
-    if (cfg.presentation == PresentationMode::Surface) {
+void App::Impl::persistViewerConfigState(bool force) {
+    if (!canSaveViewerState(cfg, camera_framed)) {
         return;
     }
-    const std::string s = currentViewerConfigStateToml();
-    platform_->savePersistentText(kViewerConfigStateKey, s);
-    last_saved_viewer_config_state = s;
+    const std::string viewer_state = currentViewerConfigStateToml();
+    if (force || viewer_state != last_saved_viewer_config_state) {
+        platform_->savePersistentText(viewer_state_key, viewer_state);
+        last_saved_viewer_config_state = viewer_state;
+    }
 }
 
 void App::Impl::loadRenderQualityState() {
@@ -663,11 +663,7 @@ void App::Impl::savePersistentState(bool force) {
         return;
     }
 
-    const std::string viewer_state = currentViewerConfigStateToml();
-    if (force || viewer_state != last_saved_viewer_config_state) {
-        platform_->savePersistentText(kViewerConfigStateKey, viewer_state);
-        last_saved_viewer_config_state = viewer_state;
-    }
+    persistViewerConfigState(force);
 
     // Bench mode intentionally overrides quality at runtime (fixed scale, no
     // dynamic scaling/cap). Keep those transient overrides out of persisted
@@ -1888,8 +1884,8 @@ std::string App::Impl::browserUrlStateQuery(bool include_view, bool include_came
 
 void App::Impl::syncBrowserUrl() const {
     if constexpr (platform::kIsWeb) {
-        if (cfg.presentation == PresentationMode::Surface) {
-            return; // the host page owns window.location
+        if (!canSaveViewerState(cfg, camera_framed)) {
+            return;
         }
         const std::string state_query =
             browserUrlStateQuery(ui_state.url_sync_view, ui_state.url_sync_camera);
@@ -1898,7 +1894,7 @@ void App::Impl::syncBrowserUrl() const {
 }
 
 void App::Impl::tickUrlSync() {
-    if (!platform::kIsWeb || cfg.presentation == PresentationMode::Surface ||
+    if (!platform::kIsWeb || !canSaveViewerState(cfg, camera_framed) ||
         !ui_state.url_sync_continuous) {
         return;
     }
@@ -2034,17 +2030,6 @@ void App::Impl::addProjectPath(const std::filesystem::path &path) {
 }
 
 namespace {
-/// FNV-1a 64-bit content hash as 16 hex chars, for the published archive filename
-/// (`project.<hash>.nhproj`) so republishing yields a new name → free cache-bust.
-std::string contentHashHex(std::span<const std::byte> bytes) {
-    std::uint64_t h = 0xcbf29ce484222325ULL;
-    for (const std::byte b : bytes) {
-        h ^= static_cast<std::uint64_t>(std::to_integer<unsigned char>(b));
-        h *= 0x00000100000001B3ULL;
-    }
-    return std::format("{:016x}", h);
-}
-
 std::vector<std::byte> stringToBytes(std::string_view s) {
     std::vector<std::byte> out(s.size());
     std::memcpy(out.data(), s.data(), s.size());
@@ -2314,8 +2299,10 @@ void App::Impl::applyPersistedRootKeyOverride() {
 }
 
 bool App::Impl::webAppModeProject() const {
-    // Surface mode never persists to IDB — the host page owns all state.
-    if (!platform::kIsWeb || cfg.presentation == PresentationMode::Surface) {
+    // A publication starts with an empty bag while its remote archive loads.
+    // Even then it must leave the app's IndexedDB project alone.
+    if (!platform::kIsWeb || cfg.presentation == PresentationMode::Surface ||
+        !cfg.web_archive_url.empty()) {
         return false;
     }
     // The working set persists in application mode (Empty scratch or a Local
@@ -2397,7 +2384,7 @@ void App::Impl::onProjectBlobLoaded(std::span<const std::byte> bytes) {
 }
 
 void App::Impl::stashPersistedRootKeys() {
-    auto bytes = platform_->loadPersistentText(kViewerConfigStateKey);
+    auto bytes = platform_->loadPersistentText(viewer_state_key);
     if (!bytes || bytes->empty()) {
         return;
     }
@@ -2430,7 +2417,7 @@ void App::Impl::publishPackage() {
         return;
     }
     auto archive_bytes = ar->serialize();
-    const std::string name = "project." + contentHashHex(archive_bytes) + ".nhproj";
+    const std::string name = publishedArchiveName(archive_bytes);
     // A minimal sidecar: index.html fetches nh_manifest.json → viewer mode.
     const std::string sidecar = "{\n  \"archive\": \"" + name + "\",\n  \"lock\": true\n}\n";
     package_ws_ = ZipWorkingSet::create();
@@ -2912,11 +2899,11 @@ void App::Impl::onFrame() {
     };
     ui_actions.select_config_key = [this](std::string key) {
         build_controller_.setRootConfigKey(std::move(key));
-        persistViewerConfigStateNow(); // eager localStorage write; survives reload
+        persistViewerConfigState(true); // eager localStorage write; survives reload
     };
     ui_actions.select_geometry_key = [this](std::string key) {
         build_controller_.setRootGeometryKey(std::move(key));
-        persistViewerConfigStateNow();
+        persistViewerConfigState(true);
     };
     ui_actions.remove_key = [this](std::string key) { removeProjectKey(key); };
     ui_actions.move_key = [this](std::string from_key, std::string dest_dir_key) {

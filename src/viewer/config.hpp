@@ -59,6 +59,8 @@ struct Config {
     std::shared_ptr<ViewerConnection> connection;
     std::optional<Camera> initial_camera;
     ConfigStartupOverrides startup_overrides;
+    /// Resolved before the asynchronous fetch, even for unlocked publications.
+    std::string web_archive_url;
 };
 
 } // namespace nodehammer::viewer

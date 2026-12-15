@@ -4,7 +4,9 @@
 #include <viewer/config.hpp>
 #include <viewer/render_quality.hpp>
 
+#include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -38,6 +40,9 @@ struct ViewerConfigState {
     std::string root_geometry_key;
 };
 
+[[nodiscard]] std::string publishedArchiveName(std::span<const std::byte> bytes);
+[[nodiscard]] std::string viewerConfigStateKey(std::string_view archive_url);
+[[nodiscard]] bool canSaveViewerState(const Config &cfg, bool camera_framed);
 [[nodiscard]] ViewerConfigState viewerConfigStateFrom(const Config &cfg, const Camera &camera);
 void applyViewerConfigState(const ViewerConfigState &state, Config &cfg, Camera *camera);
 void applyViewerStartupOverrides(const ConfigStartupOverrides &overrides, Config &cfg,
