@@ -452,12 +452,10 @@ struct App::Impl {
     // throttle to a low rate, or hold a cached still. Computed identically at
     // three sites in render()/onFrame(); centralized here.
     [[nodiscard]] bool jobsRunning() const {
-        const auto session_phase = build_controller_.session().phase();
-        return !ibl_baker_.installed() || build_controller_.inProgress() ||
-               (scene && !scene_uploaded && scene_renderer.uploadError().empty()) ||
-               (cut_scene && !cut_uploaded && cut_renderer.uploadError().empty()) ||
-               build_controller_.pendingCutRebuild() || session_phase == BuildPhase::Stale ||
-               session_phase == BuildPhase::ResolvedReady;
+        const auto cut = booleanCutStatus();
+        return !ibl_baker_.installed() || cut.build_in_progress || cut.cut_upload_pending ||
+               cut.rebuild_pending ||
+               (scene && !scene_uploaded && scene_renderer.uploadError().empty());
     }
 
     void updateCameraInput();
@@ -1926,7 +1924,9 @@ void App::Impl::processCommands() {
     }
     for (const auto &command : commands) {
         if (const auto *set = std::get_if<commands::SetCamera>(&command)) {
-            setCameraPose(set->pose, set->animate);
+            // A host may send its initial pose after the base is framed but
+            // before the cut is ready. Present that pose in full on first draw.
+            setCameraPose(set->pose, set->animate && scene_presented_);
         } else if (const auto *get = std::get_if<commands::GetCamera>(&command)) {
             cfg.connection->publish(events::CameraResponse{get->request_id, camera});
         }
@@ -2580,14 +2580,6 @@ void App::Impl::onFrame() {
     // heartbeat (jobs running) or skip it entirely (truly idle).
     const bool idle = shouldThrottleIdle();
 
-    // A screenshot export must keep the frame loop running at full rate (it spans
-    // several render frames plus an async readback), so it bypasses every idle /
-    // pause / fps-cap gate below. A *pending* startup screenshot counts too —
-    // otherwise an unfocused/backgrounded window would park at the idle gate
-    // before the loop ever reaches the trigger.
-    const bool exporting = exporter_.active();
-    const bool keep_loop_awake = exporting || startup_screenshot_pending;
-
     // Procedural IBL bake — debounce, dirty-track, bake, install. Runs at the
     // top of onFrame (before the swapchain pass that draws the scene) because a
     // bake pass can't be issued from inside that pass; same-frame ordering is
@@ -2622,6 +2614,14 @@ void App::Impl::onFrame() {
         benchFrame();
         return;
     }
+
+    // A failed cut can clear the last job during poll(). Give an idle host
+    // one frame to receive the fallback, even if the base was already drawn.
+    const bool present_fallback = cfg.connection && !scene_presented_ && scene_uploaded &&
+                                  camera_framed && booleanCutStalled(booleanCutStatus());
+    // Screenshot exports span several frames and must also bypass idle gates.
+    const bool exporting = exporter_.active();
+    const bool keep_loop_awake = exporting || startup_screenshot_pending || present_fallback;
 
     // Idle gate, with a dynamic cadence based on whether there's
     // anything that wants visible progress. Two cases:

@@ -370,6 +370,11 @@ endif()
 # executable rather than a case in the suite because it is a *link*
 # configuration, and one binary cannot have two.
 if(EMSCRIPTEN)
+    if(NODEHAMMER_WITH_VIEWER)
+        add_test(NAME nodehammer_web_shell
+            COMMAND "${NODEHAMMER_NODE_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/viewer/test_web_shell.js")
+    endif()
     add_executable(nodehammer_wasm_lua_smoke wasm_lua_smoke.cpp)
     target_link_libraries(nodehammer_wasm_lua_smoke PRIVATE nodehammer_lib)
     # Deliberately not nh_apply_emscripten_exe_options: that is the helper that

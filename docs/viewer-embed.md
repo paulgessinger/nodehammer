@@ -50,7 +50,7 @@ controls).
 
 | type | when | payload |
 |---|---|---|
-| `nh:ScenePresented` | **exactly once**, after the scene build finished, its meshes were uploaded to the GPU, **and the first frame showing them has been rendered**. Not at runtime init and not when the build merely completes. With the Boolean cut enabled (`booleanCut=1`) it fires only once the baked, capped cut scene is the one drawn — not on the interim shader-cut preview of the uncut base scene — unless the cut bake fails, in which case it fires on the base scene instead of never. | `{ type: 'nh:ScenePresented', camera }` — the pose that first frame was drawn with (after auto-framing and the URL camera, if any). |
+| `nh:ScenePresented` | **Exactly once**, after the first rendered scene frame. With `booleanCut=1`, the viewer waits for a frame showing the finished, capped cut. If the cut fails to build or upload, the viewer announces the shader preview instead. | `{ type: 'nh:ScenePresented', camera }` — the pose used to draw that frame, including any camera supplied before presentation. |
 | `nh:CameraChanged` | whenever the pose differs from the last one posted, throttled to **10 Hz** (one post per 100 ms at most; the final pose after a gesture is always delivered). Never before `nh:ScenePresented`. | `{ type: 'nh:CameraChanged', camera }` |
 | `nh:CameraResponse` | Immediately in reply to `nh:GetCamera`, after initial readiness. | `{ type: 'nh:CameraResponse', requestId, camera }` |
 
@@ -214,11 +214,10 @@ its wire protocol. Animated commands start a 0.4-second transition measured from
 command execution, and mouse/scroll/gesture input cancels it.
 
 `ScenePresented` follows the first rendered frame after scene framing (including
-reframing after a rebuild). With `Config::boolean_cut` on, that frame must also
-draw the settled Boolean-cut bake (resident, no rebuild queued, built at the
-committed angle — the same test the headless screenshot waits on); if the cut
-stalls with nothing left in flight (failed bake or upload), the base frame is
-announced instead. `CameraChanged` is never published before it. `CameraChanged` reports subsequent presented poses.
+reframing after a rebuild). With `Config::boolean_cut` on, the viewer waits until
+the cut matches the committed angles, no rebuild is queued and a frame shows
+the cut. A failed cut build or upload falls back to the base scene.
+`CameraChanged` reports subsequent presented poses.
 The mailbox coalesces consecutive camera changes to the latest pose, preserving
 responses and scene events in order. It has one event consumer; adapters own
 client fan-out and map request IDs to their clients. Commands and responses are
