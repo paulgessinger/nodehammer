@@ -84,9 +84,7 @@ endif()
 # Dependencies.cmake so FetchContent targets inherit it. The matching conan
 # profile flags cover conan-built deps (catch2 etc.) — the two must agree.
 if(EMSCRIPTEN)
-    # Native wasm exceptions. Modern emscripten (>= 4.0) defaults to the
-    # try_table/throw_ref instructions; the old WASM_LEGACY_EXCEPTIONS knob has
-    # been removed, so just request -fwasm-exceptions and rely on the default.
+    # Keep the SDK's default exception encoding for the bundled Node 22 runtime.
     add_compile_options(-fwasm-exceptions)
     add_link_options(-fwasm-exceptions)
 endif()
@@ -849,7 +847,13 @@ if(NODEHAMMER_WITH_VIEWER)
         nh_add_viewer_lib(nodehammer_viewer_wgpu  sokol_wgpu  SOKOL_WGPU)
         nh_add_viewer_exe(nodehammer-gles3 nodehammer_viewer_gles3)
         nh_add_viewer_exe(nodehammer-wgpu  nodehammer_viewer_wgpu)
-        target_link_options(nodehammer-wgpu PRIVATE "--use-port=emdawnwebgpu")
+        # A dependent port loads our bindings after Dawn. A plain --js-library
+        # runs before ports, so Dawn would silently replace the overrides.
+        target_link_options(nodehammer-wgpu PRIVATE
+            "--use-port=${CMAKE_CURRENT_SOURCE_DIR}/cmake/nodehammer_webgpu_port.py")
+        set_property(TARGET nodehammer-wgpu APPEND PROPERTY LINK_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/nodehammer_webgpu_port.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/web/webgpu_bindings.js")
 
         # Headless compute module for the viewer's Web Worker: tessellation +
         # wedge cut off the main thread, no sokol/GL. Links the pipeline core

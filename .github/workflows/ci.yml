@@ -283,6 +283,10 @@ jobs:
           path: ~/emsdk-stable/upstream/emscripten/cache
           key: emscripten-cache-5.0.6-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', 'profiles/emscripten', 'conanfile.py') }}-${{ github.run_id }}
 
+      - name: Check WebGPU dynamic-offset bindings
+        if: matrix.kind == 'wasm'
+        run: node scripts/check_webgpu_bindings.js build/emscripten/Release/nodehammer-wgpu.js
+
       # Closure runs only in this configuration, so this is the only place a
       # renamed-away or never-exported `Module['x']` can be seen. The failure it
       # guards against is silent: the property is simply undefined, and the page
