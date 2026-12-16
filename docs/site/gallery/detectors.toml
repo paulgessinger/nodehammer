@@ -38,8 +38,8 @@ fac = "FCC-ee concept"
 accent = "#3ee9ff"
 imp = "DD4hep"
 unit = 0.01
-nodes = 12494
-tris = 22640
+nodes = 12683
+tris = 36500
 preset = "detailed preset"
 blurb = "A light drift chamber inside a dual-readout calorimeter."
 

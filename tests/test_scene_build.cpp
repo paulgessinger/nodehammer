@@ -10,6 +10,8 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <filesystem>
+#include <set>
 #include <variant>
 
 using namespace nodehammer;
@@ -244,6 +246,50 @@ TEST_CASE("prepareScene: fitted hull replaces cells before cutting and survives 
             for (int axis = 0; axis < 3; ++axis)
                 CHECK(std::isfinite(vertex.position[axis]));
     }
+}
+
+TEST_CASE("IDEA simplified calorimeter leaves the centre of the wedge open",
+          "[scene_build][fixtures][wedgecut]") {
+    using namespace ir::semantic;
+    const auto cfg = ConfigLoader::loadFromFile(std::filesystem::path{NODEHAMMER_FIXTURES_DIR} /
+                                                "configs/fccee/IDEA_o2_v01/simplified.toml");
+
+    // The assembly boxes span the beam axis. Only the offset towers should
+    // contribute to the cut faces, even when an assembly has its own solid.
+    Scene scene;
+    const MaterialId air{1};
+    const ShapeId box{1}, towerShape{2};
+    const LogVolId world{1}, barrel{2}, stave{3}, endcap{4}, sector{5}, tower{6};
+    scene.materials[air] = {air, "Air", std::nullopt, 0};
+    scene.shapes[box] = {box, BoxShape{100, 100, 100}};
+    scene.shapes[towerShape] = {towerShape, BoxShape{1, 1, 1}};
+    scene.root = {"world", world};
+    scene.logVols[world] = {
+        world, "world", box, air, {{"DRBarrelTubes", barrel}, {"DREndcapTubes", endcap}}};
+    scene.logVols[barrel] = {barrel, "calorimeter_barrel", box, air, {{"stave_volume_0", stave}}};
+    scene.logVols[endcap] = {endcap, "DREndcapTubes", box, air, {{"phiER_0", sector}}};
+    auto offset = [](double z) { return glm::translate(glm::dmat4{1}, glm::dvec3{10, 0, z}); };
+    scene.logVols[stave] = {stave, "stave_volume", box, air, {{"tower_1", tower, offset(0)}}};
+    scene.logVols[sector] = {sector, "phiER", box, air, {{"towerLog_0", tower, offset(20)}}};
+    scene.logVols[tower] = {tower, "tower", towerShape, air};
+    scene.reseedIdCounters();
+
+    const auto prep =
+        prepareSceneForTessellationFromInputs(cfg.config, scene, WedgeCutParams{0, 90});
+    REQUIRE_FALSE(prep.diags.hasErrors());
+    const auto rendered = TessellationPass{prep.config}.lower(prep.scene, &prep.cutOverrides);
+    REQUIRE_FALSE(rendered.diags.hasErrors());
+    std::set<std::string> visible;
+    for (const auto &[id, node] : rendered.scene.nodes) {
+        for (const auto &binding : node.meshBindings) {
+            visible.insert(node.name);
+            const auto &mesh = rendered.scene.meshAssets.at(binding.meshId);
+            REQUIRE_FALSE(mesh.vertices.empty());
+            for (const auto &v : mesh.vertices)
+                REQUIRE((node.worldTransform * glm::vec4{v.position, 1}).x >= 9.f);
+        }
+    }
+    CHECK(visible == std::set<std::string>{"stave_volume_0", "phiER_0"});
 }
 
 TEST_CASE("prepareScene: drift gas suppression precedes cutting and wire tag rules apply",

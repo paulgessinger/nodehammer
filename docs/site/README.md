@@ -43,10 +43,10 @@ validation results at `results.json`.
 
 ## Animated previews
 
-The page, transparent wordmark and seven GLBs come from the
+The page, transparent wordmark and six previews come from the
 [original detector gallery](https://claude.ai/artifact/Nr1YyJAyco4suKPFSUJUk6).
-The files in `gallery/models/` are the original previews with their GLB extension
-restored. The site builds its own viewer and uses each publication's
+The IDEA preview was regenerated with the corrected simplified calorimeter
+geometry. The site builds its own viewer and uses each publication's
 `nh_manifest.json` to locate the archive.
 
 The rotating showcase and grid share a Three.js canvas. Three.js is pinned on
@@ -67,6 +67,8 @@ gltfpack -i build/odd-preview.glb -o docs/site/gallery/models/odd-simple.glb -mi
 ```
 
 The FCC-ee inputs use `fixtures/configs/fccee/<model>/simplified.toml`.
+For IDEA o2, use the full NHB or the detailed publication's `selected.nhb.zst`.
+The old simplified archive lacks the towers needed to fit the calorimeter sectors.
 ATLAS and sPHENIX use the matching example's `selected.nhb.zst` and
 `scene.toml`. Add `-vpf -vp 16` for those models to retain thin features.
 
