@@ -157,12 +157,13 @@
                 viewerOpts.archive = archiveUrl;
                 viewerOpts.lock = lock;
             }
-            setBoolOpt(viewerOpts, 'cullBack', 'cullBack');
+            setStringOpt(viewerOpts, 'cull', 'cull');
             setBoolOpt(viewerOpts, 'pauseWhenUnfocused', 'pauseWhenUnfocused');
             setBoolOpt(viewerOpts, 'autoOrbit', 'autoOrbit');
             setNumberOpt(viewerOpts, 'orbitSpeed', 'orbitSpeed');
             setBoolOpt(viewerOpts, 'angleCut', 'angleCut');
             setBoolOpt(viewerOpts, 'shaderAngleCut', 'shaderAngleCut');
+            setBoolOpt(viewerOpts, 'booleanCut', 'booleanCut');
             setNumberOpt(viewerOpts, 'cutStart', 'cutStart');
             setNumberOpt(viewerOpts, 'cutEnd', 'cutEnd');
             setBoolOpt(viewerOpts, 'pbr', 'pbr');
@@ -188,7 +189,7 @@
             var statusEl = document.getElementById('status');
             if (embed) {
                 // Embed mode shows nothing but the scene: the host page owns any
-                // loading indication (it is told via the nh:ready message).
+                // loading indication (it is told via nh:ScenePresented).
                 statusEl.style.display = 'none';
             }
             window.Module = {
