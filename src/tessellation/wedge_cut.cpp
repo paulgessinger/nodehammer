@@ -518,13 +518,11 @@ struct WedgeCutJob::Impl {
             } else {
                 const ir::semantic::ShapeId cutShapeId = scene->nextShapeId();
                 auto cutTransform = glm::inverse(node.world);
-                if (occurrences) {
-                    // The source is affine. General 4x4 inversion can round the
-                    // homogeneous 1 away from exactly 1; keep the canonical
-                    // affine invariant without changing its geometric 3x4 part.
-                    cutTransform[0][3] = cutTransform[1][3] = cutTransform[2][3] = 0.0;
-                    cutTransform[3][3] = 1.0;
-                }
+                // Both expanded and shared placements are affine. A general
+                // inverse can round the homogeneous 1 away from exactly 1.
+                // Restore the last row without changing the geometric 3x4 part.
+                cutTransform[0][3] = cutTransform[1][3] = cutTransform[2][3] = 0.0;
+                cutTransform[3][3] = 1.0;
                 scene->shapes[cutShapeId] = ir::semantic::Shape{
                     cutShapeId,
                     ir::semantic::BooleanSubtraction{origShapeId, wedgeId, cutTransform}};

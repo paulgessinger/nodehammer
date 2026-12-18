@@ -120,6 +120,22 @@ TEST_CASE("wedge cut: classifies placements by sector", "[tessellation][wedgecut
     CHECK_FALSE(ts.scene.nodes.contains(ts.c));
 }
 
+TEST_CASE("wedge cut: expanded placements keep affine subtraction transforms",
+          "[tessellation][wedgecut]") {
+    auto ts = makeScene();
+    // 49 * (1 / 49) can round just below 1 in a general 4x4 inverse.
+    auto &d = ts.scene.nodes.at(ts.d);
+    d.localTransform = glm::scale(d.localTransform, glm::dvec3{1.0, 1.0, 49.0});
+    ts.scene.computeWorldTransforms();
+    (void)applyWedgeCut(ts.scene, {0.0, 90.0});
+
+    const auto volume = ts.scene.nodes.at(ts.d).logVolId;
+    const auto shape = ts.scene.logVols.at(volume).shapeId;
+    const auto &cut = std::get<ir::semantic::BooleanSubtraction>(ts.scene.shapes.at(shape).data);
+    CHECK(cut.rightTransform[3][3] == 1.0);
+    CHECK_NOTHROW((void)ir::semantic::fromExpanded(ts.scene));
+}
+
 TEST_CASE("wedge cut: lowers to a valid render scene", "[tessellation][wedgecut]") {
     auto ts = makeScene();
     (void)applyWedgeCut(ts.scene, {0.0, 90.0});
