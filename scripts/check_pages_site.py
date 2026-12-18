@@ -25,7 +25,9 @@ import json
 import sys
 import tomllib
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 RUNTIME_FILES = (
     "index.html",
@@ -45,6 +47,54 @@ PUBLICATION_POSTURES = ("odd", "odd-simple")
 
 def fail(msg: str) -> None:
     sys.exit(f"pages site check failed: {msg}")
+
+
+class GalleryLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tiles = {}
+        self.detectors = {}
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == "a" and "data-model" in values:
+            model = values["data-model"]
+            if model in self.tiles:
+                fail(f"duplicate detector preview: {model}")
+            try:
+                detector = json.loads(values.get("data-detector", ""))
+                if detector["unit"] <= 0 or detector["hero"] < 1:
+                    fail(f"invalid gallery scale or playlist position: {model}")
+            except (KeyError, TypeError, ValueError):
+                fail(f"invalid gallery metadata: {model}")
+            self.detectors[model] = detector
+            self.tiles[model] = values.get("href")
+
+
+def check_gallery(site: Path, results: dict) -> None:
+    for path in ("overview.html", "catalog.html", "gallery/logo.png",
+                 "gallery/gallery.css", "gallery/gallery.js"):
+        if not (site / path).is_file():
+            fail(f"missing gallery dependency: {path}")
+    links = GalleryLinks()
+    links.feed((site / "index.html").read_text())
+    if links.tiles.get("odd-simple") != "odd/":
+        fail("missing Open Data Detector tile")
+    if len({detector["hero"] for detector in links.detectors.values()}) != len(links.tiles):
+        fail("duplicate gallery playlist position")
+    targets = {"odd/"} | {f"viewers/{key}/" for key in results}
+    for model, link in links.tiles.items():
+        # Local WASM-only builds use the hosted examples alongside a local ODD.
+        hosted = not results and urlsplit(link).scheme == "https"
+        if link not in targets and not hosted:
+            fail(f"gallery tile {model} links to an unknown viewer: {link}")
+        preview = site / "gallery/models" / f"{model}.glb"
+        if not preview.is_file():
+            fail(f"missing gallery preview: {preview}")
+        with preview.open("rb") as stream:
+            header = stream.read(12)
+        if header[:4] != b"glTF" or int.from_bytes(header[8:], "little") != preview.stat().st_size:
+            fail(f"incomplete GLB preview: {preview}")
 
 
 def check_runtime(posture_dir: Path) -> None:
@@ -117,9 +167,8 @@ def main() -> None:
     for name in PUBLICATION_POSTURES:
         check_publication(site / name)
 
+    results = {}
     if (site / "results.json").exists():
-        if not (site / "catalog.html").is_file():
-            fail("missing generated detector catalog")
         results = json.loads((site / "results.json").read_text())
         if not results:
             fail("empty example catalog")
@@ -128,6 +177,7 @@ def main() -> None:
                 fail(f"unsuccessful example: {name}")
             check_runtime(site / "viewers" / name)
             check_publication(site / "viewers" / name)
+    check_gallery(site, results)
 
     print(f"pages site ok: {site}")
 
