@@ -2,8 +2,8 @@
 # Source: FCCee/IDEA/compact/IDEA_o2_v01/IDEA_o2_v01.xml
 # Use with analysis/fccee/geometry/IDEA_o2_v01.nhb.zst.
 # ROOT/DD4hep native length unit in this build is cm; exports below use metres.
-# Simplified: sensitive silicon tracker placements, calorimeter/muon/drift envelopes,
-# and physical beam-line parts. Envelopes are display proxies, not material-budget models.
+# Simplified: sensitive silicon tracker placements, fitted calorimeter sectors,
+# muon and drift envelopes, and physical beam-line parts.
 # Fine calorimeter sampling, tracker support/services, wires and straws are omitted.
 
 hoist_orphans = true
@@ -121,7 +121,10 @@ keep_if = [
   'path ~= "/world/SCEPCal_TimingLayer"',
   'path ~= "/world/tlendcapGlobalAssemblyVol_22"',
   'path ~= "/world/tlendcapGlobalAssemblyVol_1_23"',
-  'path ~= "/world/DRBarrelTubes"',
+  'path ~= "/world/DRBarrelTubes/stave_volume_*"',
+  'path ~= "/world/DREndcapTubes/phiER_*"',
+  'path ~= "/world/DRBarrelTubes/stave_volume_*/tower_*"',
+  'path ~= "/world/DREndcapTubes/phiER_*/towerLog_*"',
   'path ~= "/world/Muon-System"',
   'path ~= "/world/BeBeampipe" || path ~= "/world/BeBeampipe/**"',
   'path ~= "/world/BeamPipe" || path ~= "/world/BeamPipe/**"',
@@ -268,7 +271,6 @@ match = [
   'path ~= "/world/SCEPCal_TimingLayer"',
   'path ~= "/world/tlendcapGlobalAssemblyVol_22"',
   'path ~= "/world/tlendcapGlobalAssemblyVol_1_23"',
-  'path ~= "/world/DRBarrelTubes"',
   'path ~= "/world/Muon-System"',
 ]
 [rules.tessellation]
@@ -292,9 +294,20 @@ match = [
 [rules.tessellation]
 skip_geometry = false
 
-# Endcap assembly bounding boxes are centred on the beam axis and overlap into
-# a solid disc. They are not physical endcap solids; hide these false proxies.
+# Fit each stave and endcap sector to its towers. Keep the assembly boxes
+# hidden so the wedge cut leaves the drift chamber and ECAL exposed.
 [[rules]]
-match = 'path ~= "/world/DREndcapTubes/phiER_*"'
+match = [
+  'path ~= "/world/DRBarrelTubes/stave_volume_*/tower_*"',
+  'path ~= "/world/DREndcapTubes/phiER_*/towerLog_*"',
+]
 [rules.tessellation]
-skip_geometry = true
+skip_geometry = false
+
+[[rules]]
+match = [
+  'path ~= "/world/DRBarrelTubes/stave_volume_*"',
+  'path ~= "/world/DREndcapTubes/phiER_*"',
+]
+[rules.geometry]
+replace_descendants = "convex_hull"

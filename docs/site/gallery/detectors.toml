@@ -1,0 +1,102 @@
+# Card order follows the tables. hero gives the position in the rotating showcase.
+# unit converts the live viewer’s native coordinates to GLB coordinates.
+
+[atlas-phase2-simple]
+publication = "atlas-phase2-detailed"
+hero = 1
+name = "ATLAS"
+era = "Phase-II · ITk"
+fac = "CERN · HL-LHC"
+accent = "#ffb547"
+imp = "GeoModel"
+unit = 0.001
+nodes = 37381
+tris = 171564
+preset = "detailed preset"
+blurb = "The HL-LHC upgrade with the all-silicon Inner Tracker, read from a GeoModel SQLite file."
+
+[CLD_o2_v08-simplified]
+publication = "CLD_o2_v08-detailed"
+hero = 3
+name = "CLD"
+era = "k4geo CLD_o2_v08"
+fac = "FCC-ee concept"
+accent = "#3ee9ff"
+imp = "DD4hep"
+unit = 0.01
+nodes = 73892
+tris = 18044
+preset = "detailed preset"
+blurb = "CLIC-derived concept: all-silicon tracking and high-granularity calorimetry."
+
+[IDEA_o2_v01-simplified]
+publication = "IDEA_o2_v01-detailed"
+hero = 2
+name = "IDEA"
+era = "k4geo IDEA_o2_v01"
+fac = "FCC-ee concept"
+accent = "#3ee9ff"
+imp = "DD4hep"
+unit = 0.01
+nodes = 12683
+tris = 36500
+preset = "detailed preset"
+blurb = "A light drift chamber inside a dual-readout calorimeter."
+
+[ALLEGRO_o1_v01-simplified]
+publication = "ALLEGRO_o1_v01-detailed"
+hero = 5
+name = "ALLEGRO"
+era = "k4geo ALLEGRO_o1_v01"
+fac = "FCC-ee concept"
+accent = "#3ee9ff"
+imp = "DD4hep"
+unit = 0.01
+nodes = 512
+tris = 16496
+preset = "detailed preset"
+blurb = "Built around a high-granularity noble-liquid electromagnetic calorimeter."
+
+[atlas-phase1-simple]
+publication = "atlas-phase1-detailed"
+hero = 6
+name = "ATLAS"
+era = "Run 3"
+fac = "CERN · LHC"
+accent = "#ffb547"
+imp = "GeoModel"
+unit = 0.001
+nodes = 13847
+tris = 160632
+preset = "detailed preset"
+blurb = "The detector taking data today, from its GeoModel description."
+
+[sphenix-root]
+publication = "sphenix-root"
+hero = 4
+name = "sPHENIX"
+era = "Acts tracking geometry"
+fac = "BNL · RHIC"
+accent = "#ff4fd8"
+imp = "ROOT TGeo"
+# The ROOT overview uses the default GLB scale (centimetres to metres).
+unit = 0.01
+nodes = 8610
+tris = 30842
+preset = "depth-2 overview"
+mono = true
+blurb = "The RHIC experiment’s tracking geometry, straight out of a ROOT file."
+
+[odd-simple]
+publication = "odd"
+hero = 7
+name = "ODD"
+era = "Open Data Detector"
+fac = "ACTS · R&D"
+accent = "#a68cff"
+imp = "DD4hep"
+unit = 0.1
+nodes = 1029
+tris = 16142
+preset = "full detector"
+blurb = "The open benchmark detector that tracking R&D is tested against."

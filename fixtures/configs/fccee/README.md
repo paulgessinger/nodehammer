@@ -36,7 +36,12 @@ finish representing their omitted contents. These are bulk display proxies;
 the air and fibre channels are not represented. The larger stave and `phiER_*`
 assembly boxes remain hidden because they span empty space and overlap adjacent
 sections. Tower boxes can still approximate boundaries imperfectly.
-IDEA o2 simplified continues to hide the endcap boxes without adding towers.
+
+IDEA o2 simplified fits one convex hull to the towers in each of the 72 barrel
+staves and 144 endcap sectors. The barrel assembly box fills the centre of the
+detector. Cutting it would put a second surface on top of the drift chamber
+and ECAL, causing flicker as the camera moves. The preset skips the assembly
+boxes and replaces the towers with the fitted hulls before cutting.
 
 Other subsystems retain their material layers; IDEA o2 crystal sectors use
 fitted hulls as described below. Selection drops tower descendants before

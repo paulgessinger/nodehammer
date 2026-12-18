@@ -1,6 +1,7 @@
 # Detector examples and CI coverage
 
 The Pages documentation site is configured in `docs/site/zensical.toml`. Its
+home page shows animated detector cutaways that open the embedded viewer. Its
 overview renders the repository README, and its detector catalog is built with
 Zensical from the results of the Key4hep job. See `docs/site/README.md` for
 adding pages or building the documentation without geometry inputs.
@@ -73,10 +74,8 @@ Then assemble the site with an installed WASM runtime:
 uv venv --python 3.12 build/gallery-venv
 uv pip install --python build/gallery-venv -r ci/gallery-requirements.txt
 source build/gallery-venv/bin/activate
-scripts/build_pages_site.sh stage/share/nodehammer/web build/gallery-site
-python scripts/build_example_gallery.py \
-  --runtime stage/share/nodehammer/web --site build/gallery-site \
-  --results build/example-results build/fccee-results
+scripts/build_pages_site.sh stage/share/nodehammer/web build/gallery-site \
+  build/example-results build/fccee-results
 scripts/check_pages_site.py build/gallery-site
 ```
 

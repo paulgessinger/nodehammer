@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add a Zensical dashboard and tested projects to the existing Pages site."""
+"""Build the detector gallery, Zensical documentation and example publications."""
 import argparse
 from html import escape
 import json
@@ -12,6 +12,33 @@ import tomllib
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+GALLERY = ROOT / "docs/site/gallery"
+PUBLISHED = "https://paulgessinger.github.io/nodehammer/"
+
+
+def gallery_page(rows, *, local_runtime=False):
+    """Enhance normal publication links with the original gallery's previews."""
+    base = "" if rows or local_runtime else PUBLISHED
+    detectors = tomllib.loads((GALLERY / "detectors.toml").read_text())
+    tiles = []
+    for model, detector in detectors.items():
+        key = detector.pop("publication")
+        if rows and key != "odd" and key not in rows:
+            continue
+        if not (GALLERY / "models" / f"{model}.glb").is_file():
+            raise ValueError(f"missing preview model: {model}")
+        if key == "odd":
+            url = base + "odd/"
+        else:
+            url = ("" if rows else PUBLISHED) + f"viewers/{key}/"
+        metadata = json.dumps(detector, ensure_ascii=False, separators=(",", ":"))
+        tiles.append(
+            f'      <a class="btn" href="{escape(url)}" data-model="{escape(model)}" '
+            f'data-detector="{escape(metadata)}">'
+            f'{escape(detector["name"])} · {escape(detector["era"])}</a>'
+        )
+    template = (GALLERY / "index.html").read_text()
+    return template.replace("@@BASE@@", base).replace("<!-- TILES -->", "\n".join(tiles))
 
 
 def readme_page(text):
@@ -137,10 +164,10 @@ def build(runtime, site, results):
             shutil.copytree(authored, docs)
         else:
             docs.mkdir()
-        for reserved in ("index.md", "catalog.md"):
+        for reserved in ("index.md", "index.html", "overview.md", "catalog.md"):
             if (docs / reserved).exists():
                 raise ValueError(f"reserved generated documentation page: {reserved}")
-        (docs / "index.md").write_text(readme_page((ROOT / "README.md").read_text()))
+        (docs / "overview.md").write_text(readme_page((ROOT / "README.md").read_text()))
         (docs / "catalog.md").write_text(("\n".join(lines) if results else source_catalog()) + fixture_links())
         shutil.copytree(ROOT / "fixtures/configs/fccee", docs / "configs/fccee")
         (docs / "assets").mkdir(exist_ok=True)
@@ -151,6 +178,9 @@ def build(runtime, site, results):
         subprocess.run(["zensical", "build", "--clean", "--config-file", "zensical.toml"],
                        cwd=temp, check=True)
         shutil.copytree(temp / "site", site, dirs_exist_ok=True)
+        shutil.copytree(GALLERY, site / "gallery", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("index.html", "detectors.toml"))
+        (site / "index.html").write_text(gallery_page(rows, local_runtime=runtime is not None))
 
 
 def main():
