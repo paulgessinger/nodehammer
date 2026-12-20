@@ -3,7 +3,7 @@
 Before starting work, check for `AGENTS.local.md` beside this file. If present,
 read it and apply its additional instructions for this checkout. Keep personal
 preferences and machine-specific notes in that ignored file. Put shared guidance
-here. Claude Code imports this file through `CLAUDE.md`.
+here.
 
 ## Build and test
 
