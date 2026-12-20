@@ -32,6 +32,7 @@ set(NH_GEOMETRY_SOURCES
     src/ir/fb/semantic/importer.cpp
 )
 set(NH_EVENT_SOURCES
+    src/event/event_json.cpp
     src/event/phoenix_json.cpp)
 set(NH_CONNECTOR_SOURCES
     src/version.cpp

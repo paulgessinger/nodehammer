@@ -2,7 +2,7 @@
 
 #include "diagnostic_codes.hpp"
 
-#include <nlohmann/json.hpp>
+#include "event_json.hpp"
 
 #include <charconv>
 #include <cmath>
@@ -13,15 +13,10 @@
 namespace nodehammer {
 namespace {
 
-// Insertion order matters both for the event selector and for named collections.
-using Json = nlohmann::ordered_json;
+using event_json::Json;
 
-struct Codec {
+struct Codec : event_json::Context {
     PhoenixUnits units;
-    std::string_view code;
-    std::string path;
-
-    [[noreturn]] void fail(std::string_view message) const { throw Error(code, message, path); }
 
     void checkUnits() const {
         for (const double scale : {units.lengthToMm, units.energyToGeV, units.timeToNs}) {
@@ -29,66 +24,6 @@ struct Codec {
                 fail("Phoenix unit scales must be finite and positive");
             }
         }
-    }
-
-    double finite(double value) const {
-        if (!std::isfinite(value)) {
-            fail("Expected a finite number");
-        }
-        return value;
-    }
-
-    void object(const Json &value) const {
-        if (!value.is_object()) {
-            fail("Expected an object");
-        }
-    }
-
-    void array(const Json &value) const {
-        if (!value.is_array()) {
-            fail("Expected an array");
-        }
-    }
-
-    // Decorations use the SDK's own values, including exact signed and unsigned
-    // integers. They never contain a second copy of the typed payload.
-    EventValue attribute(const Json &v) const {
-        if (v.is_object()) {
-            return {attributes(v)};
-        }
-        if (v.is_array()) {
-            EventValue::Array result;
-            result.reserve(v.size());
-            for (const auto &item : v) {
-                result.push_back(attribute(item));
-            }
-            return {std::move(result)};
-        }
-        if (v.is_string()) {
-            return {v.get<std::string>()};
-        }
-        if (v.is_boolean()) {
-            return {v.get<bool>()};
-        }
-        if (v.is_number_unsigned()) {
-            return {v.get<std::uint64_t>()};
-        }
-        if (v.is_number_integer()) {
-            return {v.get<std::int64_t>()};
-        }
-        if (v.is_number_float()) {
-            return {v.get<double>()};
-        }
-        return {nullptr};
-    }
-
-    EventAttributes attributes(const Json &j) const {
-        EventAttributes result;
-        result.reserve(j.size());
-        for (const auto &[key, value] : j.items()) {
-            result.emplace_back(key, attribute(value));
-        }
-        return result;
     }
 
     Json encodeAttribute(const EventValue &value) const {
@@ -124,44 +59,6 @@ struct Codec {
 
 struct Reader : Codec {
     DiagnosticList &diags;
-
-    Json take(Json &j, const char *key) const {
-        auto it = j.find(key);
-        if (it == j.end()) {
-            fail(std::string("Missing '") + key + "'");
-        }
-        auto result = std::move(*it);
-        j.erase(it);
-        return result;
-    }
-
-    double number(const Json &v, double scale = 1) const {
-        if (!v.is_number()) {
-            fail("Expected a number");
-        }
-        return finite(v.get<double>() * scale);
-    }
-
-    std::optional<double> optional(Json &j, const char *key, double scale = 1) const {
-        if (!j.contains(key)) {
-            return {};
-        }
-        return number(take(j, key), scale);
-    }
-
-    std::optional<std::string> id(Json &j, const char *key) const {
-        if (!j.contains(key)) {
-            return {};
-        }
-        auto v = take(j, key);
-        if (v.is_string()) {
-            return v.get<std::string>();
-        }
-        if (v.is_number_integer()) {
-            return v.dump();
-        }
-        fail(std::string("Expected an integer or string for '") + key + "'");
-    }
 
     template <std::size_t N> std::array<double, N> coordinates(const Json &a, double scale) const {
         if (!a.is_array() || a.size() != N) {
@@ -672,108 +569,25 @@ template <class IO, class Scene> void transferCollections(IO &io, Json &j, Scene
     io.collections(j, event, "Photons", event.photons);
 }
 
-// Keep only one event's intermediate JSON tree. The DOM parser's filter
-// callback scans every preceding sibling after each object, which makes
-// duplicate detection quadratic for long calorimeter arrays.
-class EventParser final : public nlohmann::json_sax<Json> {
-  public:
-    EventParser(Reader &reader, std::vector<EventScene> &events)
-        : reader_(reader), events_(events) {}
-
-    bool null() override { return value(nullptr); }
-    bool boolean(bool v) override { return value(v); }
-    bool number_integer(number_integer_t v) override { return value(v); }
-    bool number_unsigned(number_unsigned_t v) override { return value(v); }
-    bool number_float(number_float_t v, const string_t &) override { return value(v); }
-    bool string(string_t &v) override { return value(std::move(v)); }
-    bool binary(binary_t &) override { reader_.fail("Unexpected binary value in JSON"); }
-    bool start_array(std::size_t) override { return start(Json::array()); }
-    bool start_object(std::size_t) override { return start(Json::object()); }
-    bool end_array() override { return finish(); }
-    bool end_object() override { return finish(); }
-    bool key(string_t &name) override {
-        stack_.back().key = std::move(name);
-        if (stack_.size() == 1) {
-            reader_.path = stack_.back().key;
-            if (!keys_.insert(reader_.path).second) {
-                reader_.fail("Duplicate event key");
-            }
-        }
-        return true;
-    }
-    bool parse_error(std::size_t, const string_t &, const Json::exception &e) override {
-        reader_.fail(e.what());
-    }
-
-  private:
-    struct Frame {
-        Json data;
-        std::string key;
-    };
-    Reader &reader_;
-    std::vector<EventScene> &events_;
-    std::vector<Frame> stack_;
-    std::unordered_set<std::string> keys_;
-
-    bool start(Json data) {
-        if (stack_.size() >= 128) {
-            reader_.fail("Phoenix JSON nesting is too deep");
-        }
-        if (stack_.size() < 2) {
-            reader_.object(data);
-        }
-        stack_.push_back({std::move(data), {}});
-        return true;
-    }
-
-    bool finish() {
-        auto data = std::move(stack_.back().data);
-        stack_.pop_back();
-        return stack_.empty() || value(std::move(data));
-    }
-
-    bool value(Json j) {
-        if (stack_.empty()) {
-            reader_.fail("Expected an event map");
-        }
-        auto &[parent, name] = stack_.back();
-        if (stack_.size() == 1) {
-            reader_.object(j);
-            auto &scene = events_.emplace_back();
-            scene.key = std::move(name);
-            scene.eventNumber =
-                reader_.id(j, j.contains("event number") ? "event number" : "eventNumber");
-            scene.runNumber = reader_.id(j, j.contains("run number") ? "run number" : "runNumber");
-            transferCollections(reader_, j, scene);
-            scene.attributes = reader_.attributes(j);
-            reader_.path = "Phoenix JSON";
-        } else if (parent.is_array()) {
-            parent.push_back(std::move(j));
-        } else if (!parent.emplace(name, std::move(j)).second) {
-            reader_.fail("Duplicate key '" + name + "'");
-        }
-        return true;
-    }
-};
-
 } // namespace
 
 PhoenixResult fromPhoenixJson(std::string_view json, PhoenixUnits units) {
     PhoenixResult result;
     result.units = units;
-    Reader reader{{units, codes::kFatalPhoenixJson, "Phoenix JSON"}, result.diags};
+    Reader reader{{{codes::kFatalPhoenixJson, "Phoenix JSON"}, units}, result.diags};
     reader.checkUnits();
-    try {
-        EventParser parser(reader, result.events);
-        Json::sax_parse(json, &parser);
-    } catch (const Json::exception &e) {
-        reader.fail(e.what());
-    }
+    event_json::readEventMap(json, reader, result.events, [&](Json &j, EventScene &scene) {
+        scene.eventNumber =
+            reader.id(j, j.contains("event number") ? "event number" : "eventNumber");
+        scene.runNumber = reader.id(j, j.contains("run number") ? "run number" : "runNumber");
+        transferCollections(reader, j, scene);
+        scene.attributes = reader.attributes(j);
+    });
     return result;
 }
 
 std::string toPhoenixJson(std::span<const EventScene> events, PhoenixUnits units) {
-    Writer writer{{units, codes::kFatalPhoenixExport, "Phoenix JSON"}};
+    Writer writer{{{codes::kFatalPhoenixExport, "Phoenix JSON"}, units}};
     writer.checkUnits();
     try {
         std::string output = "{";
