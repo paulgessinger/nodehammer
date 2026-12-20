@@ -234,7 +234,7 @@ wasm-release: wasm-deps-release wasm-configure-release wasm-build-release
 # Animated detector gallery using the published viewers. No native build needed.
 gallery port='8000':
     uv run --no-project --with-requirements ci/gallery-requirements.txt python scripts/build_example_gallery.py --site build/detector-gallery
-    uv run --no-project python -m http.server {{port}} --bind 127.0.0.1 --directory build/detector-gallery
+    uv run --no-project python scripts/serve_nocache.py {{port}} --bind 127.0.0.1 --directory build/detector-gallery
 
 # Serve the wasm viewer locally. Browsers refuse to load .wasm from file://,
 # so we need a real http server. The static viewer.html shell probes

@@ -19,7 +19,7 @@ PUBLISHED = "https://paulgessinger.github.io/nodehammer/"
 def gallery_page(rows, *, local_runtime=False):
     """Enhance normal publication links with the original gallery's previews."""
     base = "" if rows or local_runtime else PUBLISHED
-    detectors = tomllib.loads((GALLERY / "detectors.toml").read_text())
+    detectors = tomllib.loads((GALLERY / "detectors.toml").read_text(encoding="utf-8"))
     tiles = []
     for model, detector in detectors.items():
         key = detector.pop("publication")
@@ -37,7 +37,7 @@ def gallery_page(rows, *, local_runtime=False):
             f'data-detector="{escape(metadata)}">'
             f'{escape(detector["name"])} · {escape(detector["era"])}</a>'
         )
-    template = (GALLERY / "index.html").read_text()
+    template = (GALLERY / "index.html").read_text(encoding="utf-8")
     return template.replace("@@BASE@@", base).replace("<!-- TILES -->", "\n".join(tiles))
 
 
@@ -67,7 +67,7 @@ def detector_cards(entries):
 
 
 def source_catalog():
-    catalog = tomllib.loads((ROOT / "examples/catalog.toml").read_text())
+    catalog = tomllib.loads((ROOT / "examples/catalog.toml").read_text(encoding="utf-8"))
     lines = ["# Detector catalog", "",
              "Available presets and pinned inputs. Build results were not supplied;",
              "this documentation-only build does not include viewer publications or validation results.", "",
@@ -107,7 +107,7 @@ def fixture_links():
 def build(runtime, site, results):
     rows = {}
     for directory in results:
-        report = json.loads((directory / "summary.json").read_text())
+        report = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
         for key, row in report.items():
             if key in rows or row["status"] not in ("passed", "packaged"):
                 raise ValueError(f"duplicate or unsuccessful example: {key}")
@@ -167,20 +167,22 @@ def build(runtime, site, results):
         for reserved in ("index.md", "index.html", "overview.md", "catalog.md"):
             if (docs / reserved).exists():
                 raise ValueError(f"reserved generated documentation page: {reserved}")
-        (docs / "overview.md").write_text(readme_page((ROOT / "README.md").read_text()))
-        (docs / "catalog.md").write_text(("\n".join(lines) if results else source_catalog()) + fixture_links())
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        (docs / "overview.md").write_text(readme_page(readme), encoding="utf-8")
+        catalog = "\n".join(lines) if results else source_catalog()
+        (docs / "catalog.md").write_text(catalog + fixture_links(), encoding="utf-8")
         shutil.copytree(ROOT / "fixtures/configs/fccee", docs / "configs/fccee")
         (docs / "assets").mkdir(exist_ok=True)
         shutil.copy2(ROOT / "docs/assets/logo.png", docs / "assets/logo.png")
         if results:
-            (docs / "results.json").write_text(json.dumps(rows, indent=2) + "\n")
+            (docs / "results.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
         shutil.copy2(ROOT / "docs/site/zensical.toml", temp / "zensical.toml")
         subprocess.run(["zensical", "build", "--clean", "--config-file", "zensical.toml"],
                        cwd=temp, check=True)
         shutil.copytree(temp / "site", site, dirs_exist_ok=True)
         shutil.copytree(GALLERY, site / "gallery", dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("index.html", "detectors.toml"))
-        (site / "index.html").write_text(gallery_page(rows, local_runtime=runtime is not None))
+        (site / "index.html").write_text(gallery_page(rows, local_runtime=runtime is not None), encoding="utf-8")
 
 
 def main():

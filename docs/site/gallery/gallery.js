@@ -368,7 +368,11 @@ function cardPose(v, now) {
   return { target: m.center.clone(), d: m.radius / Math.sin((v.camera.fov / 2) * DEG) * (0.86 - 0.1 * ease(clamp01(v.hoverT))), yaw: 38 + sway + v.mx * 14 * v.hoverT, pitch: 24 - v.my * 9 * v.hoverT, fov: v.camera.fov };
 }
 function focusPose(m) {
-  return { target: m.center.clone(), d: m.radius / Math.sin(27.5 * DEG) * 0.92, yaw: 40, pitch: 22, fov: 55 };
+  const fov = 55;
+  // Fit the sphere to the narrower field of view before the stage expands.
+  const aspect = window.innerWidth / window.innerHeight;
+  const halfAngle = Math.atan(Math.tan(fov * DEG / 2) * Math.min(1, aspect));
+  return { target: m.center.clone(), d: m.radius / Math.sin(halfAngle), yaw: 40, pitch: 22, fov };
 }
 function viewerCamera(pose, unit) {
   return {
@@ -443,7 +447,7 @@ function openStage(d) {
   document.body.style.overflow = 'hidden';
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (!S || S.v !== v || S.phase === 'closing' || S.phase === 'unfading') return;
-    Object.assign(stage.style, { left: '0px', top: '0px', width: '100vw', height: '100vh' });
+    Object.assign(stage.style, { left: '0px', top: '0px', width: '100vw', height: CSS.supports('height', '100dvh') ? '100dvh' : '100%' });
     stage.classList.add('full');
     stage.focus({ preventScroll: true });
   }));

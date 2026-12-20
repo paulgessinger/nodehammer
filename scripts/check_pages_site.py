@@ -77,7 +77,7 @@ def check_gallery(site: Path, results: dict) -> None:
         if not (site / path).is_file():
             fail(f"missing gallery dependency: {path}")
     links = GalleryLinks()
-    links.feed((site / "index.html").read_text())
+    links.feed((site / "index.html").read_text(encoding="utf-8"))
     if links.tiles.get("odd-simple") != "odd/":
         fail("missing Open Data Detector tile")
     if len({detector["hero"] for detector in links.detectors.values()}) != len(links.tiles):
@@ -169,7 +169,7 @@ def main() -> None:
 
     results = {}
     if (site / "results.json").exists():
-        results = json.loads((site / "results.json").read_text())
+        results = json.loads((site / "results.json").read_text(encoding="utf-8"))
         if not results:
             fail("empty example catalog")
         for name, row in results.items():

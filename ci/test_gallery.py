@@ -55,7 +55,7 @@ def test_partial_gallery_links_only_available_publications(tmp_path):
     assert 'href="app/"' in html
 
     shutil.copytree(GALLERY, tmp_path / "gallery")
-    (tmp_path / "index.html").write_text(html)
+    (tmp_path / "index.html").write_text(html, encoding="utf-8")
     for name in ("catalog.html", "overview.html"):
         (tmp_path / name).touch()
     check_gallery(tmp_path, results)
