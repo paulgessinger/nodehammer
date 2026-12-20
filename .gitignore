@@ -1,6 +1,8 @@
+# Local agent settings and per-worktree instructions
 /.claude
-/AGENTS.md
-/CLAUDE.md
+/AGENTS.local.md
+/CLAUDE.local.md
+
 /build
 /build-*
 /compile_commands.json
