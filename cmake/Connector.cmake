@@ -8,6 +8,7 @@ configure_file(
 # are selected separately by PublicBackendHeaders.cmake.
 set(NH_CONNECTOR_HEADERS
     include/nodehammer/diagnostics.hpp
+    include/nodehammer/edm4hep_json.hpp
     include/nodehammer/event_scene.hpp
     include/nodehammer/phoenix_json.hpp
     include/nodehammer/visibility.hpp
@@ -32,6 +33,7 @@ set(NH_GEOMETRY_SOURCES
     src/ir/fb/semantic/importer.cpp
 )
 set(NH_EVENT_SOURCES
+    src/event/edm4hep_json.cpp
     src/event/event_json.cpp
     src/event/phoenix_json.cpp)
 set(NH_CONNECTOR_SOURCES

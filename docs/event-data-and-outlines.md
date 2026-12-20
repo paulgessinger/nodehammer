@@ -2,8 +2,9 @@
 
 **Design proposal, December 2026.** This expands the
 [event display design](event-display-design.md). The connector supports
-[`EventScene` and Phoenix JSON](connector.md#events-in-memory). The catalog,
-viewer integration and overlay described here are proposed work.
+[`EventScene` and Phoenix JSON](connector.md#events-in-memory) and
+[EDM4hep JSON import](connector.md#reading-edm4hep-json). The catalog, viewer
+integration and overlay described here are proposed work.
 
 An event should be useful with only world coordinates. A hit can also identify
 the sensor that recorded it. The viewer can then draw the sensor boundary even
@@ -12,17 +13,12 @@ can highlight a calorimeter cell or select all hits on a picked sensor.
 
 ## Phase 1 implementation
 
-Follow the [Phase 1 format scope](event-display-design.md#phase-1-event-formats).
-The portable `EventScene` types and Phoenix JSON import and export are the
-first step. EDM4hep JSON import is next. A world-space event needs no detector catalog,
-native event encoding or live transport.
-
-Share the C++20 implementation across the [connector SDK](connector.md)
-(`nodehammer::connector`), full native library and WebAssembly. Keep
-`nlohmann_json` private to the implementation. Test the same fixtures on
-native and WASM, and exercise the public API from an external connector
-consumer. For Phoenix, include a multi-event round trip that preserves event
-keys, collection names, original row order, associations and exact IDs.
+Both [Phase 1 readers](event-display-design.md#phase-1-event-formats) share
+an ordered event parser. The [connector SDK](connector.md), full native library
+and WebAssembly use the same C++20 implementation with a private JSON parser.
+The [Phoenix](../tests/ingest/phoenix.cpp) and [EDM4hep](../tests/ingest/edm4hep.cpp)
+fixtures exercise both native and WASM builds. A world-space event needs no
+detector catalog, native event encoding or live transport.
 
 Defer TrackML CSV, ATLAS JiveXML, CMS `.ig` and EDM4hep ROOT input.
 A later connector adapter could use the experiment's installed libraries
@@ -157,7 +153,7 @@ including 90,965 negative energies and 2,703 zeros. It also has 24 clusters,
 An exploratory FlatBuffer retained only the first event's key, run and
 event numbers, collection name and ordered energy, η and φ values. The
 source values were unscaled. Both float64 layouts decoded bit-for-bit.
-These are measurements of that projection, not full event sizes.
+The measurements exclude all other collections.
 
 | Encoding | Bytes | Bytes with zstd 1.5.7 level 3 |
 | --- | ---: | ---: |

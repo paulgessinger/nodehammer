@@ -201,5 +201,7 @@ inline constexpr std::string_view kFatalPhoenixJson = "NH1400";
 inline constexpr std::string_view kFatalPhoenixExport = "NH1401";
 inline constexpr std::string_view kInfoTrackWithoutSegment = "NH1402";
 inline constexpr std::string_view kWarnMissingEventTarget = "NH1403";
+inline constexpr std::string_view kFatalEdm4hepJson = "NH1404";
+inline constexpr std::string_view kInfoUntypedEventCollection = "NH1405";
 
 } // namespace nodehammer::codes

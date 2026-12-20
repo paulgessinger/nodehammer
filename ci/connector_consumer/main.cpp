@@ -3,6 +3,7 @@
 #error "The connector source target exposed full-library headers"
 #endif
 #endif
+#include <nodehammer/edm4hep_json.hpp>
 #include <nodehammer/nhb.hpp>
 #include <nodehammer/phoenix_json.hpp>
 #include <nodehammer/version.hpp>
@@ -22,6 +23,14 @@ bool checkGeoModel();
 #endif
 
 int main() {
+    const auto edm = nodehammer::fromEdm4hepJson(R"({"Event 0":{"ECAL":{
+        "collID":17,"collType":"edm4hep::CalorimeterHitCollection",
+        "collection":[{"cellID":9007199254740993,"energy":1.5,"position":{"x":1,"y":2,"z":3}}]
+    }}})");
+    if (edm.events.at(0).caloCells.at(0).rows.at(0).cellId != "9007199254740993") {
+        std::cerr << "EDM4hep cell ID lost precision\n";
+        return 1;
+    }
     nodehammer::EventScene event;
     event.key = "example";
     event.hits.push_back({"Pixels", {}});

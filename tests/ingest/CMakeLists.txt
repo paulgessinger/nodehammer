@@ -21,23 +21,26 @@ endif()
 
 set_tests_properties(ingestion_core PROPERTIES FIXTURES_SETUP ingestion_sample)
 
-add_executable(nodehammer_phoenix_test phoenix.cpp)
-set_target_properties(nodehammer_phoenix_test PROPERTIES
-    CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
-nh_set_compiler_options(nodehammer_phoenix_test)
-if(EMSCRIPTEN)
-    target_link_libraries(nodehammer_phoenix_test PRIVATE nodehammer_lib)
-    nh_apply_emscripten_exe_options(nodehammer_phoenix_test)
-    add_test(NAME ingestion_phoenix COMMAND "${NODEHAMMER_NODE_EXECUTABLE}"
-        "$<TARGET_FILE:nodehammer_phoenix_test>")
-else()
-    target_link_libraries(nodehammer_phoenix_test PRIVATE nodehammer::connector)
-    add_test(NAME ingestion_phoenix COMMAND nodehammer_phoenix_test)
-    if(WIN32)
-        set_tests_properties(ingestion_phoenix PROPERTIES
-            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:nodehammer_connector>")
+foreach(format IN ITEMS phoenix edm4hep)
+    set(target nodehammer_${format}_test)
+    add_executable(${target} ${format}.cpp)
+    set_target_properties(${target} PROPERTIES
+        CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+    nh_set_compiler_options(${target})
+    if(EMSCRIPTEN)
+        target_link_libraries(${target} PRIVATE nodehammer_lib)
+        nh_apply_emscripten_exe_options(${target})
+        add_test(NAME ingestion_${format} COMMAND "${NODEHAMMER_NODE_EXECUTABLE}"
+            "$<TARGET_FILE:${target}>")
+    else()
+        target_link_libraries(${target} PRIVATE nodehammer::connector)
+        add_test(NAME ingestion_${format} COMMAND ${target})
+        if(WIN32)
+            set_tests_properties(ingestion_${format} PROPERTIES
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:nodehammer_connector>")
+        endif()
     endif()
-endif()
+endforeach()
 
 if(NOT EMSCRIPTEN)
     add_executable(nodehammer_connector_transport transport.cpp)

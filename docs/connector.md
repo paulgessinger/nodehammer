@@ -4,7 +4,8 @@ Link `nodehammer::connector` to convert geometry and exchange event data in a
 native C++20 application. The connector reads and writes raw or zstd-compressed
 [NHB geometry](#saving-and-loading-geometry) in files and memory. It can use
 the application's existing ROOT, DD4hep and GeoModel installations.
-For events it supports [Phoenix JSON import and export](#events-in-memory).
+For events it supports [Phoenix JSON import and export](#events-in-memory)
+and [EDM4hep JSON import](#reading-edm4hep-json).
 The [public API guide](public-api-sketch.md) lists the available functions.
 
 ## Build from source inside a parent project
@@ -140,6 +141,57 @@ unrepresentable output raises `NH1401`. A track without a sampled segment
 produces `NH1402`. A link to an omitted collection or row produces `NH1403`
 and survives re-export. Use `nodehammer::resolve(event.tracks, ref)` to
 look up a track. It returns a borrowed pointer or `nullptr`.
+
+## Reading EDM4hep JSON
+
+Pass the text produced by
+[`edm4hep2json`](https://github.com/key4hep/EDM4hep#dumping-to-json)
+to [`fromEdm4hepJson`](../include/nodehammer/edm4hep_json.hpp). The connector
+and WASM code read the JSON without linking ROOT, podio or EDM4hep.
+The reader uses the EDM4hep conventions of mm, GeV, ns and radians. It keeps
+the original event key, exact run and event numbers and the raw header timestamp.
+
+```cpp
+#include <nodehammer/edm4hep_json.hpp>
+
+auto result = nodehammer::fromEdm4hepJson(jsonText);
+for (const auto &event : result.events) {
+    for (const auto &collection : event.caloClusters) {
+        for (const auto &cluster : collection.rows) {
+            if (!cluster.hits) {
+                continue; // This source did not supply membership.
+            }
+            for (const auto &ref : *cluster.hits) {
+                if (const auto *cell = nodehammer::resolve(event.caloCells, ref)) {
+                    // cell->energy is one deposit. cluster.energy remains calibrated.
+                }
+            }
+        }
+    }
+}
+```
+
+- Collection types determine the mapping. The reader indexes each event's
+  numeric collection IDs before resolving references, so forward links work.
+  `sourceCollections` retains names, types, IDs and schema versions. A subset
+  contains ordered source IDs and row indices pointing into owning collections.
+- Tracker hits, track states, vertices, calorimeter hits, clusters, simulated
+  energy contributions, reconstructed particles and MC particles have typed
+  rows. Track samples follow the linked hit order when every position resolves.
+  A helix reference point is a pivot. The reader keeps curvature and slope
+  without assuming a magnetic field or extrapolating a trajectory.
+- A cluster's position is its measured centroid. Its intrinsic angles describe
+  the shower axis. A cell ID stays independent of the geometry catalog.
+  Simulation contributions link a deposit to individual steps and MC particles.
+- Additional row fields remain in `attributes`. Other collection types, including
+  experiment-specific associations, retain their rows in `untypedRows` with
+  diagnostic `NH1405`. Missing link targets produce `NH1403`. References to omitted
+  collections keep the numeric ID in `unresolvedCollectionId`. Malformed JSON,
+  duplicate collection IDs and invalid indices raise `Error` with `NH1404`.
+
+EDM4hep support is import-only. Phoenix export rejects events containing
+source collections or other data that it cannot represent. Build a separate
+Phoenix-compatible event to make an explicit selection for export.
 
 ## Saving and loading geometry
 

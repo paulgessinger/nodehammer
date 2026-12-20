@@ -359,6 +359,9 @@ struct Writer : Codec {
     }
 
     Json write(const EventHit &hit) const {
+        if (hit.energyDeposit || hit.particle) {
+            fail("Phoenix hits cannot encode an energy deposit or particle reference");
+        }
         const auto mm = units.lengthToMm;
         Json j = Json::object();
         if (hit.element) {
@@ -393,6 +396,9 @@ struct Writer : Codec {
     }
 
     Json write(const EventTrack &t) const {
+        if (t.states || t.hits || t.segments) {
+            fail("Phoenix tracks cannot encode helix states or hit references");
+        }
         if (t.samples.empty() && !t.perigee) {
             fail("Track needs samples or perigee parameters");
         }
@@ -419,6 +425,9 @@ struct Writer : Codec {
     }
 
     Json write(const EventVertex &v) const {
+        if (v.particles || v.associatedParticle) {
+            fail("Phoenix vertices cannot encode particle references");
+        }
         Json j{{"pos", coordinates(v.position, units.lengthToMm)}};
         if (v.tracks) {
             if (v.tracks->size() == 1) {
@@ -439,6 +448,9 @@ struct Writer : Codec {
     }
 
     Json write(const EventCaloDeposit &d) const {
+        if (d.position || d.time || d.contributions) {
+            fail("Phoenix towers cannot encode a measured position, time or contributions");
+        }
         auto j = direction(d.direction);
         put(j, "energy", d.energy, units.energyToGeV);
         put(j, "radius", d.display.radius, units.lengthToMm);
@@ -447,6 +459,13 @@ struct Writer : Codec {
         put(j, "length", d.display.length, units.lengthToMm);
         put(j, "cellID", d.cellId);
         return j;
+    }
+
+    Json write(const EventCaloCluster &cluster) const {
+        if (cluster.intrinsicTheta || cluster.intrinsicPhi || cluster.hits || cluster.clusters) {
+            fail("Phoenix clusters cannot encode a shower axis or constituents");
+        }
+        return write(static_cast<const EventCaloDeposit &>(cluster));
     }
 
     Json write(const EventPlanarCell &c) const {
@@ -493,6 +512,9 @@ struct Writer : Codec {
         if (refs) {
             auto links = Json::array();
             for (const auto &ref : *refs) {
+                if (ref.unresolvedCollectionId) {
+                    fail("Phoenix links require a collection name");
+                }
                 links.push_back(ref.collection + ":" + std::to_string(ref.row));
             }
             j[key] = std::move(links);
@@ -594,6 +616,12 @@ std::string toPhoenixJson(std::span<const EventScene> events, PhoenixUnits units
         std::unordered_set<std::string_view> keys;
         for (const auto &scene : events) {
             writer.path = scene.key;
+            if (!scene.sourceCollections.empty() || !scene.caloContributions.empty() ||
+                scene.timeStamp || !scene.headerAttributes.empty() ||
+                !scene.reconstructedParticles.empty() || !scene.mcParticles.empty()) {
+                writer.fail("Cannot export source collections, headers or particle records as "
+                            "Phoenix JSON");
+            }
             if (!keys.insert(scene.key).second) {
                 writer.fail("Duplicate event key");
             }
