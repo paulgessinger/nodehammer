@@ -1,4 +1,5 @@
 #include <diagnostic_codes.hpp>
+#include <ir/node_tree.hpp>
 #include <selection/predicate.hpp>
 #include <selection/selector.hpp>
 
@@ -6,7 +7,6 @@
 
 #include <format>
 #include <queue>
-#include <unordered_map>
 #include <unordered_set>
 
 namespace nodehammer::selection {
@@ -33,31 +33,6 @@ std::vector<CompiledRule> compileRules(const std::vector<config::SelectionRule> 
         out.push_back(std::move(cr));
     }
     return out;
-}
-
-// BFS reachability: collect all node IDs reachable from root, in visitation order.
-std::vector<ir::expanded::NodeId> reachableNodes(const ir::expanded::Scene &scene) {
-    std::vector<ir::expanded::NodeId> reachable;
-    if (scene.nodes.empty() || !scene.nodes.contains(scene.rootId)) {
-        return reachable;
-    }
-    reachable.reserve(scene.nodes.size());
-    std::unordered_set<ir::expanded::NodeId> seen;
-    seen.reserve(scene.nodes.size());
-    std::queue<ir::expanded::NodeId> q;
-    q.push(scene.rootId);
-    while (!q.empty()) {
-        const auto id = q.front();
-        q.pop();
-        if (!scene.nodes.contains(id) || !seen.insert(id).second) {
-            continue;
-        }
-        reachable.push_back(id);
-        for (const auto childId : scene.nodes.at(id).children) {
-            q.push(childId);
-        }
-    }
-    return reachable;
 }
 
 // Transitively collect all SemanticShapeIds referenced by the given root shapes,
@@ -102,32 +77,18 @@ collectReferencedShapes(const ir::expanded::Scene &scene,
 SelectionEngine::SelectionEngine(std::vector<config::SelectionRule> rules, bool hoistOrphans)
     : rules_(std::move(rules)), hoistOrphans_(hoistOrphans) {}
 
-SelectionResult SelectionEngine::evaluate(const ir::expanded::Scene &scene) const {
+SelectionResult SelectionEngine::evaluate(const ir::expanded::Scene &scene,
+                                          std::span<const ir::expanded::NodeId> reachable) const {
     SelectionResult result;
-
-    if (scene.nodes.empty()) {
+    if (reachable.empty()) {
         return result;
     }
 
     const auto compiledRules = compileRules(rules_);
-    const auto reachable = reachableNodes(scene);
 
-    // ── Step 1: precompute NodeViews + parallel disposition vector. ───────────
-    //
-    // NodeView construction is rule-independent, so building it once up front
-    // avoids O(rules × nodes) rebuilds and collapses the per-iteration
-    // scene.nodes / scene.logVols / scene.materials hash-map traffic.
-    //
-    // `disposition` is indexed parallel to `nodeEntries` — a flat vector beats
-    // an unordered_map<expanded::NodeId, …> on every metric (no hashing, no node
-    // allocations, contiguous access). Default-initialized SelectionAction is
-    // KeepIf (enum value 0), which is exactly the Step-1 default we want.
-    struct NodeEntry {
-        ir::expanded::NodeId id;
-        NodeView view;
-    };
-    std::vector<NodeEntry> nodeEntries;
-    nodeEntries.reserve(reachable.size());
+    // Build views and dispositions once, parallel to the checked BFS order.
+    std::vector<NodeView> views;
+    views.reserve(reachable.size());
     for (const auto id : reachable) {
         const auto &node = scene.nodes.at(id);
         std::string_view matName, volumeName;
@@ -145,83 +106,38 @@ SelectionResult SelectionEngine::evaluate(const ir::expanded::Scene &scene) cons
         view.volumeName = volumeName;
         view.isLeaf = node.children.empty();
         view.tags = &node.tags;
-        nodeEntries.push_back({id, view});
+        views.push_back(view);
     }
-    std::vector<config::SelectionAction> disposition(nodeEntries.size(),
-                                                     config::SelectionAction::KeepIf);
+    std::vector<config::SelectionAction> disposition(views.size(), config::SelectionAction::KeepIf);
 
-    // ── Step 2: evaluate rules in order (last match wins). ────────────────────
-    //
-    // For each rule, find matching node IDs and write the rule's action.
-    // Because we process rules in order and write unconditionally, a later
-    // rule can overwrite an earlier one — giving last-match-wins semantics.
+    // Apply rules in declaration order so the last matching rule wins.
     for (const auto &cr : compiledRules) {
-        for (std::size_t i = 0; i < nodeEntries.size(); ++i) {
-            const auto &entry = nodeEntries[i];
-            if (cr.scopePred.has_value() && !(*cr.scopePred)(entry.view)) {
+        for (std::size_t i = 0; i < views.size(); ++i) {
+            const auto &view = views.at(i);
+            if (cr.scopePred.has_value() && !(*cr.scopePred)(view)) {
                 continue;
             }
-            if (!cr.pred(entry.view)) {
-                continue;
+            if (cr.pred(view)) {
+                disposition.at(i) = cr.action;
             }
-            disposition[i] = cr.action;
         }
     }
 
-    // ── Step 3: enforce descendant invariant via BFS from root. ───────────────
-    //
-    // If a parent is dropped and a child is kept, the child has a contradictory
-    // disposition: it can't be structurally connected to the scene without its
-    // parent. We emit NH0400 and force-drop the child.
-    //
-    // When hoistOrphans is enabled this invariant is resolved by prune() via
-    // re-parenting instead of force-dropping, so we skip the enforcement here.
-    if (!hoistOrphans_) {
-        // Build an id → index map once so the BFS can look up dispositions by ID.
-        std::unordered_map<ir::expanded::NodeId, std::size_t> idToIndex;
-        idToIndex.reserve(nodeEntries.size());
-        for (std::size_t i = 0; i < nodeEntries.size(); ++i) {
-            idToIndex.emplace(nodeEntries[i].id, i);
-        }
-
-        std::queue<ir::expanded::NodeId> q;
-        if (scene.nodes.contains(scene.rootId)) {
-            q.push(scene.rootId);
-        }
-        while (!q.empty()) {
-            const auto id = q.front();
-            const auto &node = scene.nodes.at(id);
-            q.pop();
-            const auto parentIt = idToIndex.find(id);
-            if (parentIt == idToIndex.end()) {
-                continue;
-            }
-            for (const auto childId : node.children) {
-                if (!scene.nodes.contains(childId)) {
-                    continue;
-                }
-                const auto childIt = idToIndex.find(childId);
-                if (childIt != idToIndex.end() &&
-                    disposition[parentIt->second] == config::SelectionAction::DropIf &&
-                    disposition[childIt->second] == config::SelectionAction::KeepIf) {
-                    result.diags.warn(
-                        codes::kWarnSelectionOrphan,
-                        std::format("node '{}' kept but parent '{}' dropped -- forcing drop",
-                                    scene.nodes.at(childId).name, node.name),
-                        scene.nodes.at(childId).name);
-                    disposition[childIt->second] = config::SelectionAction::DropIf;
-                }
-                q.push(childId);
-            }
-        }
-    } // end if (!hoistOrphans_)
-
-    // ── Step 4: separate into kept / dropped sets. ────────────────────────────
-    for (std::size_t i = 0; i < nodeEntries.size(); ++i) {
-        if (disposition[i] == config::SelectionAction::DropIf) {
-            result.dropped.insert(nodeEntries[i].id);
+    // Parents precede their children, so a forced drop propagates in one pass.
+    // When hoisting, prune() resolves the orphan instead.
+    for (std::size_t i = 0; i < views.size(); ++i) {
+        const auto id = reachable[i];
+        const auto &node = scene.nodes.at(id);
+        if (disposition.at(i) == config::SelectionAction::DropIf) {
+            result.dropped.insert(id);
+        } else if (!hoistOrphans_ && node.parentId && result.dropped.contains(*node.parentId)) {
+            result.diags.warn(codes::kWarnSelectionOrphan,
+                              std::format("node '{}' kept but parent '{}' dropped -- forcing drop",
+                                          node.name, scene.nodes.at(*node.parentId).name),
+                              node.name);
+            result.dropped.insert(id);
         } else {
-            result.kept.insert(nodeEntries[i].id);
+            result.kept.insert(id);
         }
     }
 
@@ -229,44 +145,41 @@ SelectionResult SelectionEngine::evaluate(const ir::expanded::Scene &scene) cons
 }
 
 SelectionResult SelectionEngine::dryRun(const ir::expanded::Scene &scene) const {
-    return evaluate(scene);
+    return evaluate(scene, ir::checkedReachableNodes(scene));
 }
 
 DiagnosticList SelectionEngine::prune(ir::expanded::Scene &scene) const {
-    auto selResult = evaluate(scene);
+    const auto reachable = ir::checkedReachableNodes(scene);
+    auto selResult = evaluate(scene, reachable);
 
-    // ── Hoist orphans: re-parent KeepIf nodes whose parent is DropIf ─────────────
-    // Walk the parentId chain upward to find the nearest KeepIf ancestor and
-    // rebase the node's localTransform to that ancestor's world frame.
-    // Falls back to root (which is force-kept) when no KeepIf ancestor exists.
-    if (hoistOrphans_) {
-        // Force-keep root so there is always a valid hoist target.
+    if (hoistOrphans_ && !selResult.dropped.empty()) {
         selResult.dropped.erase(scene.rootId);
         selResult.kept.insert(scene.rootId);
 
-        for (const auto id : selResult.kept) {
-            const ir::expanded::Node &node = scene.nodes.at(id);
-            if (!node.parentId.has_value())
-                continue; // root itself
-            if (selResult.kept.contains(*node.parentId))
-                continue; // parent already kept — no hoisting needed
-
-            // Walk up to find nearest kept ancestor.
-            ir::expanded::NodeId newParent = scene.rootId;
-            auto cur = node.parentId;
-            while (cur.has_value()) {
-                if (selResult.kept.contains(*cur)) {
-                    newParent = *cur;
-                    break;
-                }
-                cur = scene.nodes.at(*cur).parentId;
+        // Record each dropped node's nearest kept ancestor once. Since the
+        // order was checked before mutation, the parent's target is known.
+        ankerl::unordered_dense::map<ir::expanded::NodeId, ir::expanded::NodeId> targets;
+        targets.reserve(selResult.dropped.size());
+        for (const auto id : reachable) {
+            auto &node = scene.nodes.at(id);
+            if (!node.parentId) {
+                continue;
+            }
+            const auto parent = *node.parentId;
+            const auto target = targets.find(parent);
+            const auto newParent = target == targets.end() ? parent : target->second;
+            if (selResult.dropped.contains(id)) {
+                targets.emplace(id, newParent);
+                continue;
+            }
+            if (newParent == parent) {
+                continue;
             }
 
             // Rebase localTransform to the new parent's world frame.
-            const glm::dmat4 &worldNode = scene.nodes.at(id).worldTransform;
             const glm::dmat4 &worldParent = scene.nodes.at(newParent).worldTransform;
-            scene.nodes.at(id).localTransform = glm::affineInverse(worldParent) * worldNode;
-            scene.nodes.at(id).parentId = newParent;
+            node.localTransform = glm::affineInverse(worldParent) * node.worldTransform;
+            node.parentId = newParent;
             // Register with the new parent; the old parent will be pruned away.
             scene.nodes.at(newParent).children.push_back(id);
         }

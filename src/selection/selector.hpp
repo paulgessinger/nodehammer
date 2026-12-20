@@ -5,6 +5,7 @@
 #include <diagnostics.hpp>
 #include <ir/expanded/scene.hpp>
 
+#include <span>
 #include <vector>
 
 namespace nodehammer::selection {
@@ -56,7 +57,8 @@ class SelectionEngine {
     bool hoistOrphans_{false};
 
     /// Core evaluation logic shared by dryRun() and prune().
-    [[nodiscard]] SelectionResult evaluate(const ir::expanded::Scene &scene) const;
+    [[nodiscard]] SelectionResult evaluate(const ir::expanded::Scene &scene,
+                                           std::span<const ir::expanded::NodeId> reachable) const;
 };
 
 } // namespace nodehammer::selection

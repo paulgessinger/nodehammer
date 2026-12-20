@@ -1,8 +1,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <diagnostic_codes.hpp>
 #include <ir/fb/render/flatbuffer.hpp>
 #include <ir/render.hpp>
+#include <nodehammer/nhr.hpp>
 #include <viewer/wire_lod.hpp>
 
 #include <cstdint>
@@ -129,6 +131,64 @@ ir::render::Scene makeScene() {
 }
 
 } // namespace
+
+TEST_CASE("Render FlatBuffer rejects malformed node trees before export",
+          "[ir][render][flatbuffer][topology]") {
+    auto scene = makeScene();
+    auto &root = scene.nodes.at(scene.rootId);
+    auto &child = scene.nodes.at(root.children.front());
+    auto &grand = scene.nodes.at(child.children.front());
+    SECTION("self cycle") { child.children.push_back(child.id); }
+    SECTION("back edge to root") { grand.children.push_back(root.id); }
+    SECTION("disconnected cycle with matching parent links") {
+        root.children.clear();
+        child.parentId = grand.id;
+        grand.children.push_back(child.id);
+    }
+    SECTION("repeated child") { root.children.push_back(child.id); }
+    SECTION("two parents") { root.children.push_back(grand.id); }
+    SECTION("missing child") { child.children.push_back(render::NodeId{99}); }
+    SECTION("missing parent") { grand.parentId = render::NodeId{99}; }
+    SECTION("missing root") { scene.rootId = render::NodeId{99}; }
+    SECTION("root has a parent") { root.parentId = child.id; }
+    SECTION("duplicate ID on the wire") {
+        child.children.clear();
+        grand.id = child.id;
+    }
+    SECTION("zero is the no-parent sentinel") {
+        grand.id = render::NodeId{0};
+        child.children.front() = grand.id;
+    }
+    const auto bytes = renderSceneToBytes(scene);
+    // Structurally valid FlatBuffers can still have invalid scene topology.
+    flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size());
+    REQUIRE(fbs::render::VerifyRenderSceneBuffer(verifier));
+    REQUIRE_THROWS_AS(renderSceneFromBytes(bytes), Error);
+    try {
+        (void)fromNhr(bytes);
+        FAIL("expected invalid node tree");
+    } catch (const Error &e) {
+        REQUIRE(e.code() == codes::kFatalInvalidNodeTree);
+    }
+}
+
+TEST_CASE("Render FlatBuffer accepts empty and deep node trees",
+          "[ir][render][flatbuffer][topology]") {
+    render::Scene scene;
+    REQUIRE(renderSceneFromBytes(renderSceneToBytes(scene)).nodes.empty());
+    for (uint64_t i = 1; i <= 10000; ++i) {
+        render::Node node;
+        node.id = render::NodeId{i * 10};
+        if (i == 1) {
+            scene.rootId = node.id;
+        } else {
+            node.parentId = render::NodeId{(i - 1) * 10};
+            scene.nodes.at(*node.parentId).children.push_back(node.id);
+        }
+        scene.nodes.emplace(node.id, std::move(node));
+    }
+    REQUIRE(renderSceneFromBytes(renderSceneToBytes(scene)).nodes.size() == scene.nodes.size());
+}
 
 TEST_CASE("Render FlatBuffer roundtrip: meshes preserve geometry", "[ir][render][flatbuffer]") {
     auto original = makeScene();

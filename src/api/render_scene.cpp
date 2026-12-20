@@ -31,6 +31,8 @@ RenderScene readRender(const std::filesystem::path &path) {
     try {
         const auto bytes = detail::zstd_io::readBytesFromFile(path);
         return api::asHandle(ir::renderSceneFromBytes(bytes));
+    } catch (const Error &) {
+        throw;
     } catch (const std::exception &e) {
         // `renderSceneFromBytes` throws on a failed verify and the reader throws
         // on a missing file; both are input this call cannot act on, and neither
@@ -45,6 +47,8 @@ RenderScene fromNhr(std::span<const std::byte> nhr) {
             return api::asHandle(ir::renderSceneFromBytes(detail::zstd_io::decompress(nhr)));
         }
         return api::asHandle(ir::renderSceneFromBytes(nhr));
+    } catch (const Error &) {
+        throw;
     } catch (const std::exception &e) {
         api::rethrowAsError(e, codes::kFatalImportFileNotFound, "<memory>.nhr");
     }

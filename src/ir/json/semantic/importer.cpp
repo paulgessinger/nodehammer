@@ -21,7 +21,6 @@ ImportResult JsonImporter::import(const std::filesystem::path &path) const {
         auto jsonStr = detail::zstd_io::readJsonFromFile(path);
         auto j = nlohmann::json::parse(jsonStr);
         auto expanded = j.get<expanded::Scene>();
-        expanded.computeWorldTransforms();
         expanded.computeOriginalPaths();
         result.scene = semantic::fromExpanded(expanded);
     } catch (const Error &) {

@@ -1,7 +1,9 @@
 #include <ir/semantic_json.hpp>
 
 #include <ir/id_order.hpp>
+#include <ir/node_tree.hpp>
 
+#include <format>
 #include <numbers>
 
 namespace nodehammer::ir {
@@ -419,8 +421,13 @@ void from_json(const nlohmann::json &j, Scene &sc) {
     }
     for (const auto &jn : c.at("nodes")) {
         Node n = jn.get<Node>();
-        sc.nodes[n.id] = std::move(n);
+        const auto id = n.id;
+        if (!sc.nodes.emplace(id, std::move(n)).second) {
+            throw Error{codes::kFatalInvalidNodeTree,
+                        std::format("duplicate expanded node ID {}", id.value)};
+        }
     }
+    validateNodeTree(sc);
     for (const auto &jlv : c.at("logVols")) {
         LogicalVolume lv = jlv.get<LogicalVolume>();
         sc.logVols[lv.id] = std::move(lv);

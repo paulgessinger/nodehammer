@@ -117,6 +117,20 @@ TEST_CASE("writing through the registry produces a readable scene", "[ir][render
     }
 }
 
+TEST_CASE("Reading a compressed cyclic NHR file reports NH0205", "[ir][render][nhr][topology]") {
+    auto scene = makeTinyScene();
+    scene.nodes.at(scene.rootId).children.push_back(scene.rootId);
+    const auto target = tempTarget(".nhr.zst");
+    nodehammer::detail::zstd_io::writeBytesToFile(target, renderSceneToBytes(scene));
+    try {
+        (void)nodehammer::readRender(target);
+        FAIL_CHECK("expected invalid node tree");
+    } catch (const nodehammer::Error &e) {
+        CHECK(e.code() == "NH0205");
+    }
+    fs::remove(target);
+}
+
 // `convert` calls the exporter directly, with no translating catch of its own,
 // and its backstop catches only `nodehammer::Error` — so an exporter that let a
 // plain `std::runtime_error` out would escape the NH0600 diagnostic and the

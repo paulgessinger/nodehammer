@@ -1,5 +1,6 @@
 #include <cstring>
 #include <ir/legacy/nhs8.hpp>
+#include <ir/node_tree.hpp>
 
 #include <detail/overloaded.hpp>
 
@@ -1074,6 +1075,7 @@ expanded::Scene semanticSceneFromFlatBuffer(const fbs::SemanticScene &fb) {
         }
     }
 
+    validateNodeTree(scene);
     return scene;
 }
 
