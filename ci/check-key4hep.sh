@@ -12,7 +12,7 @@ detectors=$!
     # Key4hep is the only SDK check with shared backend dependencies.
     ci/build.sh install native stage
     ci/verify-shared-install.sh stage
-    bash ci/verify-ingest.sh build/ingestion-key4hep \
+    bash ci/verify-connector.sh build/connector-key4hep \
         -DNODEHAMMER_WITH_TGEO=ON -DNODEHAMMER_WITH_DD4HEP=ON \
         -DNODEHAMMER_WITH_GEOMODEL=ON -DNODEHAMMER_FETCH_GEOMODEL=OFF
     "$NH_PYTHON" -m pytest ci -q

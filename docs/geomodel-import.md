@@ -2,18 +2,18 @@
 
 Build with `NODEHAMMER_WITH_GEOMODEL=ON` and an installed GeoModelCore/GeoModelIO
 6.29.0 or later. The importer is validated against 6.29.0 with GCC 14/15 and
-C++20 for ingestion. Athena integration and a public in-memory adapter header
+C++20 for the connector. Athena integration and a public in-memory adapter header
 are separate follow-up work.
 
 For a standalone source build, also enable `NODEHAMMER_FETCH_GEOMODEL=ON`:
 
 ```sh
-cmake -S . -B build/ingest -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release -DNODEHAMMER_INGEST_ONLY=ON \
+cmake -S . -B build/connector -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DNODEHAMMER_CONNECTOR_ONLY=ON \
   -DNODEHAMMER_BUILD_TESTS=ON -DNODEHAMMER_WITH_GEOMODEL=ON \
   -DNODEHAMMER_FETCH_GEOMODEL=ON
-cmake --build build/ingest --parallel 4
-ctest --test-dir build/ingest --output-on-failure
+cmake --build build/connector --parallel 4
+ctest --test-dir build/connector --output-on-failure
 ```
 
 The fetch option defaults to **OFF** and requires the importer to be enabled.
@@ -34,15 +34,15 @@ normal nodehammer install does not install GeoModel headers or libraries. To
 install the fetched dependency separately (using the default FetchContent paths):
 
 ```sh
-cmake --build build/ingest --target GeoModelIOHelpers --parallel 4
-cmake --install build/ingest/_deps/geomodel-build --prefix /absolute/path/to/geomodel
+cmake --build build/connector --target GeoModelIOHelpers --parallel 4
+cmake --install build/connector/_deps/geomodel-build --prefix /absolute/path/to/geomodel
 ```
 
 `GeoModelIOHelpers` builds the complete Core/IO library set needed by that install.
 Add the prefix to `CMAKE_PREFIX_PATH` for subsequent installed-package builds and
 its `lib` directory to the runtime library search path (for example,
 `LD_LIBRARY_PATH` on Linux). GeoModelRead accompanies the optional backend in
-both full and ingestion builds.
+both full and connector builds.
 
 ```sh
 nodehammer convert -i detector.db -o detector.nhb
@@ -59,14 +59,14 @@ entry point is `ir::importGeoModel(const GeoVPhysVol&, source)`.
 The Key4hep job also tests GeoModel. GeoModel is not supplied by that stack:
 the full build uses `NODEHAMMER_FETCH_GEOMODEL=ON` to build Core/IO with
 Key4hep's compiler and dependencies. The job then installs that GeoModel
-separately and uses `find_package` in the independent C++20 ingestion build,
+separately and uses `find_package` in the independent C++20 connector build,
 including installed and embedded consumers. Both builds enable all three
 backends (TGeo, DD4hep and GeoModel).
 
 The GeoModel tests create small SQLite fixtures during the run. They cover
-conversion, opaque-shape policy, NHB round-trips and deferred trap tessellation;
-CI does not download an ATLAS detector snapshot or require Athena. The existing
-FCC-ee conversion remains the TGeo/DD4hep integration test.
+conversion, opaque-shape policy, NHB round-trips and deferred trap tessellation.
+The separate [detector examples](../examples/README.md) also exercise a pinned
+ATLAS Phase 2 SQLite snapshot. Neither check requires an Athena installation.
 
 ## Fidelity
 

@@ -29,7 +29,7 @@ def test_key4hep_waits_for_both_suites(tmp_path, sdk_failure, detector_failure):
         exit "$SDK_STATUS"
     ''')
     stub('verify-shared-install.sh', 'touch shared')
-    stub('verify-ingest.sh', 'test "$CMAKE_BUILD_PARALLEL_LEVEL" = 2 && touch ingest')
+    stub('verify-connector.sh', 'test "$CMAKE_BUILD_PARALLEL_LEVEL" = 2 && touch connector')
     python = stub('python', '''
         if [[ "$1" == ci/detectors.py ]]; then
             [[ "$PYTHONPATH" == "$PWD/build/Release/python"* ]]
@@ -49,5 +49,5 @@ def test_key4hep_waits_for_both_suites(tmp_path, sdk_failure, detector_failure):
     )
     assert (result.returncode == 0) == (not sdk_failure and not detector_failure)
     assert (tmp_path / 'sdk').exists() and (tmp_path / 'detectors').exists()
-    for step in ['shared', 'ingest', 'pytest']:
+    for step in ['shared', 'connector', 'pytest']:
         assert (tmp_path / step).exists() == (not sdk_failure)

@@ -316,7 +316,8 @@ Key CMake options:
 | `NODEHAMMER_WITH_GEOMODEL` | GeoModel SQLite importer | Prototype; [fidelity notes](docs/geomodel-import.md) |
 | `NODEHAMMER_FETCH_GEOMODEL` | Build pinned GeoModel Core/IO (default OFF; requires prerequisites) | [Build notes](docs/geomodel-import.md) |
 | `NODEHAMMER_BUILD_TESTS` | Build the Catch2 unit-test binary | ✅ |
-| `NODEHAMMER_BUILD_SHARED` | Also build and install `libnodehammer` and `libnodehammer_ingest` + the public headers + a CMake package config | 🚧 packaging works; the API it exposes is still being written |
+| `NODEHAMMER_CONNECTOR_ONLY` | Build the C++20 connector SDK with optional geometry backends | [Connector guide](docs/connector.md) |
+| `NODEHAMMER_BUILD_SHARED` | Install `libnodehammer`, `libnodehammer_connector`, public headers and CMake package | ✅ |
 
 With `NODEHAMMER_BUILD_SHARED=ON`, `cmake --install` adds both shared libraries,
 `include/nodehammer/`, and a package config, so a consumer needs only:
@@ -327,7 +328,7 @@ target_link_libraries(app PRIVATE nodehammer::shared)
 ```
 
 No `find_dependency` for zstd, flatbuffers, manifold or the rest — the shared
-library absorbs them. `ci/shared-build.sh` runs the whole thing end to end and,
+library absorbs them. `ci/verify-shared-install.sh` checks the package and,
 on ELF, checks that nothing third-party or internal escaped into the export
 table. CI runs it on every native platform.
 
@@ -392,8 +393,9 @@ web/           browser viewer entry point
 MIT © Paul Gessinger — see [LICENSE](LICENSE). Third-party license texts
 for vendored/bundled assets live under [LICENSES/](LICENSES).
 
-### Embedding geometry ingestion
+### Embedding the connector
 
-For experiment integration without the processing/viewer dependency stack, see
-[the C++20 ingestion library](docs/ingestion-library.md). It reuses existing ROOT
-and DD4hep installations and provides `nodehammer::ingest`.
+Use the [C++20 connector](docs/connector.md) to convert experiment
+geometry to NHB bytes. Link `nodehammer::connector` from an installed SDK
+or build it in your project with FetchContent and `NODEHAMMER_CONNECTOR_ONLY=ON`.
+It reuses existing ROOT and DD4hep installations.

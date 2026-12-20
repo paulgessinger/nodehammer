@@ -1,5 +1,29 @@
 # Event display — design & integration strategy
 
+## Phase 1 event formats
+
+Phase 1 covers two external event formats. Both adapters are planned for
+the connector, the full native library and WebAssembly.
+
+| Format | Import | Export |
+| --- | --- | --- |
+| Phoenix JSON | Yes | Yes |
+| EDM4hep JSON | Yes | Deferred |
+
+Both adapters will use the shared `EventScene` model, which is still under
+design. They can use `nlohmann_json` privately and require no experiment
+software. The choice of external formats leaves the native event encoding
+and live transport protocol open.
+
+TrackML CSV, ATLAS JiveXML, CMS `.ig` archives and EDM4hep ROOT input are
+deferred. Phase 1 adds no XML, archive or ROOT dependencies for event I/O.
+
+## Original proposal
+
+The Phase 1 scope above takes precedence over the format roadmap in §14.
+See the [connector SDK guide](connector.md) for the current shared
+library build. The single-header packaging described below is historical.
+
 Status: **design / not yet implemented.** This document captures the target
 architecture for adding a per-event display to nodehammer and, more importantly,
 for *driving it from experiment frameworks* (DD4hep / TGeo / GeoModel / edm4hep)

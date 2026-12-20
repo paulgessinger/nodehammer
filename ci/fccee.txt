@@ -3,7 +3,7 @@ FCC-ee backend CI
 
 The existing backend job (job id lcg) now runs in the Key4hep 2026-04-08
 release on EL9. ROOT/TGeo and DD4hep remain enabled, and the unit, installed
-shared-library and standalone ingestion checks remain in the job. Its Conan
+shared-library and standalone connector checks remain in the job. Its Conan
 and compiler caches are separate from the former LCG 109 environment.
 
 The representative suite is CLD_o2_v08, ALLEGRO_o1_v01, IDEA_o1_v03 and
@@ -13,7 +13,7 @@ a fresh Python worker using read_semantic with dd4hep.useGlobalDetector=true
 The steering script defaults to four workers and gives each input a fresh
 process. CI starts the two IDEA imports first in a two-worker pool. After
 native CTest and GeoModel installation, ci/check-key4hep.sh runs that pool
-alongside the SDK, ingestion and CI tests, with two build slots for those
+alongside the SDK, connector and CI tests, with two build slots for those
 checks. Both branches must finish successfully. The detector output is
 reloaded and validated with inspect summary. IDEA imports must retain at
 least 200 million occurrences. Reduced historical fixtures cannot pass.

@@ -1,0 +1,157 @@
+# The nodehammer connector
+
+Link `nodehammer::connector` to convert geometry in a native C++20 application.
+The connector supplies scene handles, diagnostics, and raw or zstd-compressed
+NHB bytes. It can use the application's existing ROOT and DD4hep installations.
+The [public API guide](public-api-sketch.md) lists the available functions.
+
+## Build from source inside a parent project
+
+An experiment package can build the connector in the same CMake invocation as
+its own component. This uses the parent's compiler and requires CMake 3.25 or
+newer. No separate nodehammer install or Conan setup is needed. Set
+`NODEHAMMER_REVISION` to a commit that provides the connector target.
+
+```cmake
+include(FetchContent)
+
+set(NODEHAMMER_CONNECTOR_ONLY ON)
+set(NODEHAMMER_BUILD_TESTS OFF)
+FetchContent_Declare(nodehammer
+    GIT_REPOSITORY https://github.com/paulgessinger/nodehammer.git
+    GIT_TAG "${NODEHAMMER_REVISION}"
+)
+FetchContent_MakeAvailable(nodehammer)
+
+target_link_libraries(my_experiment PRIVATE nodehammer::connector)
+```
+
+During development, point the same build at an editable checkout with
+`-DFETCHCONTENT_SOURCE_DIR_NODEHAMMER=/absolute/path/to/nodehammer`.
+CMake skips the nodehammer download and builds the local sources. A parent
+that already owns the checkout can also use `add_subdirectory` with the
+same options.
+
+Resolve experiment backends in the parent before calling
+`FetchContent_MakeAvailable`. For example, for DD4hep use
+
+```cmake
+find_package(ROOT REQUIRED COMPONENTS Geom)
+find_package(DD4hep REQUIRED)
+set(NODEHAMMER_WITH_DD4HEP ON) # also enables TGeo
+```
+
+For ROOT alone set `NODEHAMMER_WITH_TGEO ON`. The connector reuses existing
+backend targets. An application that calls backend APIs directly also links
+the corresponding targets, such as `ROOT::Geom` or `DD4hep::DDCore`. See the
+[GeoModel build notes](geomodel-import.md) for the optional SQLite backend.
+The live GeoModel adapter is still internal.
+
+The connector resolves glm, unordered_dense, FlatBuffers and zstd from existing
+targets, compatible packages or FetchContent. To build offline, provide any
+missing sources through `FETCHCONTENT_SOURCE_DIR_<NAME>` overrides for
+`GLM`, `UNORDERED_DENSE`, `FLATBUFFERS` and `ZSTD`. A fetched FlatBuffers
+build supplies `flatc` on native builds. Installed packages and cross builds
+need a compatible host compiler for the schemas. Generated schema headers
+stay in the build tree.
+
+## Installed SDK components
+
+| Installation | Components | CMake targets |
+| --- | --- | --- |
+| `NODEHAMMER_CONNECTOR_ONLY=ON` | `Connector` | `nodehammer::connector` |
+| Full build with `NODEHAMMER_BUILD_SHARED=ON` | `Connector`, `Shared` | `nodehammer::connector`, `nodehammer::shared` |
+| Default full build | None | Executable only |
+
+```cmake
+find_package(nodehammer CONFIG REQUIRED COMPONENTS Connector)
+target_link_libraries(my_experiment PRIVATE nodehammer::connector)
+```
+
+For general file I/O, format discovery, configuration, tessellation or the
+callable CLI, use `COMPONENTS Shared` and link `nodehammer::shared`. The full
+library includes the connector implementation. Without explicit components,
+`find_package` loads all available targets. Link one library per consumer and
+exchange serialized bytes between independent deployments.
+
+## Geometry in memory
+
+```cpp
+#include <nodehammer/dd4hep.hpp>
+#include <nodehammer/nhb.hpp>
+
+auto result = nodehammer::fromDD4hep(detector); // dd4hep::Detector&
+auto bytes = nodehammer::toNhbZstd(result.scene);
+auto restored = nodehammer::fromNhb(bytes);
+```
+
+The caller retains ownership of the detector and can inspect `result.diags`
+before saving or sending the bytes. Both SDK libraries absorb static zstd.
+Their public CMake interfaces expose no implementation dependencies. Enabled
+experiment backends remain shared runtime dependencies, so a process loading
+a plugin must be able to locate those libraries and the connector.
+
+## Building and installing
+
+### Minimal SDK
+
+```sh
+cmake -S . -B build-connector -G Ninja \
+  -DNODEHAMMER_CONNECTOR_ONLY=ON \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build-connector
+cmake --install build-connector --prefix /path/to/install
+```
+
+### Full SDK plus executable
+
+```sh
+cmake -S . -B build-full -G Ninja \
+  -DNODEHAMMER_BUILD_SHARED=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-full
+cmake --install build-full --prefix /path/to/install
+```
+
+The full SDK installs both shared libraries, the executable, public headers
+and the CMake package. The minimal SDK omits the full library's I/O, config
+and render headers. Both SDKs include adapter headers for TGeo and DD4hep.
+For disabled backends these headers report a compile error with rebuild
+instructions.
+
+Both SDKs need two CMake **install components**. `Development` contains
+headers, exports and shared link files. `Runtime` contains the shared
+libraries and, for full builds, the executable. An unfiltered
+`cmake --install` installs both. Use the separate `find_package` components
+above to choose which library a consumer links.
+
+Use a compatible compiler, C++ runtime, and build configuration, especially on
+Windows. Backend selection is shared across targets in one build directory.
+Different selections require separate builds.
+
+## Compilation and Python packaging
+
+Connector translation units compile as C++20 into an object library. On
+macOS/Linux, those objects are reused in the connector shared library, the internal
+complete `nodehammer_lib` archive, and `nodehammer_shared`. Remaining library
+sources compile as C++23. Windows builds separate static and DLL connector
+objects because their export annotations differ.
+
+The executable links the full static archive. That archive contains
+nodehammer's own objects. CMake supplies third-party dependencies at the
+final link. The archive stays in the build tree.
+
+Python links the full shared library. Wheel builds select the Python build
+target and install component, packaging the extension and its sibling shared
+library without the SDK, standalone executable, or static archives. They do not
+build the unused static variant.
+
+## Verification
+
+`bash ci/verify-connector.sh build/connector-ci` builds the standalone SDK,
+checks its installation and runs a C++20 consumer using both the installed
+package and a FetchContent source override. Set `NH_CONNECTOR_REVISION` to a
+commit in the local repository to test a pinned Git checkout instead of the
+override. Both paths load a plugin into a host that has no nodehammer link
+and round-trip the Open Data Detector through compressed NHB. The full
+ROOT-enabled build also compares the connector's NHB output with the full
+library's output.

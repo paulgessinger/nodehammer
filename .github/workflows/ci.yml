@@ -348,12 +348,13 @@ jobs:
         shell: bash
         run: ci/verify-shared-install.sh stage
 
-      # A fresh configure proves ingestion works without the full build's
+      # A fresh configure proves the connector works without the full build's
       # dependency graph; it can reuse this runner's compiler and build tools.
-      - name: Verify standalone C++20 ingestion
+      - name: Verify standalone C++20 connector
         if: matrix.artifact-name == 'nodehammer-linux-x86_64'
         shell: bash
         env:
+          NH_CONNECTOR_REVISION: ${{ github.sha }}
           # Inherit the launchers in all three independent CMake builds.
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -361,7 +362,7 @@ jobs:
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: "1"
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime,pch_defines,locale,clang_index_store
-        run: bash ci/verify-ingest.sh build/ingestion-ci
+        run: bash ci/verify-connector.sh build/connector-ci
 
       - name: Package archive
         shell: bash
@@ -1171,7 +1172,7 @@ jobs:
             trap 'ccache -sv' EXIT
             # Conan caches compiled dependency packages. Enable ccache only
             # afterwards to avoid also caching their object files. Inherit the
-            # launchers in nodehammer and the independent SDK/ingestion builds;
+            # launchers in nodehammer and the independent SDK/connector builds;
             # flags on ci/build.sh configure alone do not reach the latter.
             export CMAKE_C_COMPILER_LAUNCHER=ccache
             export CMAKE_CXX_COMPILER_LAUNCHER=ccache
