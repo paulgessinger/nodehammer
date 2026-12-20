@@ -142,7 +142,6 @@ if(NOT EMSCRIPTEN)
     add_library(nodehammer_connector SHARED EXCLUDE_FROM_ALL
         $<TARGET_OBJECTS:${NH_CONNECTOR_SHARED_OBJECTS}>)
     add_library(nodehammer::connector ALIAS nodehammer_connector)
-    add_library(nodehammer::ingest ALIAS nodehammer_connector)
     nh_set_compiler_options(nodehammer_connector)
     nh_set_visibility(nodehammer_connector)
     if(NODEHAMMER_CONNECTOR_ONLY OR NODEHAMMER_BUILD_SHARED)

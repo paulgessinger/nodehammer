@@ -316,7 +316,7 @@ Key CMake options:
 | `NODEHAMMER_WITH_GEOMODEL` | GeoModel SQLite importer | Prototype; [fidelity notes](docs/geomodel-import.md) |
 | `NODEHAMMER_FETCH_GEOMODEL` | Build pinned GeoModel Core/IO (default OFF; requires prerequisites) | [Build notes](docs/geomodel-import.md) |
 | `NODEHAMMER_BUILD_TESTS` | Build the Catch2 unit-test binary | ✅ |
-| `NODEHAMMER_CONNECTOR_ONLY` | Build the C++20 connector SDK with optional geometry backends | [Connector guide](docs/ingestion-library.md) |
+| `NODEHAMMER_CONNECTOR_ONLY` | Build the C++20 connector SDK with optional geometry backends | [Connector guide](docs/connector.md) |
 | `NODEHAMMER_BUILD_SHARED` | Install `libnodehammer`, `libnodehammer_connector`, public headers and CMake package | ✅ |
 
 With `NODEHAMMER_BUILD_SHARED=ON`, `cmake --install` adds both shared libraries,
@@ -395,7 +395,7 @@ for vendored/bundled assets live under [LICENSES/](LICENSES).
 
 ### Embedding the connector
 
-Use the [C++20 connector](docs/ingestion-library.md) to convert experiment
+Use the [C++20 connector](docs/connector.md) to convert experiment
 geometry to NHB bytes. Link `nodehammer::connector` from an installed SDK
 or build it in your project with FetchContent and `NODEHAMMER_CONNECTOR_ONLY=ON`.
 It reuses existing ROOT and DD4hep installations.

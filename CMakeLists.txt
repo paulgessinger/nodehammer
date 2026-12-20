@@ -17,11 +17,6 @@ option(NODEHAMMER_FETCH_GEOMODEL "Build pinned GeoModel Core/IO from source" OFF
 if(NODEHAMMER_FETCH_GEOMODEL AND NOT NODEHAMMER_WITH_GEOMODEL)
     message(FATAL_ERROR "NODEHAMMER_FETCH_GEOMODEL requires NODEHAMMER_WITH_GEOMODEL=ON")
 endif()
-# Keep existing command lines and embedding projects working without creating
-# a second cached option. An explicit connector setting always wins.
-if(DEFINED NODEHAMMER_INGEST_ONLY AND NOT DEFINED NODEHAMMER_CONNECTOR_ONLY)
-    set(NODEHAMMER_CONNECTOR_ONLY "${NODEHAMMER_INGEST_ONLY}")
-endif()
 option(NODEHAMMER_CONNECTOR_ONLY "Build only the C++20 connector library" OFF)
 if(NODEHAMMER_CONNECTOR_ONLY)
     include(cmake/ConnectorOnly.cmake)
@@ -680,7 +675,6 @@ if(NODEHAMMER_BUILD_SHARED)
     add_library(nodehammer_shared SHARED ${NH_CORE_INPUT}
         $<TARGET_OBJECTS:${NH_CONNECTOR_SHARED_OBJECTS}>)
     add_library(nodehammer::shared ALIAS nodehammer_shared)
-    add_library(nodehammer::nodehammer ALIAS nodehammer_shared)
     nh_core_common(nodehammer_shared)
 
     # Plain PRIVATE is enough to keep the generated export empty, so a consumer

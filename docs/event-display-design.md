@@ -21,7 +21,7 @@ deferred. Phase 1 adds no XML, archive or ROOT dependencies for event I/O.
 ## Original proposal
 
 The Phase 1 scope above takes precedence over the format roadmap in §14.
-See the [connector SDK guide](ingestion-library.md) for the current shared
+See the [connector SDK guide](connector.md) for the current shared
 library build. The single-header packaging described below is historical.
 
 Status: **design / not yet implemented.** This document captures the target

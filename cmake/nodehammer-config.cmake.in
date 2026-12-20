@@ -2,11 +2,9 @@
 
 set(nodehammer_FOUND TRUE)
 unset(nodehammer_NOT_FOUND_MESSAGE)
-set(nodehammer_Connector_FOUND FALSE)
-set(nodehammer_Ingest_FOUND FALSE)
-set(nodehammer_Shared_FOUND FALSE)
 set(_nh_available "")
 foreach(_nh_component Connector Shared)
+    set(nodehammer_${_nh_component}_FOUND FALSE)
     string(TOLOWER "${_nh_component}" _nh_suffix)
     if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/nodehammer-${_nh_suffix}-targets.cmake")
         list(APPEND _nh_available ${_nh_component})
@@ -18,9 +16,6 @@ set(_nh_requested ${nodehammer_FIND_COMPONENTS})
 if(NOT _nh_requested)
     set(_nh_requested ${_nh_available})
 endif()
-# The former Ingest component and target resolve to the same library.
-list(TRANSFORM _nh_requested REPLACE "^Ingest$" "Connector")
-list(REMOVE_DUPLICATES _nh_requested)
 
 foreach(_nh_component IN LISTS _nh_requested)
     if(NOT _nh_component IN_LIST _nh_available)
@@ -29,25 +24,11 @@ foreach(_nh_component IN LISTS _nh_requested)
             "Component '${_nh_component}' is not installed. Available: ${_nh_available}. ")
         continue()
     endif()
-    if(_nh_component STREQUAL "Connector")
-        # Both libraries absorb implementation archives. Experiment backends
-        # remain runtime dependencies; consumers need no CMake dependency lookup.
-        include("${CMAKE_CURRENT_LIST_DIR}/nodehammer-connector-targets.cmake")
-        set(nodehammer_Connector_FOUND TRUE)
-        set(nodehammer_Ingest_FOUND TRUE)
-        if(NOT TARGET nodehammer::ingest)
-            add_library(nodehammer::ingest ALIAS nodehammer::connector)
-        endif()
-    elseif(_nh_component STREQUAL "Shared")
-        # The full shared library absorbs implementation archives. Enabled
-        # shared backends remain runtime dependencies, not CMake dependencies.
-        include("${CMAKE_CURRENT_LIST_DIR}/nodehammer-shared-targets.cmake")
-        set(nodehammer_Shared_FOUND TRUE)
-        # Preserve the previously installed shared target spelling.
-        if(NOT TARGET nodehammer::nodehammer)
-            add_library(nodehammer::nodehammer ALIAS nodehammer::shared)
-        endif()
-    endif()
+    # Both libraries absorb implementation archives. Experiment backends
+    # remain runtime dependencies and require no CMake dependency lookup.
+    string(TOLOWER "${_nh_component}" _nh_suffix)
+    include("${CMAKE_CURRENT_LIST_DIR}/nodehammer-${_nh_suffix}-targets.cmake")
+    set(nodehammer_${_nh_component}_FOUND TRUE)
 endforeach()
 
 unset(_nh_available)

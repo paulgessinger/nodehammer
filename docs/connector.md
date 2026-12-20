@@ -74,12 +74,6 @@ library includes the connector implementation. Without explicit components,
 `find_package` loads all available targets. Link one library per consumer and
 exchange serialized bytes between independent deployments.
 
-**Migration.** Existing CMake projects can still request `Ingest` and link
-`nodehammer::ingest`. These names select the same connector. The build also
-accepts `NODEHAMMER_INGEST_ONLY` when `NODEHAMMER_CONNECTOR_ONLY` is unset.
-Rebuild consumers to link against the renamed `nodehammer_connector` shared
-library. The old binary filename is no longer installed.
-
 ## Geometry in memory
 
 ```cpp
