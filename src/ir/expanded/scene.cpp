@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <ir/expanded/scene.hpp>
+#include <ir/node_tree.hpp>
 namespace nodehammer::ir::expanded {
 void Scene::reseedIdCounters() {
     semantic::GeometryCatalogs::reseedIdCounters();
@@ -9,37 +10,20 @@ void Scene::reseedIdCounters() {
     }
 }
 void Scene::computeWorldTransforms() {
-    if (nodes.empty() || !nodes.contains(rootId)) {
-        return;
+    for (const auto id : checkedReachableNodes(*this)) {
+        auto &node = nodes.at(id);
+        node.worldTransform = node.parentId
+                                  ? nodes.at(*node.parentId).worldTransform * node.localTransform
+                                  : node.localTransform;
     }
-    nodes.at(rootId).worldTransform = nodes.at(rootId).localTransform;
-    visitBFS([this](const Node &node) {
-        for (const auto childId : node.children) {
-            // Skip rather than throw on a dangling child id, matching visitBFS.
-            const auto it = nodes.find(childId);
-            if (it == nodes.end()) {
-                continue;
-            }
-            it->second.worldTransform = node.worldTransform * it->second.localTransform;
-        }
-    });
 }
 
 void Scene::computeOriginalPaths() {
-    if (nodes.empty() || !nodes.contains(rootId)) {
-        return;
+    for (const auto id : checkedReachableNodes(*this)) {
+        auto &node = nodes.at(id);
+        node.originalPath = node.parentId ? nodes.at(*node.parentId).originalPath + "/" + node.name
+                                          : "/" + node.name;
     }
-    nodes.at(rootId).originalPath = "/" + nodes.at(rootId).name;
-    visitBFS([this](const Node &node) {
-        for (const auto childId : node.children) {
-            // Skip rather than throw on a dangling child id, matching visitBFS.
-            const auto it = nodes.find(childId);
-            if (it == nodes.end()) {
-                continue;
-            }
-            it->second.originalPath = node.originalPath + "/" + it->second.name;
-        }
-    });
 }
 
 std::size_t Scene::deduplicateLogVols() {

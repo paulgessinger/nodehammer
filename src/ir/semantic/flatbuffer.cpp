@@ -745,7 +745,6 @@ Scene sceneFromBytes(std::span<const std::byte> bytes) {
         throw std::runtime_error("NHB: invalid FlatBuffer size");
     if (std::memcmp(bytes.data() + 4, "NHS8", 4) == 0) {
         auto legacy = legacy::nhs8::semanticSceneFromBytes(bytes);
-        legacy.computeWorldTransforms();
         legacy.computeOriginalPaths();
         return fromExpanded(legacy);
     }

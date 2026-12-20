@@ -1,9 +1,8 @@
 #include <ir/expanded/adapt.hpp>
-#include <unordered_set>
+#include <ir/node_tree.hpp>
 
 namespace nodehammer::ir::semantic {
 Scene fromExpanded(const expanded::Scene &scene) {
-    using expanded::Node;
     using expanded::NodeId;
     if (scene.nodes.empty() && scene.logVols.empty() && scene.rootId.value == 0) {
         Scene result;
@@ -11,8 +10,9 @@ Scene fromExpanded(const expanded::Scene &scene) {
         result.reseedIdCounters();
         return result;
     }
-    if (!scene.nodes.contains(scene.rootId) || scene.nodes.at(scene.rootId).parentId) {
-        throw std::invalid_argument("expanded scene requires a valid parentless root");
+    validateNodeTree(scene);
+    if (scene.nodes.empty()) {
+        throw Error{codes::kFatalInvalidNodeTree, "expanded scene with volumes has no root"};
     }
     Scene result;
     result.sourceFile = scene.sourceFile;
@@ -26,17 +26,10 @@ Scene fromExpanded(const expanded::Scene &scene) {
         OccurrenceId path;
     };
     std::vector<Pending> pending{{scene.rootId, {}}};
-    std::unordered_set<NodeId> visited;
     while (!pending.empty()) {
         auto current = std::move(pending.back());
         pending.pop_back();
-        if (!visited.insert(current.node).second) {
-            throw std::invalid_argument("expanded scene has a cycle or repeated child");
-        }
         const auto &node = scene.nodes.at(current.node);
-        if (node.id != current.node) {
-            throw std::invalid_argument("expanded node key/id mismatch");
-        }
         const auto &sourceVolume = scene.logVols.at(node.logVolId);
         if (sourceVolume.id != node.logVolId) {
             throw std::invalid_argument("expanded volume key/id mismatch");
@@ -45,9 +38,6 @@ Scene fromExpanded(const expanded::Scene &scene) {
                              sourceVolume.materialId};
         for (std::size_t i = 0; i < node.children.size(); ++i) {
             const auto &child = scene.nodes.at(node.children[i]);
-            if (child.parentId != node.id) {
-                throw std::invalid_argument("expanded parent/child links disagree");
-            }
             volume.daughters.push_back(
                 {child.name, LogVolId{child.id.value}, child.localTransform});
             auto path = current.path;
@@ -66,9 +56,6 @@ Scene fromExpanded(const expanded::Scene &scene) {
             result.metadata.sourceSystems.emplace(current.path, node.sourceSystem);
         if (node.degradation.any())
             result.metadata.degradation.emplace(current.path, node.degradation);
-    }
-    if (visited.size() != scene.nodes.size()) {
-        throw std::invalid_argument("expanded scene has disconnected nodes");
     }
     (void)result.validate();
     result.reseedIdCounters();

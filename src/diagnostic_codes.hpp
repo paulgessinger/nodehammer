@@ -91,6 +91,7 @@ inline constexpr std::string_view kErrGeometryApproximation = "NH0201";
 inline constexpr std::string_view kInfoDriftChamber = "NH0202";
 inline constexpr std::string_view kWarnDriftChamber = "NH0203";
 inline constexpr std::string_view kWarnDaughterSubtraction = "NH0204";
+inline constexpr std::string_view kFatalInvalidNodeTree = "NH0205";
 
 // ── TGeo importer ─────────────────────────────────────────────────────────────
 inline constexpr std::string_view kFatalTgeoOpenFailed = "NH0300";
