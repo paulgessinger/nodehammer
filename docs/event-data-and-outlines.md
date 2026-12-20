@@ -1,0 +1,350 @@
+# Event data and detector outlines
+
+**Design proposal, December 2026.** This expands the
+[event display design](event-display-design.md). The catalog, event reader
+and overlay described here are proposed work.
+
+An event should be useful with only world coordinates. A hit can also identify
+the sensor that recorded it. The viewer can then draw the sensor boundary even
+if the detector renderer combined a whole layer into one mesh. The same lookup
+can highlight a calorimeter cell or select all hits on a picked sensor.
+
+## Phase 1 implementation
+
+Follow the [Phase 1 format scope](event-display-design.md#phase-1-event-formats).
+Start with portable `EventScene` types and Phoenix JSON import and export.
+Then add EDM4hep JSON import. A world-space event needs no detector catalog,
+native event encoding or live transport.
+
+Share the C++20 implementation across the [connector SDK](connector.md)
+(`nodehammer::connector`), full native library and WebAssembly. Keep
+`nlohmann_json` private to the implementation. Test the same fixtures on
+native and WASM, and exercise the public API from an external connector
+consumer. For Phoenix, include a multi-event round trip that preserves event
+keys, collection names, original row order, associations and exact IDs.
+
+Defer TrackML CSV, ATLAS JiveXML, CMS `.ig` and EDM4hep ROOT input.
+A later connector adapter could use the experiment's installed libraries
+to read a `podio::Frame` or ROOT file.
+
+## What lives where
+
+**NHB owns detector annotations. EventScene records one event.**
+The viewer decides how to display it. Geometry-only exports can include
+optional fields set to `none` or empty catalog columns.
+
+| Lifetime | Data | Owner |
+| --- | --- | --- |
+| Geometry and alignment revision | Source solids, placements, transforms and an optional [detector-element catalog](#detector-element-catalog-in-nhb) | `.nhb`, loaded once |
+| One event | Physics objects, attributes, associations and references into the detector | `EventScene` in memory, with `.nhe` proposed for native storage |
+| Current view | Visible collections, cuts, energy scale, selected objects and GPU batches | Viewer |
+
+## One event in memory
+
+Keep the input file or live source responsible for listing and fetching events.
+A Phoenix file can contain multiple events. The renderer takes one immutable
+event and can replace it without rebuilding the detector.
+
+- **Header.** Schema version, event key, optional run/event numbers and time,
+  coordinate frame, units, and a geometry reference for bound events.
+  Normalize once to detector-world mm, GeV, GeV/c, ns and radians. Apply an
+  explicit transform into the loaded scene's world coordinates for display.
+  The [viewer](viewer-embed.md) preserves DD4hep/TGeo centimetres, while
+  [GeoModel](geomodel-import.md) uses millimetres. Record any import defaults.
+- **Typed collections.** Give each collection an event-local ID, name and kind.
+  An object reference is a collection ID and original row index. Keep row order
+  intact when filtering or batching. Preserve unknown attributes and source
+  IDs for inspection. Keep imported style hints separate from measured values.
+- **Links.** Typed relations connect objects across collections, for example
+  cluster → calorimeter hits, track → tracker hits and vertex → tracks.
+  Preserve optional contribution weights when supplied. A missing relation
+  means unavailable information. An empty list means a known empty membership.
+- **Detector references.** A hit can carry its original channel ID and a
+  separate element key `(readout, uint64 ID)`. Encode 64-bit IDs as strings
+  in JSON to preserve them through JS. Many pixels can refer to one sensor.
+  When a cell ID already identifies the drawable element, use that ID once
+  with the collection's readout. An NHE never needs a copy of the detector
+  catalog, solid or world transform.
+
+| Kind | Minimum useful payload | Additional data to retain |
+| --- | --- | --- |
+| Tracker hit | World point, segment endpoints, box center and dimensions, or element key alone for an outline | Time, signal, channel and element keys |
+| Track | Ordered world samples or identified track parameters | Perigee convention, reference point, charge, momentum and hit links |
+| Vertex | World point | Covariance, vertex type and track links |
+| Calorimeter hit or cell | Energy and a world position, imported footprint or resolvable cell key | Time, layer and channel ID |
+| Calorimeter cluster | Energy and a centroid, pointing direction or drawable constituents | Independent shower axis, hit links, shape and uncertainties |
+
+An element key alone identifies the sensor without specifying a hit position.
+Do not place a synthetic hit at its center. Likewise, keep parameter-only
+tracks even when no propagation model is configured.
+Two samples suffice for a segment. Report rows that cannot yet be drawn.
+Jets, missing momentum and composite particles can use the same collection
+and link conventions later.
+
+One option for a future native `.nhe` format is a versioned FlatBuffer per
+event, with flat arrays and offsets for variable-length tracks and links,
+and interned element keys. Settle the native encoding after testing multiple
+producers. Phoenix JSON is a separate interchange format with its own defaults
+and optional fields.
+
+## Calorimeter clusters
+
+[Phoenix's format guide](https://github.com/HSF/phoenix/blob/main/guides/developers/event_data_format.md#caloclusters-and-calocells)
+describes a cluster by energy, η and φ. An optional θ overrides η for positioning.
+The [renderer](https://github.com/HSF/phoenix/blob/3bb607063a46586d8c6b9e66cdc3eb0f7627001c/packages/phoenix-event-display/src/loaders/objects/phoenix-objects.ts#L602-L753)
+projects from the origin onto a barrel or endcap and centers a radial box there.
+The default cylinder has radius 1800 and half-length 3600 in scene units.
+The square side defaults to 40. The length defaults to 0.03 times the input
+energy and is clamped to at least the side. The file can override placement
+(`radius` or `z`), dimensions (`side`, `length`), color and opacity. In this
+implementation an explicit radius alone measures distance along the ray.
+Phoenix also supports separate cell collections, including planar cells and
+eight-corner solids. The standard cluster record supplies no cell membership.
+
+Preserve the distinction between a measured centroid, a direction from the
+interaction point and the intrinsic shower direction. [EDM4hep](https://github.com/key4hep/EDM4hep/blob/main/edm4hep.yaml)
+stores a position, intrinsic angles and links to calorimeter hits. Offer two
+views of the same cluster.
+
+1. **Energy display.** Anchor a tower at the centroid when present. For
+   angular data, intersect a ray with a configurable envelope for that
+   collection. Honor explicit Phoenix placement and style hints in compatibility
+   mode. Keep the energy in physical units when changing the drawing scale.
+2. **Constituent display.** Resolve linked cells through the NHB catalog or
+   use footprints supplied by the input format. Color or extrude the cells
+   by deposited energy. A virtual cell can occupy only part of a sensitive
+   volume. If only the enclosing module is known, offer a module highlight
+   and show the available hit positions or tower. Never infer membership
+   from proximity.
+
+For example, a cluster with a calibrated energy of 12 GeV may reference
+rows 4 and 9 in collection 3. Selecting the tower highlights both hits.
+Hiding row 4 changes the visible highlights while preserving its membership
+and the 12 GeV measurement. Keep the calibrated value even if the sum of the
+deposits differs. For a Phoenix tower with only angles, keep the projected
+position in the viewer so that changing the envelope moves the tower without
+creating a fictitious measured centroid.
+
+## Detector-element catalog in NHB
+
+The experiment client can annotate selected readouts while it still has
+access to the detector description. A catalog entry binds one element key
+to a **physical occurrence** and, occasionally, a different display shape.
+A logical volume can have thousands of placements. Names can repeat, and a
+render mesh can contain many sensors.
+
+| Logical field | Meaning |
+| --- | --- |
+| Readout and element ID | Unique within this geometry revision. ID zero is valid. |
+| Source occurrence | The placement of the solid, or the host placement of a virtual element |
+| Optional shape override | A shared NHB solid or local polygon template |
+| Optional transform | From the override's local frame to its host frame. Defaults to identity. |
+
+### Shape fidelity
+
+The goal is a recognizable sensor outline. An exact model of the active area
+is optional. Use the following order when preparing a catalog.
+
+1. **Inherit the source solid and transform.** Accept the full drawable
+   [NHB shape vocabulary](../schemas/shared.fbs#L23-L66), including Boolean
+   solids. An ATLAS ITk endcap strip sensor modeled as a trapezoid intersected
+   with a disc can keep that intersection. Do not fit it to a trapezoid.
+2. **Reference a simpler solid** if the source shape is unavailable, too
+   expensive to tessellate or a poor representation of the readout. A producer
+   can point several elements at the same replacement shape.
+3. **Approximate with a polygon** when a solid is impractical. Share a local
+   planar contour and place it with the host transform. Preserve holes with
+   inner contours when needed. The producer chooses the approximation and
+   records it as such on the template.
+
+An explicit override wins for display and leaves the detector solid intact.
+For a virtual cell or an omitted sensor, use a retained ancestor as host
+and supply the relative placement. Without a drawable shape or fallback,
+keep the measurement and report the missing outline.
+
+### Resolving identifiers
+
+For DD4hep, the [current importer](../src/ir/dd4hep/semantic/shared_importer.cpp#L167-L252)
+already follows placements and annotates sensitivity. Extend the client to
+capture the readout and [VolumeID](https://dd4hep.web.cern.ch/dd4hep/reference/classdd4hep_1_1VolumeManager.html)
+of each relevant sensitive placement. Resolve
+[channel IDs](https://dd4hep.web.cern.ch/dd4hep/usermanuals/DDRecManual/DDRecManualse4.html)
+with the experiment's segmentation in the client. This keeps detector-specific
+decoders out of the browser. Other experiments can supply their own keys.
+
+An NHE using detector references identifies the **complete annotated NHB**
+by the digest of its uncompressed bytes. Include the alignment revision in
+the catalog when applicable. Compute the digest after serialization and
+store it on the event or in a shared stream header. Recompression preserves
+the binding. A geometry name can help locate a file. Only a matching revision
+authorizes the lookup. Missing, ambiguous or stale bindings suppress the
+outline and produce a diagnostic. Independently positioned hits remain
+usable if their frame is compatible.
+
+Plain Phoenix XYZ hits still work. A producer can supply the key as an
+extra attribute, or the importer can map a known field under an explicit
+readout convention. A spatial query by position alone can suggest candidates.
+Overlaps and alignment shifts make it unreliable as an authoritative link.
+
+## Keeping NHB compact
+
+Extend the [NHS9 root](../schemas/shared.fbs) with one optional catalog.
+Keep the existing [column encoding and whole-file zstd](nhs9-current.txt).
+The following layout is a candidate to measure before freezing the schema.
+
+- **Keep empty catalogs cheap.** Omitting the catalog, setting optional
+  fields to `none` and writing empty columns are all valid. Preserve geometry
+  semantics and keep the existing feature mask unchanged in these cases.
+  For a populated catalog, use a new required-feature bit so older readers
+  reject it explicitly instead of silently dropping annotations on re-export.
+  Continue to offer geometry-only export.
+- **Write only annotated elements.** Group by readout, store each readout
+  name once and sort by source occurrence, then element ID. No per-node
+  fields, string tags for IDs, expanded tree, full path strings or per-element
+  FlatBuffer tables. A pixel detector needs one row per sensor even if the
+  electronics address millions of channels.
+- **Two columns cover the common case.** Store unsigned 64-bit ID deltas
+  modulo 2⁶⁴ and unsigned LEB128 gaps between source ordinals, each starting
+  from zero per readout. Equal ordinals allow several keys on one host.
+  Reject duplicate keys, malformed gaps, overflow in ordinal sums, ordinals
+  outside the graph and inconsistent column lengths.
+- **Keep exceptions sparse.** Store override row indices and references to
+  pooled shapes, contours and transforms only where needed. Reuse existing
+  shape and transform indices. Keep override-only shapes and their Boolean
+  operands reachable during catalog cleanup. Generate highlight meshes on
+  demand. Never serialize an extra mesh or world matrix per sensor.
+- **Limit virtual segmentation costs.** Start with selected readouts and
+  shared cell templates. For large regular grids, evaluate a single range
+  and pitch per module before enumerating every cell. If irregular maps
+  dominate distribution size, consider a separately loadable catalog bound
+  to a specific NHB.
+
+A source ordinal is the zero-based depth-first preorder index in the exact
+serialized graph, with the root at zero and daughters in stored order. It is
+local to that file. The stable event-facing key remains the readout and ID.
+Reuse the [selector's subtree counts and child offsets](../src/selection/occurrence_selector.cpp#L221-L293)
+to descend to an ordinal and reconstruct its [daughter route](../src/ir/semantic.hpp#L280-L283)
+without expanding the tree. The [occurrence tree](../src/ir/semantic/occurrence_tree.hpp#L304-L339)
+then yields the volume and world transform. Build a lookup index only for
+requested readouts. Keep caches bounded on native and WASM.
+
+Viewer filters, merging, LOD and cuts leave this numbering intact. Exporting
+a pruned or reordered NHB changes it. Remap retained entries during projection,
+discard removed targets unless explicitly re-anchored, and issue a new binding.
+Never reuse a render ID or an ordinal from a previous file.
+
+### Size check on ODD
+
+The [ODD fixture](../odd.nhb.zst) is 427,089 bytes compressed. A sizing
+experiment used its 18,824 sensitive tracker silicon placements in source order,
+one readout and no overrides. Duplicating a 4 × 4 double matrix alone would
+cost 2,409,472 bytes before compression. The proposed two columns took
+169,445 bytes raw, including 18,853 bytes of ordinal gaps.
+
+| Synthetic ID distribution | Two columns compressed with zstd level 3 |
+| --- | ---: |
+| Structured IDs derived from the placement route | 616 bytes |
+| Uniformly random 64-bit IDs | 150,854 bytes |
+
+These measurements exclude FlatBuffer framing, readout names and any
+overrides. The fixture lacks real readout IDs. To repeat the experiment,
+select the [tracker placements](#first-test-on-the-open-data-detector) and omit the common
+first route component, pack the remaining daughter indices plus one into seven
+9-bit fields from most to least significant, and pad the tail with zeros.
+For the second case, initialize `rng = random.Random(42)` once in Python and
+call `rng.getrandbits(64)` for each row. Compress the little-endian
+ID delta column followed by the ordinal gaps as one frame (zstd 1.6.0).
+
+Before accepting the encoding, compare full files with the catalog off and on
+for real tracker IDs, a segmented calorimeter and repeated Boolean shapes.
+Record raw and compressed byte deltas, bytes per element, load time and peak
+WASM memory. Round-trip geometry with absent and empty catalogs and check
+that both preserve the same placements, shapes, transforms and metadata.
+Measure empty-catalog overhead across increasing placement counts. Check
+that unused geometry adds no catalog rows, repeated shapes add only
+references and adding pixel channels alone adds no sensor entries. Verify
+that decoding stays within FlatBuffers and wasm32 size limits.
+
+## Sharing the outline with picking
+
+[Mesh merging](../src/tessellation/tessellation_pass.cpp#L1108-L1113)
+consumes child nodes. A draw ID identifies at most the rendered batch or
+instance. The viewer [retains the uncut source](../src/viewer/build_controller.cpp#L199-L223).
+Publish the matching source and catalog together with the successfully installed
+render scene. An in-flight or failed rebuild must never change the resolver
+used for the scene still on screen.
+
+1. Resolve distinct hit keys once per event. Group by physical target and keep
+   the reverse list of contributing rows. Draw one outline per target with
+   at least one visible contributor. Update this count when a filter changes.
+2. Tessellate each selected solid or polygon lazily in local coordinates.
+   Cache by shape and tessellation settings. Instance the active placements
+   in a separate overlay. Keep the detector's existing merging and LOD.
+3. Draw the selected elements into a screen-space mask. Detect transitions
+   between background and foreground for silhouettes, including visible holes
+   in Boolean shapes. Use distinct transient IDs when touching sensors need
+   separate outlines. Apply the same depth and wedge tests as the scene,
+   with a small bias for coincident surfaces. Make X-ray display opt-in.
+4. Reuse that overlay for hover, hit selection, track-to-sensor selection
+   and cluster-to-cell highlighting. A fill pass can color the same elements
+   by energy, occupancy or detector status.
+
+A hit already supplies a target. Ship this direction first. Clicking an
+arbitrary sensor inside a merged mesh needs a reverse lookup. Later, draw
+candidate elements into an ID pass or ray-test a spatial index with the same
+visibility rules. Resolve the transient ID to a catalog entry and use the
+event's reverse list to select the contributing hits. Keep the catalog
+immutable across events.
+
+## First test on the Open Data Detector
+
+The checked-in [ODD fixture](../odd.nhb.zst) has 325,232 occurrences.
+Within `OpenDataTracker`, selecting material `Silicon` and `sensitive=true`
+gives 14,168 box placements sharing three shapes and 4,656 trapezoid placements
+sharing seven shapes. All ten shapes have a thin axis. The boxes are thin in
+local Z and the trapezoids in local Y. These are solid boundaries. The fixture
+has sensitivity and subdetector tags, with no authoritative readout IDs.
+
+The following sketch uses **synthetic** hit and sensor IDs. The route, scale
+and transformed coordinates come from the fixture. Add one NHB catalog entry
+for `(demo.pixel, 42)` at route `[0,0,1,0,0,0,0]` (source ordinal 5255).
+It inherits the placement's shape and transform. In the NHE sketch,
+`<annotated-nhb-sha256>` stands for the digest of the resulting uncompressed
+file. The original fixture has no catalog and has a different digest.
+
+```json
+{
+  "version": 1,
+  "eventKey": "two-pixels",
+  "frame": "detector-world",
+  "units": {"length": "mm", "energy": "GeV", "momentum": "GeV/c", "time": "ns", "angle": "rad"},
+  "geometry": "<annotated-nhb-sha256>",
+  "elements": [{"readout": "demo.pixel", "id": "42"}],
+  "collections": [{
+    "id": 1, "name": "PixelHits", "kind": "trackerHit",
+    "rows": [
+      {"position": [32.51222, -2.69750, -470.25], "channelId": "9007199254740993", "element": 0},
+      {"position": [31.97352,  1.77014, -468.75], "channelId": "9007199254740994", "element": 0}
+    ]
+  }]
+}
+```
+
+The following checks would establish parity between native and WASM.
+
+- Both hits land on the same 16.8 × 72 mm barrel sensor. Draw two points and
+  one outline. Selecting that outline returns rows 0 and 1 of collection 1.
+  Verify the channel IDs survive a JSON round trip exactly.
+- Merge the module, change LOD and move the cut. The placement stays fixed.
+  Advance to an empty event and clear both hits and the outline without
+  retessellating. Load an incompatible NHB and suppress the outline.
+- Repeat on the trapezoid at `[0,0,0,0,0,0,0,0]`. Its two end widths are 17 and
+  29 mm. Test repeated names and shared volumes with the existing
+  [occurrence fixtures](../tests/ir/test_shared_geometry.cpp).
+- Instance a trapezoid–disc intersection twice. Highlight one placement and
+  check its curved edge. Repeat with a shared polygon override and verify
+  that both sensor IDs still resolve independently.
+- Independently compare an angular Phoenix cluster against the
+  [ATLAS calibration sample](https://github.com/HSF/phoenix/blob/main/docs/assets/files/event_data/ATLAS_calibration.json)
+  and a centroid-based cluster with two linked cells. Changing the tower scale
+  must leave the measured energy, centroid and links intact.

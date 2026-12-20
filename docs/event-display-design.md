@@ -3,42 +3,42 @@
 ## Phase 1 event formats
 
 Phase 1 covers two external event formats. Both adapters are planned for
-the connector, the full native library and WebAssembly.
+the [C++20 connector](connector.md), the full native library and WebAssembly.
 
 | Format | Import | Export |
 | --- | --- | --- |
 | Phoenix JSON | Yes | Yes |
 | EDM4hep JSON | Yes | Deferred |
 
-Both adapters will use the shared `EventScene` model, which is still under
-design. They can use `nlohmann_json` privately and require no experiment
-software. The choice of external formats leaves the native event encoding
-and live transport protocol open.
+Start with the portable [`EventScene` model](event-data-and-outlines.md#one-event-in-memory)
+and Phoenix JSON import and export. Follow with EDM4hep JSON import.
+Both adapters can use `nlohmann_json` privately and require no experiment
+software. World-space hits work without detector annotations. The native
+event encoding and live transport protocol remain open.
 
 TrackML CSV, ATLAS JiveXML, CMS `.ig` archives and EDM4hep ROOT input are
 deferred. Phase 1 adds no XML, archive or ROOT dependencies for event I/O.
 
+## Detector and event data
+
+The event display is in design. See
+[Event data and detector outlines](event-data-and-outlines.md) for the
+proposed data model, storage measurements and worked ODD example.
+
+- **NHB owns the detector.** An optional, sparse detector-element catalog
+  associates readout IDs with physical placements. Reuse shared solids and
+  transforms. Geometry-only files can include unset fields or empty columns
+  while keeping [storage overhead small](event-data-and-outlines.md#keeping-nhb-compact).
+- **EventScene holds one event.** Hits can reference elements, tracks can link
+  to hits and clusters can link to cells. Section 3.3 describes how a future
+  native event format (`.nhe`) could carry those references.
+
 ## Original proposal
 
-The Phase 1 scope above takes precedence over the format roadmap in §14.
-See the [connector SDK guide](connector.md) for the current shared
-library build. The single-header packaging described below is historical.
-
-Status: **design / not yet implemented.** This document captures the target
-architecture for adding a per-event display to nodehammer and, more importantly,
-for *driving it from experiment frameworks* (DD4hep / TGeo / GeoModel / edm4hep)
-that have heavy, pinned runtime environments and are reluctant to add software to
-their dependency build stack.
-
-It is the product of a design discussion; nothing here is built yet. Where a
-claim depends on the current code, the relevant file is linked so the assumption
-can be re-checked before implementation.
-
-**Main path in one line:** a per-event JSON POST loop into a viewer server, plus
-a single **amalgamated C++ header** (compiled in the experiment's own
-environment) for the cases that need in-process geometry/event conversion.
-Everything heavier — a C API, a prebuilt client `.so`, Arrow, GDML — is deferred
-to §12 and is explicitly *not* on the critical path.
+The Phase 1 scope above takes precedence over the original schema, transport
+and implementation proposals below. The code inventory, single-header design
+and build plan are historical. See the [connector SDK guide](connector.md)
+for the current `nodehammer::connector` shared library.
 
 ---
 
@@ -84,7 +84,7 @@ constraints dominate every decision:
 
 ---
 
-## 2. Where the code is today (grounding)
+## 2. Code inventory at the time of the original study
 
 - **Viewer** (`src/viewer/`) is a native + wasm app (sokol_gfx / Dear ImGui). It
   loads a scene through `ProjectFs` → `BuildSession` → `SceneBuildJob`
@@ -132,8 +132,9 @@ schema must pin what the geometry IR leaves implicit:
   mm-vs-cm / MeV-vs-GeV class of bugs.
 - **Handedness / coordinate frame** — explicit; overlays align to the geometry's
   world-transform space (`SemanticNode::worldTransform`, a `glm::dmat4`).
-- **Geometry reference** — content hash of the `.nhb` (reproducible) with a
-  logical name/version fallback. Events reference geometry; they never carry it.
+- **Geometry reference** — use the digest of the uncompressed, annotated
+  `.nhb` for detector lookups. A logical name can help locate a candidate.
+  A mismatched digest disables the lookup.
 - **Schema/protocol version** — so a stale client fails loudly (see below).
 
 ### 3.2 One schema, two encodings — JSON is the default
@@ -178,10 +179,25 @@ drift against the geometry), and use **NDJSON** (one event per line) for
 multi-event *files* — a natural, stream-friendly container that binary FB would
 need its own framing for.
 
-### 3.3 Decouple geometry from events
+### 3.3 Detector annotations in NHB and measurements in NHE
 
-The viewer loads geometry once; events reference it and carry only per-event
-objects. Payloads stay tiny, and producers never ship geometry with each event.
+Load geometry once. A hit can carry a channel ID and a separate
+`(readout, element ID)` key. The optional [NHB catalog](event-data-and-outlines.md#detector-element-catalog-in-nhb)
+maps the key to the source occurrence. Many pixels share one sensor entry.
+Keep the ID and placement references in compact columns. Only exceptional
+elements need an override. No sensor needs a private copy of its world matrix
+or a mesh solely for highlighting.
+
+Use the placed solid, including Boolean shapes such as an ITk endcap strip
+sensor formed by intersecting a trapezoid and a disc. A shared simpler solid
+or approximate polygon is sufficient when the original is impractical.
+Precise active-area modeling is optional. The viewer can tessellate selected
+shapes on demand and [share a screen-space outline pass with picking](event-data-and-outlines.md#sharing-the-outline-with-picking)
+even when the regular scene merges the sensors.
+
+For calorimetry, a cluster can supply energy and direction for a Phoenix-style
+tower or link to measured cells for [constituent highlighting](event-data-and-outlines.md#calorimeter-clusters).
+The catalog can describe virtual cells relative to a host placement.
 
 ---
 
@@ -598,14 +614,15 @@ recorded here so the main path stays lean.
 
 - **Live vs. online priority.** Offline scanning (file, playback, navigation)
   vs. online monitoring (live stream) have different UX. Which is primary?
-- **Geometry binding.** Content hash (reproducible, producer must know it) vs.
-  logical name/version (looser). Lean hash + name fallback.
+- **Catalog size.** How much do real readout IDs and irregular cell overrides
+  add to the compressed NHB and peak WASM memory? See the
+  [initial sizing experiment](event-data-and-outlines.md#size-check-on-odd).
 - **`Prev` support.** Only meaningful if producers are random-access; skip in v1?
 - **Security.** `serve` binds localhost by default; token auth for remote.
 
 ---
 
-## 14. Suggested phasing (de-risk cheapest first)
+## 14. Original implementation sequence (historical)
 
 1. **Event IR + `schemas/event.fbs`** (explicit units/frame/geometry-ref) + JSON
    event importer (schema-validated) + viewer file-load + hit/track overlay.
