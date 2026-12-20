@@ -322,6 +322,14 @@ LogVolId State::volume(const GeoVPhysVol *v) {
 }
 } // namespace
 ImportResult importGeoModel(const GeoVPhysVol &root, std::string source, GeoModelOptions options) {
+    // GeoVolumeCursor holds a PVConstLink. If it took the first reference,
+    // destroying the cursor would also delete the caller's root.
+    if (root.refCount() == 0) {
+        throw Error{codes::kFatalGeoModelRead,
+                    "Hold a GeoModel reference to the root volume (e.g. GeoIntrusivePtr) "
+                    "during conversion",
+                    source};
+    }
     State state;
     state.options = options;
     state.result.scene.sourceFile = std::move(source);

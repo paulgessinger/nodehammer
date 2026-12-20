@@ -1,6 +1,7 @@
 #include <nodehammer/geomodel.hpp>
 #include <nodehammer/nhb.hpp>
 
+#include <GeoModelKernel/GeoBox.h>
 #include <GeoModelKernel/GeoElement.h>
 #include <GeoModelKernel/GeoEllipticalTube.h>
 #include <GeoModelKernel/GeoLogVol.h>
@@ -17,6 +18,24 @@ int main() {
     GeoIntrusivePtr<GeoMaterial> material = new GeoMaterial("silicon", 2.33 * gram / cm3);
     material->add(new GeoElement("silicon", "Si", 14, 28.0855 * gram / mole));
     material->lock();
+
+    auto *unheld = new GeoPhysVol(new GeoLogVol("world", new GeoBox(1, 1, 1), material));
+    try {
+        (void)nodehammer::fromGeoModel(*unheld);
+        std::cerr << "Expected rejection of a root without a GeoModel reference\n";
+        return 1;
+    } catch (const nodehammer::Error &error) {
+        if (error.code() != "NH1300" || error.context() != "<geomodel>") {
+            throw;
+        }
+    }
+    // Rejection must leave the root intact. Acquire its first reference and retry.
+    GeoIntrusivePtr<GeoPhysVol> world = unheld;
+    const auto snapshot = nodehammer::fromGeoModel(*world);
+    if (!snapshot.diags.empty() || snapshot.scene.nodeCount() != 1 || world->refCount() != 1) {
+        std::cerr << "Conversion changed the caller's ownership of the root\n";
+        return 1;
+    }
 
     GeoIntrusivePtr<GeoPhysVol> opaque = new GeoPhysVol(
         new GeoLogVol("opaque", new GeoUnidentifiedShape("extension", "payload", 123), material));

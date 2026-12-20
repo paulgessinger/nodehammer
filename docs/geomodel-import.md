@@ -6,6 +6,11 @@ Enable `NODEHAMMER_WITH_GEOMODEL=ON` to snapshot live geometry with the
 
 ## Live geometry
 
+Keep a GeoModel reference to the root and leave the tree stable throughout the
+call. The traversal cursor temporarily holds its own reference. If it held the
+only reference, releasing it would delete the root. For that reason,
+`fromGeoModel` rejects a root with zero references before traversal (NH1300).
+
 ```cpp
 #include <nodehammer/geomodel.hpp>
 #include <nodehammer/nhb.hpp>
@@ -20,11 +25,18 @@ void saveGeometry(const GeoVPhysVol &world) {
 }
 ```
 
-Keep the input tree alive and stable during the call. The resulting scene owns
-an independent snapshot with nominal transforms in millimetres. A fatal
-traversal failure throws `nodehammer::Error` (NH1300). A partial conversion
-returns a scene with diagnostics. To retain opaque extension shapes with
-warnings, call `nodehammer::fromGeoModel(world, {.allowOpaqueShapes = true})`.
+For a new world, hold it in a `GeoIntrusivePtr` and pass the volume by reference.
+
+```cpp
+GeoIntrusivePtr<GeoPhysVol> world = new GeoPhysVol(worldLog);
+// Populate the tree, then snapshot it.
+saveGeometry(*world);
+```
+
+The resulting scene owns an independent snapshot with nominal transforms in
+millimetres. A fatal traversal failure throws `nodehammer::Error` (NH1300).
+A partial conversion returns a scene with diagnostics. To retain opaque extension
+shapes with warnings, call `nodehammer::fromGeoModel(world, {.allowOpaqueShapes = true})`.
 This changes only the severity of NH1301. See [fidelity](#fidelity) below.
 
 ## Building GeoModel from source

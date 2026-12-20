@@ -2,6 +2,8 @@ include_guard(GLOBAL)
 include(FetchContent)
 
 function(nh_geomodel_dependency)
+    # Keep the minimum supported version in sync with the source pin below.
+    set(geomodel_release 6.29.0)
     # Reuse the embedding application's targets, even when fetching is enabled.
     # Never introduce a second GeoModel into an experiment process.
     if(TARGET GeoModelCore::GeoModelKernel AND
@@ -10,15 +12,15 @@ function(nh_geomodel_dependency)
     endif()
     if(NOT NODEHAMMER_FETCH_GEOMODEL)
         if(NOT TARGET GeoModelCore::GeoModelKernel)
-            find_package(GeoModelCore 6.29.0 CONFIG REQUIRED)
+            find_package(GeoModelCore ${geomodel_release} CONFIG REQUIRED)
         endif()
         if(NOT NODEHAMMER_CONNECTOR_ONLY)
-            find_package(GeoModelIO 6.29.0 CONFIG REQUIRED)
+            find_package(GeoModelIO ${geomodel_release} CONFIG REQUIRED)
         endif()
         return()
     endif()
     if(TARGET GeoModelCore::GeoModelKernel OR TARGET GeoModelIO::GeoModelRead)
-        message(FATAL_ERROR "Cannot fetch GeoModel alongside partial existing GeoModel targets; provide both Core and IO")
+        message(FATAL_ERROR "Cannot fetch a second GeoModel. Provide all required GeoModel targets from the same installation.")
     endif()
 
     # Scope upstream options to this dependency, without changing the parent's
@@ -39,7 +41,7 @@ function(nh_geomodel_dependency)
         # The top-level project always configures IO. Supply the two inputs
         # normally set by that project and build the Core subproject directly.
         set(geomodel_subdir GeoModelCore)
-        set(GeoModel_VERSION 6.29.0)
+        set(GeoModel_VERSION ${geomodel_release})
         if(NOT TARGET Eigen3::Eigen)
             find_package(Eigen3 3.4.0 CONFIG REQUIRED)
         endif()
@@ -48,7 +50,7 @@ function(nh_geomodel_dependency)
         SYSTEM
         SOURCE_SUBDIR "${geomodel_subdir}"
         GIT_REPOSITORY https://gitlab.cern.ch/GeoModelDev/GeoModel.git
-        GIT_TAG 961bfb7d3af556d875d1b416796fb07266b2bb9d # 6.29.0
+        GIT_TAG 961bfb7d3af556d875d1b416796fb07266b2bb9d
         GIT_SUBMODULES ""
         # Large LFS detector examples are not needed for Core/IO.
         GIT_CONFIG filter.lfs.smudge= filter.lfs.process= filter.lfs.required=false
