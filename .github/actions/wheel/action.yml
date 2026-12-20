@@ -60,7 +60,7 @@ runs:
         name: nodehammer-web-wheel
         path: dist-web
 
-    - uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
+    - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
       env:
         CIBW_ONLY: ${{ inputs.identifier }}
         NH_CONAN_CACHE_ARCHIVE: ${{ runner.os == 'Linux' && format('/host{0}/.cache/conan/wheel-dependencies.tgz', github.workspace) || format('{0}/.cache/conan/wheel-dependencies.tgz', github.workspace) }}
