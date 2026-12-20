@@ -9,7 +9,9 @@ function(nh_quiet_dependency target)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(${target} PRIVATE -w)
     elseif(MSVC)
-        target_compile_options(${target} PRIVATE /W0)
+        # FlatBuffers adds /W4 through an interface target after private
+        # options. Disable inherited /WX without conflicting warning levels.
+        target_compile_options(${target} PRIVATE /WX-)
     endif()
 endfunction()
 
@@ -93,10 +95,8 @@ function(nh_connector_dependencies)
         FIND_PACKAGE_ARGS 25.12.19
     )
     set(FLATBUFFERS_BUILD_TESTS OFF)
-    # flatc is a host tool (runs at build time, not on the target). When cross-
-    # compiling (e.g. emscripten) we cannot build it here — expect one on PATH
-    # and resolve via find_program() in Connector.cmake.
-    if(CMAKE_CROSSCOMPILING)
+    # Build the host compiler only when a native parent hasn't provided one.
+    if(CMAKE_CROSSCOMPILING OR TARGET flatc OR TARGET flatbuffers::flatc)
         set(FLATBUFFERS_BUILD_FLATC OFF)
     else()
         set(FLATBUFFERS_BUILD_FLATC ON)
@@ -104,8 +104,13 @@ function(nh_connector_dependencies)
     set(FLATBUFFERS_BUILD_FLATHASH OFF)
     if(NOT TARGET flatbuffers::flatbuffers AND NOT TARGET flatbuffers AND NOT TARGET FlatBuffers)
         FetchContent_MakeAvailable(flatbuffers)
-        if(flatbuffers_SOURCE_DIR AND TARGET flatbuffers)
-            nh_quiet_dependency(flatbuffers)
+        if(flatbuffers_SOURCE_DIR)
+            if(TARGET flatbuffers)
+                nh_quiet_dependency(flatbuffers)
+            endif()
+            if(FLATBUFFERS_BUILD_FLATC AND TARGET flatc)
+                nh_quiet_dependency(flatc)
+            endif()
         endif()
     endif()
 

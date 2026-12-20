@@ -15,7 +15,9 @@
 # information than the "0.1.3-398-g920e6c5" it replaces. The prefix match has no
 # anchor at its end on purpose: a pre-release version keeps its numeric prefix
 # and everything after it rides in the full string.
-if(DEFINED SKBUILD_PROJECT_VERSION
+# An embedding Python package owns its own scikit-build-core version.
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR
+        AND DEFINED SKBUILD_PROJECT_VERSION
         AND SKBUILD_PROJECT_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)")
     set(NODEHAMMER_VERSION_MAJOR "${CMAKE_MATCH_1}")
     set(NODEHAMMER_VERSION_MINOR "${CMAKE_MATCH_2}")
@@ -24,8 +26,9 @@ if(DEFINED SKBUILD_PROJECT_VERSION
     return()
 endif()
 
+# A vendored source snapshot has no .git. Do not search the parent repository.
 execute_process(
-    COMMAND git describe --tags --long --always
+    COMMAND git --git-dir=.git describe --tags --long --always
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     OUTPUT_VARIABLE _git_describe
     OUTPUT_STRIP_TRAILING_WHITESPACE
