@@ -37,6 +37,9 @@ function(nh_geomodel_dependency)
         # Large LFS detector examples are not needed for Core/IO.
         GIT_CONFIG filter.lfs.smudge= filter.lfs.process= filter.lfs.required=false
     )
+    # GeoModel 6.29 Core/IO uses no C++ modules. Scanning adds GCC module
+    # flags that prevent ccache from reusing these objects between builds.
+    set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
     FetchContent_MakeAvailable(geomodel)
     # CMake 3.25-compatible equivalent of FetchContent's EXCLUDE_FROM_ALL.
     # GeoModel remains a separately installed runtime dependency, as on the

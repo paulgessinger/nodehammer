@@ -8,11 +8,12 @@ from pathlib import Path
 import sys
 import time
 
+# Submission order matters with two workers. Start the longest imports first.
 MODELS = {
+    "IDEA_o2_v01": ("IDEA", 200_000_000),
+    "IDEA_o1_v03": ("IDEA", 200_000_000),
     "CLD_o2_v08": ("CLD", 1_000),
     "ALLEGRO_o1_v01": ("ALLEGRO", 1_000),
-    "IDEA_o1_v03": ("IDEA", 200_000_000),
-    "IDEA_o2_v01": ("IDEA", 200_000_000),
 }
 
 
