@@ -139,6 +139,13 @@ keep_if = [
   'path ~= "/world/SiWrD/**" && tag.sensitive == "true"',
 ]
 
+# Keep fitted towers and skip their capillaries, air and fibres during selection.
+[[selection_rules]]
+drop_if = [
+  'path ~= "/world/DREndcapTubes/phiER_*/towerLog_*/**"',
+  'path ~= "/world/DRBarrelTubes/stave_volume_*/tower_*/**"',
+]
+
 # Conceptual palette: subsystem assignments override this neutral fallback.
 [[rules]]
 material = "other"
