@@ -1,6 +1,6 @@
 #ifdef CONSUMER_MINIMAL_HEADERS
 #if __has_include(<nodehammer/io.hpp>) || __has_include(<nodehammer/config.hpp>) || __has_include(<nodehammer/render_scene.hpp>)
-#error "The ingestion source target exposed full-library headers"
+#error "The connector source target exposed full-library headers"
 #endif
 #endif
 #include <nodehammer/nhb.hpp>

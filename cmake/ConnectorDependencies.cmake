@@ -3,10 +3,20 @@
 include_guard(GLOBAL)
 include(FetchContent)
 
-function(nh_ingestion_dependencies)
+# Set warning flags only on dependencies built in this directory's subtree.
+# A FetchContent parent may provide these targets with its own compiler policy.
+function(nh_quiet_dependency target)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(${target} PRIVATE -w)
+    elseif(MSVC)
+        target_compile_options(${target} PRIVATE /W0)
+    endif()
+endfunction()
+
+function(nh_connector_dependencies)
     include(GNUInstallDirs)
     set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
-    if(NODEHAMMER_INGEST_ONLY)
+    if(NODEHAMMER_CONNECTOR_ONLY)
         set(GLM_BUILD_LIBRARY OFF)
         set(GLM_BUILD_INSTALL OFF)
         set(FLATBUFFERS_INSTALL OFF)
@@ -28,9 +38,10 @@ function(nh_ingestion_dependencies)
     set(ZSTD_BUILD_STATIC ON)
     set(ZSTD_BUILD_PROGRAMS OFF)
     set(ZSTD_BUILD_TESTS OFF)
-    if(NOT TARGET zstd::libzstd_static)
+    if(NOT TARGET zstd::libzstd_static AND NOT TARGET libzstd_static)
         FetchContent_MakeAvailable(zstd)
         if(zstd_SOURCE_DIR)
+            nh_quiet_dependency(libzstd_static)
             # zstd has no install-off option. Keep its subdirectory out of our
             # install; the required static target still builds through linking.
             set_property(DIRECTORY "${zstd_SOURCE_DIR}/build/cmake"
@@ -45,15 +56,6 @@ function(nh_ingestion_dependencies)
     # that find_package provides.
     if(TARGET libzstd_static AND NOT TARGET zstd::libzstd_static)
         add_library(zstd::libzstd_static ALIAS libzstd_static)
-    endif()
-
-    # Suppress warnings in third-party zstd build
-    if(TARGET libzstd_static)
-        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-            target_compile_options(libzstd_static PRIVATE -w)
-        elseif(MSVC)
-            target_compile_options(libzstd_static PRIVATE /W0)
-        endif()
     endif()
 
     # ── GLM ───────────────────────────────────────────────────────────────────────
@@ -93,15 +95,18 @@ function(nh_ingestion_dependencies)
     set(FLATBUFFERS_BUILD_TESTS OFF)
     # flatc is a host tool (runs at build time, not on the target). When cross-
     # compiling (e.g. emscripten) we cannot build it here — expect one on PATH
-    # and resolve via find_program() in Ingestion.cmake.
+    # and resolve via find_program() in Connector.cmake.
     if(CMAKE_CROSSCOMPILING)
         set(FLATBUFFERS_BUILD_FLATC OFF)
     else()
         set(FLATBUFFERS_BUILD_FLATC ON)
     endif()
     set(FLATBUFFERS_BUILD_FLATHASH OFF)
-    if(NOT TARGET flatbuffers::flatbuffers)
+    if(NOT TARGET flatbuffers::flatbuffers AND NOT TARGET flatbuffers AND NOT TARGET FlatBuffers)
         FetchContent_MakeAvailable(flatbuffers)
+        if(flatbuffers_SOURCE_DIR AND TARGET flatbuffers)
+            nh_quiet_dependency(flatbuffers)
+        endif()
     endif()
 
     # Canonical target is flatbuffers::flatbuffers (provided by Conan).
@@ -113,15 +118,5 @@ function(nh_ingestion_dependencies)
             add_library(flatbuffers::flatbuffers ALIAS FlatBuffers)
         endif()
     endif()
-
-    # Silence warnings from the FetchContent-built flatbuffers (the Conan binary
-    # was built elsewhere, so its flags are already fixed).
-    if(TARGET flatbuffers)
-        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-            target_compile_options(flatbuffers PRIVATE -w)
-        elseif(MSVC)
-            target_compile_options(flatbuffers PRIVATE /W0)
-        endif()
-    endif()
 endfunction()
-nh_ingestion_dependencies()
+nh_connector_dependencies()

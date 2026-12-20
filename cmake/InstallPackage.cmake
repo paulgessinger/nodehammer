@@ -18,7 +18,7 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/nodehammer-config.cmake
 if(MSVC)
     set(_nh_runtime_stamp "${CMAKE_CURRENT_BINARY_DIR}/nodehammer-runtime.txt")
     file(GENERATE OUTPUT "${_nh_runtime_stamp}"
-        CONTENT "$<TARGET_PROPERTY:nodehammer_ingest,MSVC_RUNTIME_LIBRARY>")
+        CONTENT "$<TARGET_PROPERTY:nodehammer_connector,MSVC_RUNTIME_LIBRARY>")
     install(FILES "${_nh_runtime_stamp}"
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/nodehammer COMPONENT Development)
 endif()

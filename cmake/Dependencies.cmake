@@ -1,5 +1,5 @@
 include(FetchContent)
-include(${CMAKE_CURRENT_LIST_DIR}/IngestionDependencies.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/ConnectorDependencies.cmake)
 
 # ── Catch2 v3 ─────────────────────────────────────────────────────────────────
 FetchContent_Declare(Catch2

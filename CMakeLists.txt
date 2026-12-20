@@ -17,9 +17,14 @@ option(NODEHAMMER_FETCH_GEOMODEL "Build pinned GeoModel Core/IO from source" OFF
 if(NODEHAMMER_FETCH_GEOMODEL AND NOT NODEHAMMER_WITH_GEOMODEL)
     message(FATAL_ERROR "NODEHAMMER_FETCH_GEOMODEL requires NODEHAMMER_WITH_GEOMODEL=ON")
 endif()
-option(NODEHAMMER_INGEST_ONLY "Build only the C++20 geometry ingestion library" OFF)
-if(NODEHAMMER_INGEST_ONLY)
-    include(cmake/IngestionOnly.cmake)
+# Keep existing command lines and embedding projects working without creating
+# a second cached option. An explicit connector setting always wins.
+if(DEFINED NODEHAMMER_INGEST_ONLY AND NOT DEFINED NODEHAMMER_CONNECTOR_ONLY)
+    set(NODEHAMMER_CONNECTOR_ONLY "${NODEHAMMER_INGEST_ONLY}")
+endif()
+option(NODEHAMMER_CONNECTOR_ONLY "Build only the C++20 connector library" OFF)
+if(NODEHAMMER_CONNECTOR_ONLY)
+    include(cmake/ConnectorOnly.cmake)
     return()
 endif()
 
@@ -160,7 +165,7 @@ if(NODEHAMMER_PROFILING)
     endif()
 endif()
 
-include(cmake/Ingestion.cmake)
+include(cmake/Connector.cmake)
 
 # ── The web runtime's contract ───────────────────────────────────────────────
 # The wasm viewer is delivered as a directory, not a program: a shell, a worker
@@ -195,8 +200,8 @@ set(NH_FBS_SCHEMAS
 )
 set(NH_FBS_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated/flatbuffers)
 
-# Use the same host schema compiler as the ingestion module.
-set(NH_FLATC ${NH_INGEST_FLATC})
+# Use the same host schema compiler as the connector module.
+set(NH_FLATC ${NH_CONNECTOR_FLATC})
 
 set(NH_FBS_GENERATED_HEADERS "")
 foreach(schema ${NH_FBS_SCHEMAS})
@@ -233,7 +238,7 @@ add_dependencies(flatbuffers_generate nodehammer_semantic_generate)
 # packaging build describes the core once and builds it twice: the static
 # archive every in-tree target links, and the installed shared library. Anything
 # appended to *this* list reaches both — that is where the "describe once"
-# guarantee lives. Ingestion sources are defined in Ingestion.cmake and reused
+# guarantee lives. Connector sources are defined in Connector.cmake and reused
 # as objects; NH_APP_SOURCES below is the executable-only exception.
 set(NH_CORE_SOURCES
     src/ir/semantic_json.cpp
@@ -427,9 +432,9 @@ list(APPEND NH_CORE_SOURCES src/lua/lua_config.cpp)
 # binding stay inside the core's implementation.
 list(APPEND NH_CORE_PRIVATE_DEPS lua::lua sol2::sol2)
 
-# The ingestion module resolves the enabled experiment backends once.
-list(APPEND NH_CORE_DEPS ${NH_INGEST_BACKEND_DEPS})
-list(APPEND NH_CORE_DEFINES ${NH_INGEST_DEFINES})
+# The connector module resolves the enabled experiment backends once.
+list(APPEND NH_CORE_DEPS ${NH_CONNECTOR_BACKEND_DEPS})
+list(APPEND NH_CORE_DEFINES ${NH_CONNECTOR_DEFINES})
 
 if(NODEHAMMER_WITH_GEANT4)
     find_package(Geant4 REQUIRED COMPONENTS gdml)
@@ -632,7 +637,7 @@ endif()
 # sources. Never installed, so its dependencies are PUBLIC: in-tree targets reach
 # toml++, glm and nlohmann through this link.
 add_library(nodehammer_lib STATIC ${NH_CORE_INPUT} ${NH_APP_SOURCES}
-    $<TARGET_OBJECTS:nodehammer_ingest_objs>)
+    $<TARGET_OBJECTS:nodehammer_connector_objs>)
 nh_core_common(nodehammer_lib)
 
 target_link_libraries(nodehammer_lib PUBLIC ${NH_CORE_DEPS} ${NH_APP_DEPS})
@@ -673,7 +678,7 @@ if(NODEHAMMER_BUILD_SHARED)
     # Core only — no NH_APP_SOURCES. NH_CORE_INPUT is either the sources or the
     # shared objects, per the OBJECT block above.
     add_library(nodehammer_shared SHARED ${NH_CORE_INPUT}
-        $<TARGET_OBJECTS:${NH_INGEST_SHARED_OBJECTS}>)
+        $<TARGET_OBJECTS:${NH_CONNECTOR_SHARED_OBJECTS}>)
     add_library(nodehammer::shared ALIAS nodehammer_shared)
     add_library(nodehammer::nodehammer ALIAS nodehammer_shared)
     nh_core_common(nodehammer_shared)
@@ -699,30 +704,8 @@ if(NODEHAMMER_BUILD_SHARED)
     # empty in the export.
     target_compile_definitions(nodehammer_shared PRIVATE ${NH_CORE_DEFINES})
 
-    # The floor an external consumer actually needs, which is not what we build
-    # with: the installed headers use std::string_view and inline constexpr and
-    # nothing later, verified by compiling them standalone at each level (C++14
-    # and below fail, 17 upwards pass). docs/public-api-sketch.md already names
-    # C++17 as the floor for the amalgamated route and calls it "the binding
-    # constraint". CMAKE_CXX_STANDARD does not survive an export, so the floor
-    # has to be stated on the target to reach the package config.
-    #
-    # The constraint is on API vocabulary rather than on the build: a type in the
-    # public interface has to exist at the floor, putting std::span (C++20) and
-    # std::expected (C++23) out of reach until it moves. ci/shared_consumer
-    # compiles at exactly the floor so that is enforced rather than remembered.
-    # The floor an external consumer needs, which is not what we build with.
-    # Today's installed headers need only C++17 — verified by compiling them
-    # standalone at each level, where 14 and below fail — so 20 is deliberately
-    # headroom rather than a description, chosen so step 6 can use std::span in
-    # the API. It matches the "convert" tier in docs/public-api-sketch.md's
-    # language-floor table. CMAKE_CXX_STANDARD does not survive an export, so
-    # this has to be stated on the target to reach the package config.
-    #
-    # The constraint is on API vocabulary rather than on the build: a type in the
-    # public interface has to exist at the floor, which still puts std::expected
-    # (C++23) out of reach. ci/shared_consumer compiles at exactly the floor, so
-    # that is enforced rather than remembered.
+    # The full implementation requires C++23. Both installed targets expose
+    # C++20 headers, checked by their respective external consumer builds.
     target_compile_features(nodehammer_shared INTERFACE cxx_std_20)
 
     # NH_EXPORTS selects the dllexport spelling of NH_API while compiling the
