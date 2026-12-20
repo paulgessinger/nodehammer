@@ -5,14 +5,13 @@
 #if NH_WITH_DD4HEP
 #include <nodehammer/dd4hep.hpp>
 #endif
-// In-memory geometry ingestion and .nhb transport, without format registries.
+// Geometry ingestion and NHB I/O without format registries.
 
 #include <api/handles_semantic.hpp>
 
 #include <detail/zstd_io.hpp>
 #include <diagnostic_codes.hpp>
-#include <ir/expanded/conversion.hpp>
-#include <ir/fb/semantic/flatbuffer.hpp>
+#include <ir/fb/semantic/exporter.hpp>
 #include <ir/fb/semantic/importer.hpp>
 #include <ir/semantic/flatbuffer.hpp>
 
@@ -57,6 +56,16 @@ SemanticResult fromDD4hep(dd4hep::Detector &detector) {
     }
 }
 #endif
+
+SemanticResult readNhb(const std::filesystem::path &path) {
+    return api::asHandle(ir::FlatBufferImporter{}.import(path));
+}
+
+void writeNhb(const SemanticScene &handle, const std::filesystem::path &path,
+              int compressionLevel) {
+    const auto &scene = api::sceneOrThrow(handle, "writeNhb");
+    ir::SemanticFlatbufferExporter{}.write(scene, path, {compressionLevel});
+}
 
 SemanticResult fromNhb(std::span<const std::byte> nhb) {
     try {

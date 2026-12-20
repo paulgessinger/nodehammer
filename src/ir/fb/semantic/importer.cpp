@@ -1,8 +1,10 @@
 #include <ir/fb/semantic/importer.hpp>
 
+#include <detail/file_io.hpp>
 #include <detail/zstd_io.hpp>
 #include <diagnostic_codes.hpp>
 #include <ir/fb/semantic/flatbuffer.hpp>
+#include <ir/semantic/flatbuffer.hpp>
 
 #include <cstring>
 #include <format>
@@ -35,11 +37,12 @@ std::vector<std::string> FlatBufferImporter::supportedExtensions() const {
 }
 
 ImportResult FlatBufferImporter::import(const std::filesystem::path &path) const {
-    ImportResult result;
-
     try {
-        auto raw = detail::zstd_io::readBytesFromFile(path);
-        result = decode(raw, path.string());
+        auto raw = detail::file_io::readFile(path);
+        if (detail::zstd_io::isCompressed(raw) || detail::zstd_io::hasZstdExtension(path)) {
+            raw = semantic::decompressFlatbuffer(raw);
+        }
+        return decode(raw, path.string());
     } catch (const Error &) {
         throw;
     } catch (const std::exception &ex) {
@@ -50,26 +53,19 @@ ImportResult FlatBufferImporter::import(const std::filesystem::path &path) const
                     std::format("failed to load FlatBuffer '{}': {}", path.string(), ex.what()),
                     path.string()};
     }
-
-    return result;
 }
 
 ImportResult FlatBufferImporter::importFromBytes(std::string_view filename,
                                                  std::span<const std::byte> bytes) {
-    ImportResult result;
-
     try {
         // Byte callers need no filename hint; retain the extension hint so
         // malformed inputs explicitly named .zst still report a zstd error.
         const bool zst = detail::zstd_io::isCompressed(bytes) ||
                          detail::zstd_io::hasZstdExtension(std::filesystem::path{filename});
-        std::vector<std::byte> decompressed;
-        std::span<const std::byte> raw = bytes;
         if (zst) {
-            decompressed = detail::zstd_io::decompress(bytes);
-            raw = std::span<const std::byte>{decompressed};
+            return decode(semantic::decompressFlatbuffer(bytes), filename);
         }
-        result = decode(raw, filename);
+        return decode(bytes, filename);
     } catch (const Error &) {
         throw;
     } catch (const std::exception &ex) {
@@ -77,8 +73,6 @@ ImportResult FlatBufferImporter::importFromBytes(std::string_view filename,
                     std::format("failed to load FlatBuffer '{}': {}", filename, ex.what()),
                     std::string{filename}};
     }
-
-    return result;
 }
 
 } // namespace nodehammer::ir

@@ -1,8 +1,8 @@
 # The nodehammer connector
 
 Link `nodehammer::connector` to convert geometry in a native C++20 application.
-The connector supplies scene handles, diagnostics, and raw or zstd-compressed
-NHB bytes. It can use the application's existing ROOT and DD4hep installations.
+The connector reads and writes raw or zstd-compressed NHB geometry in files
+and memory. It can use the application's existing ROOT and DD4hep installations.
 The [public API guide](public-api-sketch.md) lists the available functions.
 
 ## Build from source inside a parent project
@@ -74,19 +74,34 @@ library includes the connector implementation. Without explicit components,
 `find_package` loads all available targets. Link one library per consumer and
 exchange serialized bytes between independent deployments.
 
-## Geometry in memory
+## Saving and loading geometry
 
 ```cpp
 #include <nodehammer/dd4hep.hpp>
 #include <nodehammer/nhb.hpp>
 
 auto result = nodehammer::fromDD4hep(detector); // dd4hep::Detector&
-auto bytes = nodehammer::toNhbZstd(result.scene);
-auto restored = nodehammer::fromNhb(bytes);
+nodehammer::writeNhb(result.scene, "detector.nhb.zst");
+auto restored = nodehammer::readNhb("detector.nhb.zst");
 ```
 
-The caller retains ownership of the detector and can inspect `result.diags`
-before saving or sending the bytes. Both SDK libraries absorb static zstd.
+The caller retains ownership of the detector. Both imports return a scene
+and diagnostics. File and codec failures throw `nodehammer::Error`.
+
+`writeNhb` writes NHS9. Use `.nhb` for raw geometry or `.nhb.zst` for zstd.
+The optional third argument sets the compression level (default 3) and has
+no effect on raw files. `readNhb` accepts NHS9 and legacy NHS8, preserving
+the legacy warning in `restored.diags`. These functions always select NHB
+and require no format registry or experiment backend.
+
+For an in-memory handoff, use the same codec directly.
+
+```cpp
+auto bytes = nodehammer::toNhbZstd(result.scene);
+auto received = nodehammer::fromNhb(bytes);
+```
+
+Both SDK libraries absorb static zstd.
 Their public CMake interfaces expose no implementation dependencies. Enabled
 experiment backends remain shared runtime dependencies, so a process loading
 a plugin must be able to locate those libraries and the connector.

@@ -727,18 +727,23 @@ std::vector<std::byte> sceneToBytes(const Scene &geometry) {
     return {begin, begin + b.GetSize()};
 }
 
+std::vector<std::byte> decompressFlatbuffer(std::span<const std::byte> bytes) {
+    const auto size = ZSTD_getFrameContentSize(bytes.data(), bytes.size());
+    if (size == ZSTD_CONTENTSIZE_UNKNOWN || size == ZSTD_CONTENTSIZE_ERROR ||
+        size >= FLATBUFFERS_MAX_BUFFER_SIZE) {
+        throw std::runtime_error("NHB: invalid or oversized zstd frame");
+    }
+    const auto compressedSize = ZSTD_findFrameCompressedSize(bytes.data(), bytes.size());
+    if (ZSTD_isError(compressedSize) || compressedSize != bytes.size()) {
+        throw std::runtime_error("NHB: truncated or trailing compressed data");
+    }
+    return detail::zstd_io::decompress(bytes);
+}
+
 Scene sceneFromBytes(std::span<const std::byte> bytes) {
     std::vector<std::byte> decompressed;
     if (detail::zstd_io::isCompressed(bytes)) {
-        // Refuse oversized frames before allocating. NHS9 remains one FlatBuffer.
-        const auto size = ZSTD_getFrameContentSize(bytes.data(), bytes.size());
-        if (size == ZSTD_CONTENTSIZE_UNKNOWN || size == ZSTD_CONTENTSIZE_ERROR ||
-            size >= FLATBUFFERS_MAX_BUFFER_SIZE)
-            throw std::runtime_error("NHB: invalid or oversized zstd frame");
-        const auto compressedSize = ZSTD_findFrameCompressedSize(bytes.data(), bytes.size());
-        if (ZSTD_isError(compressedSize) || compressedSize != bytes.size())
-            throw std::runtime_error("NHB: truncated or trailing compressed data");
-        decompressed = detail::zstd_io::decompress(bytes);
+        decompressed = decompressFlatbuffer(bytes);
         bytes = decompressed;
     }
     if (bytes.size() < 8 || bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE)

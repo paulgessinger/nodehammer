@@ -38,7 +38,18 @@ auto restored = nodehammer::fromNhb(bytes);
 
 ## File I/O
 
-`io.hpp` declares:
+Both the connector and full SDK expose NHB file I/O in `nhb.hpp`.
+
+```cpp
+SemanticResult readNhb(const std::filesystem::path&);
+void writeNhb(const SemanticScene&, const std::filesystem::path&, int compressionLevel = 3);
+```
+
+These functions select NHB directly. A `.zst` suffix selects compression on
+write. The reader also recognizes zstd frames by their magic bytes. See the
+[connector guide](connector.md#saving-and-loading-geometry) for an example.
+
+The full SDK also provides the general file API in `io.hpp`.
 
 ```cpp
 SemanticResult readSemantic(const std::filesystem::path&, const SemanticReadOptions& = {});

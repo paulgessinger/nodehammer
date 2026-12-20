@@ -395,7 +395,7 @@ for vendored/bundled assets live under [LICENSES/](LICENSES).
 
 ### Embedding the connector
 
-Use the [C++20 connector](docs/connector.md) to convert experiment
-geometry to NHB bytes. Link `nodehammer::connector` from an installed SDK
+Use the [C++20 connector](docs/connector.md) to read and write experiment
+geometry as NHB files or bytes. Link `nodehammer::connector` from an installed SDK
 or build it in your project with FetchContent and `NODEHAMMER_CONNECTOR_ONLY=ON`.
 It reuses existing ROOT and DD4hep installations.

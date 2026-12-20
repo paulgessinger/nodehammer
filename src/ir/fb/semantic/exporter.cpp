@@ -1,13 +1,9 @@
 #include <ir/fb/semantic/exporter.hpp>
 
-#include <detail/zstd_io.hpp>
 #include <diagnostic_codes.hpp>
-#include <ir/expanded/conversion.hpp>
-#include <ir/fb/semantic/flatbuffer.hpp>
 #include <ir/semantic/flatbuffer.hpp>
 
 #include <format>
-#include <span>
 
 namespace nodehammer::ir {
 
@@ -19,11 +15,9 @@ std::vector<std::string> SemanticFlatbufferExporter::supportedExtensions() const
 
 void SemanticFlatbufferExporter::write(const semantic::Scene &scene,
                                        const std::filesystem::path &path,
-                                       [[maybe_unused]] const SemanticExportConfig &config) const {
+                                       const SemanticExportConfig &config) const {
     try {
-        auto bytes = semantic::sceneToBytes(scene);
-        detail::zstd_io::writeBytesToFile(path, std::as_bytes(std::span{bytes}),
-                                          config.compressionLevel);
+        semantic::writeFlatbuffer(scene, path, config.compressionLevel);
     } catch (const Error &) {
         throw;
     } catch (const std::exception &ex) {

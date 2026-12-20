@@ -1,7 +1,9 @@
 #include <nodehammer/nhb.hpp>
 #include <nodehammer/version.hpp>
 
+#include <algorithm>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -20,14 +22,23 @@ extern "C" PLUGIN_EXPORT int run(const char *path) {
             std::cerr << "Plugin loaded a different version of the connector\n";
             return 1;
         }
-        std::ifstream file(path, std::ios::binary);
+        const auto original = nodehammer::readNhb(path);
+
+        // CTest runs in the consumer's build directory. Leave the input fixture untouched.
+        const std::filesystem::path output{"plugin-roundtrip.nhb.zst"};
+        constexpr int level = 1;
+        nodehammer::writeNhb(original.scene, output, level);
+        std::ifstream file(output, std::ios::binary);
         if (!file) {
-            std::cerr << "Cannot open " << path << '\n';
+            std::cerr << "Cannot open " << output << '\n';
             return 1;
         }
-        const std::vector<char> input{std::istreambuf_iterator<char>{file}, {}};
-        const auto original = nodehammer::fromNhb(std::as_bytes(std::span{input}));
-        const auto compressed = nodehammer::toNhbZstd(original.scene);
+        const std::vector<char> contents{std::istreambuf_iterator<char>{file}, {}};
+        const auto compressed = std::as_bytes(std::span{contents});
+        if (!std::ranges::equal(compressed, nodehammer::toNhbZstd(original.scene, level))) {
+            std::cerr << "Connector plugin file and byte encodings differ\n";
+            return 1;
+        }
         const auto restored = nodehammer::fromNhb(compressed);
         if (original.diags.hasErrors() || restored.diags.hasErrors() ||
             restored.scene.nodeCount() == 0 ||

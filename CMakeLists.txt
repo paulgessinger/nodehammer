@@ -266,7 +266,6 @@ set(NH_CORE_SOURCES
     src/ir/fb/render/exporter.cpp
     src/ir/render/json_exporter.cpp
     src/ir/json/semantic/exporter.cpp
-    src/ir/fb/semantic/exporter.cpp
     src/ir/semantic/exporter_registry.cpp
     src/detail/env.cpp
     src/detail/markup.cpp

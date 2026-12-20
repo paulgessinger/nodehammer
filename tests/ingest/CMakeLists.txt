@@ -26,7 +26,8 @@ if(NOT EMSCRIPTEN)
     set_target_properties(nodehammer_connector_transport PROPERTIES CXX_STANDARD 20)
     nh_set_compiler_options(nodehammer_connector_transport)
     add_test(NAME ingestion_transport COMMAND nodehammer_connector_transport
-        "${CMAKE_CURRENT_BINARY_DIR}/sample.nhb")
+        "${CMAKE_CURRENT_BINARY_DIR}/sample.nhb"
+        "${PROJECT_SOURCE_DIR}/fixtures/nhb/legacy-nhs8-mdi.nhb.zst")
     set_tests_properties(ingestion_transport PROPERTIES FIXTURES_REQUIRED ingestion_sample)
     if(WIN32)
         set_tests_properties(ingestion_transport PROPERTIES
