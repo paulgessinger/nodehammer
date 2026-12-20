@@ -459,7 +459,8 @@ function startViewer() {
   const d = S.d;
   S.phase = 'loading'; S.lt0 = performance.now(); S.backend = BACKEND;
   stage.classList.add('loading');
-  statusText.textContent = `loading the ${S.d.preset} in nodehammer`;
+  statusText.textContent = 'Preparing live view';
+  statusT.textContent = '0 s';
   const frame = document.createElement('iframe');
   frame.title = `${d.name} in nodehammer`;
   frame.allow = 'fullscreen';
@@ -604,7 +605,11 @@ function stageFrame(now) {
     m.fx.uScan.value = reduced ? 0 : Math.min(1, el * 2) * 1.3;
     m.fx.uScanZ.value = lerp(m.zmin, m.zmax, (el * 0.55) % 1);
     m.fx.uRim.value = 0.12 + 0.18 * (0.5 + 0.5 * Math.sin(el * 4));
-    if (!S.presented) { statusT.textContent = el.toFixed(1) + ' s'; }
+    const seconds = Math.floor(el);
+    if (!S.presented && seconds !== S.elapsedSeconds) {
+      S.elapsedSeconds = seconds;
+      statusT.textContent = seconds + ' s';
+    }
     if (el > 30 && !S.presented) { fallbackEl.classList.add('on'); }
     if (S.presented) { S.phase = 'live'; m.fx.uScan.value = 0; m.fx.uRim.value = 0.12; present(); }
   } else if (S.phase === 'live') {

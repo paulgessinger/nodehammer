@@ -153,11 +153,19 @@ footer a { color: var(--fg-dim); }
   box-shadow: 0 30px 120px rgba(0,0,0,.7), 0 0 0 1px var(--line-strong);
   transition: left .75s cubic-bezier(.7,0,.2,1), top .75s cubic-bezier(.7,0,.2,1), width .75s cubic-bezier(.7,0,.2,1), height .75s cubic-bezier(.7,0,.2,1), border-radius .75s; }
 #stage.full { border-radius: 0; }
-#stage .loadbar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; z-index: 4; overflow: hidden; opacity: 0; transition: opacity .3s; pointer-events: none; }
-#stage.loading .loadbar { opacity: 1; }
+.loadbar, .load-detail { display: none; }
+#stage.loading .loadbar { display: block; position: relative; grid-column: 1 / -1; height: 3px; border-radius: 2px; overflow: hidden; background: var(--line); }
 #stage .loadbar i { position: absolute; top: 0; bottom: 0; width: 35%; background: linear-gradient(90deg, transparent, var(--cyan), var(--magenta), transparent); animation: lb 1.3s ease-in-out infinite; }
 @keyframes lb { from { left: -35%; } to { left: 100%; } }
-#stage.loading .status { border-color: rgba(255, 181, 71, .5); }
+#stage.loading .status {
+  display: grid; grid-template-columns: auto 1fr auto; gap: 8px 10px;
+  box-sizing: border-box; width: min(394px, 100%); padding: 14px 16px;
+  border-color: rgba(62, 233, 255, .35); background: rgba(8, 14, 27, .93);
+}
+#stage.loading .dot { background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
+#stage.loading #statusText { font: 600 16px/1.25 var(--body); }
+#stage.loading .t { color: var(--cyan); }
+#stage.loading .load-detail { display: block; grid-column: 1 / -1; color: #bdc9df; font: 14px/1.4 var(--body); }
 #stageCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; opacity: 0; pointer-events: none; transition: opacity .7s ease; background: transparent; }
 #stage iframe.shown { opacity: 1; pointer-events: auto; }
@@ -207,13 +215,14 @@ footer a { color: var(--fg-dim); }
 }
 @media (max-width: 560px) {
   .hud-br, .hero-legend { display: none; }
-  .hud-bl { right: 20px; }
+  .hud-bl { right: 20px; grid-template-columns: minmax(0, 1fr); }
   .status { flex-wrap: wrap; }
   .hud-tl h2 { font-size: clamp(24px, 7vw, 34px); }
   .divider .lab { display: none; }
   .card { grid-template-rows: 220px auto; }
 }
 @media (prefers-reduced-motion: reduce) {
+  #stage .loadbar i { animation: none; width: 100%; }
   .status .dot { animation: none; }
   .card:hover::before { animation: none; }
   #stage { transition-duration: .01s; }

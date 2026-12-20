@@ -92,7 +92,6 @@
 <section id="stage" hidden aria-modal="true" role="dialog" aria-labelledby="sName" tabindex="-1">
   <canvas id="stageCanvas"></canvas>
   <div class="scan"></div>
-  <div class="loadbar" aria-hidden="true"><i></i></div>
   <div class="divider" id="divider"><span class="lab l">three.js preview</span><span class="lab r">nodehammer · live</span><div class="knob" id="knob" role="slider" aria-label="Preview width" aria-valuemin="5" aria-valuemax="95" aria-valuenow="50">⇆</div></div>
   <div class="hud hud-tl">
     <span class="tag fac" id="sFac"></span><span class="tag" id="sImp"></span>
@@ -101,7 +100,13 @@
   </div>
   <div class="hud hud-tr"><button class="close" id="sClose" aria-label="Close">×</button></div>
   <div class="hud hud-bl">
-    <div class="status" id="status"><span class="dot"></span><span id="statusText">flying in</span><span class="t" id="statusT"></span></div>
+    <div class="status" id="status">
+      <span class="dot" aria-hidden="true"></span>
+      <span id="statusText" role="status">flying in</span>
+      <span class="t" id="statusT" role="timer"></span>
+      <span class="load-detail">The preview stays visible while the viewer builds the detector geometry and its 90° cutaway.</span>
+      <span class="loadbar" aria-hidden="true"><i></i></span>
+    </div>
     <div class="fallback" id="fallback">The live viewer has not reported a frame yet. You can keep waiting, or
       <a id="pagesLink" href="#" target="_blank" rel="noopener">open this detector on the nodehammer site ↗</a>.</div>
     <div class="hud-row">
