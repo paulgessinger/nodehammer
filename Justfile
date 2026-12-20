@@ -231,6 +231,11 @@ wasm-build-release: _require-emsdk
 
 wasm-release: wasm-deps-release wasm-configure-release wasm-build-release
 
+# Animated detector gallery using the published viewers. No native build needed.
+gallery port='8000':
+    uv run --no-project --with-requirements ci/gallery-requirements.txt python scripts/build_example_gallery.py --site build/detector-gallery
+    uv run --no-project python scripts/serve_nocache.py {{port}} --bind 127.0.0.1 --directory build/detector-gallery
+
 # Serve the wasm viewer locally. Browsers refuse to load .wasm from file://,
 # so we need a real http server. The static viewer.html shell probes
 # navigator.gpu and dynamically loads either nodehammer-gles3.{js,wasm}
@@ -303,17 +308,18 @@ wasm-copy scene='odd' target='build/wasm-viewer' build='Release':
 
     echo "copied wasm viewer payload to $out in $mode"
 
-# Assemble the full GitHub Pages site locally — the landing page plus all three
-# posture directories (application, ODD full, ODD simplified). Same script CI
-# publishes with, so a local run previews exactly what gets deployed. Build the
-# wasm first (`just wasm-release`), then serve the result:
+# Assemble the gallery with the local application and both ODD publications.
+# Build the wasm first (`just wasm-release`), then serve the result:
 #
 #   just pages-site && python3 scripts/serve_nocache.py 8000 --directory build/pages
-pages-site target='build/pages' build='Release':
+#   just pages-site build/pages Release build/example-results build/fccee-results
+[positional-arguments]
+pages-site target='build/pages' build='Release' *results:
     #!/usr/bin/env bash
     set -euo pipefail
     root="{{justfile_directory()}}"
-    "$root/scripts/build_pages_site.sh" "$root/build/emscripten/{{build}}" "{{target}}"
+    uv run --no-project --with-requirements "$root/ci/gallery-requirements.txt" \
+        "$root/scripts/build_pages_site.sh" "$root/build/emscripten/$2" "$1" "${@:3}"
 
 # Headless smoke for the compute-worker module: drives nh_compute_build in node
 # via the wasm compute module on the ODD fixture, asserting NHR8 render bytes

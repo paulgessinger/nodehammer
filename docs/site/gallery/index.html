@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="Explore interactive 3D cutaways of particle detectors in nodehammer.">
+<title>nodehammer detector gallery</title>
+<link rel="icon" href="assets/images/favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Syne:wght@500;700;800&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="gallery/gallery.css">
+</head>
+<body>
+
+<div class="atmos" aria-hidden="true"></div>
+<canvas id="gl" aria-hidden="true"></canvas>
+
+<main class="page">
+  <section class="hero">
+    <div class="hero-copy">
+      <div class="eyebrow">detector geometry → real-time 3D</div>
+      <h1 class="wordmark"><img src="gallery/logo.png" width="3150" height="525" alt="nodehammer"></h1>
+      <p class="tagline">Turn HEP detector geometry into a scene you can actually fly through.</p>
+      <p class="lede">
+        <b>nodehammer</b> reads simulation geometry from ROOT/TGeo, DD4hep, GDML and GeoModel, reshapes it
+        with a small config (select, merge, recolour, cut) and renders it with a physically-based pipeline,
+        natively or in the browser through WebAssembly. Every detector on this page went through it.
+      </p>
+      <div class="chips" aria-label="pipeline">
+        <span>TGeo</span><span>DD4hep</span><span>GDML</span><span>GeoModel</span>
+        <span class="to">→</span><span class="hot">semantic IR</span>
+        <span class="to">→</span><span class="hot">render IR</span>
+        <span class="to">→</span><span>glTF</span><span>.nhproj</span><span>WebGPU · WebGL2 · Metal</span>
+      </div>
+      <div class="actions">
+        <a class="btn primary" href="#detectors">Browse detectors <span class="k">↓</span></a>
+        <a class="btn" id="appLink" href="@@BASE@@app/" target="_blank" rel="noopener">Open the app <span class="k">↗</span></a>
+        <a class="btn" href="https://github.com/paulgessinger/nodehammer" target="_blank" rel="noopener">GitHub <span class="k">↗</span></a>
+      </div>
+    </div>
+    <div class="hero-stage">
+      <div class="view" id="heroView"></div>
+      <div class="hero-legend" aria-hidden="true">
+        <div><i style="background: var(--cyan)"></i>negative tracks</div>
+        <div><i style="background: var(--magenta)"></i>positive tracks</div>
+        <div>simulated · 2 T solenoid</div>
+      </div>
+      <div class="hero-caption" aria-live="polite"><span id="heroFac">detector geometry</span><b id="heroName">nodehammer</b><span class="bar"><i id="heroBar"></i></span></div>
+    </div>
+  </section>
+
+  <section id="detectors">
+    <div class="sec-head">
+      <h2>Detectors</h2>
+      <p><b>Hover</b> to scan a detector. <b>Click</b> to fly in. The live scene loads in nodehammer
+        underneath the preview and fades in once its first frame is drawn.</p>
+    </div>
+    <div class="grid" id="grid">
+<!-- TILES -->
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><h2>How it works</h2>
+      <p>Three stages, one tool. The previews above are nodehammer output too.</p></div>
+    <div class="steps">
+      <div class="step"><div class="n">01 · import</div><h3>Read what simulation reads</h3>
+        <p>Importers for ROOT/TGeo, DD4hep, GDML and GeoModel lower the source into one semantic scene graph:
+          volumes, shapes, materials and tags, with value-based deduplication.</p></div>
+      <div class="step"><div class="n">02 · shape</div><h3>Say what you want to see</h3>
+        <p>A TOML or Lua config selects subtrees with path and tag predicates, merges small parts, assigns
+          materials and applies precise wedge cuts: <code>path ~= "**/Pixels/**"</code>.</p></div>
+      <div class="step"><div class="n">03 · render</div><h3>Ship it anywhere</h3>
+        <p>Tessellate to glTF, OBJ or a portable <code>.nhproj</code> archive, then fly through it in the
+          native viewer or the browser, which tessellates off the main thread.</p></div>
+    </div>
+    <p class="note">The previews use <code>convert --wedge-cut 0 90</code> and gltfpack
+      (quantisation, meshopt, GPU instancing), 140 KB–2.2 MB each. The live view is the nodehammer
+      wasm runtime running inside this page, on WebGPU where available and WebGL2 otherwise.</p>
+  </section>
+
+  <footer>
+    <span>nodehammer · MIT licensed · C++23 + WebAssembly</span>
+    <span><a href="overview.html">documentation</a> ·
+      <a href="catalog.html">detector catalog</a> ·
+      <a href="https://github.com/paulgessinger/nodehammer" target="_blank" rel="noopener">source</a></span>
+  </footer>
+</main>
+
+<div id="backdrop"></div>
+<section id="stage" hidden aria-modal="true" role="dialog" aria-labelledby="sName" tabindex="-1">
+  <canvas id="stageCanvas"></canvas>
+  <div class="scan"></div>
+  <div class="divider" id="divider"><span class="lab l">three.js preview</span><span class="lab r">nodehammer · live</span><div class="knob" id="knob" role="slider" aria-label="Preview width" aria-valuemin="5" aria-valuemax="95" aria-valuenow="50">⇆</div></div>
+  <div class="hud hud-tl">
+    <span class="tag fac" id="sFac"></span><span class="tag" id="sImp"></span>
+    <h2 id="sName"></h2>
+    <p id="sEra"></p>
+  </div>
+  <div class="hud hud-tr"><button class="close" id="sClose" aria-label="Close">×</button></div>
+  <div class="hud hud-bl">
+    <div class="status" id="status">
+      <span class="dot" aria-hidden="true"></span>
+      <span id="statusText" role="status">flying in</span>
+      <span class="t" id="statusT" role="timer"></span>
+      <span class="load-detail">The preview stays visible while the viewer builds the detector geometry and its 90° cutaway.</span>
+      <span class="loadbar" aria-hidden="true"><i></i></span>
+    </div>
+    <div class="fallback" id="fallback">The live viewer has not reported a frame yet. You can keep waiting, or
+      <a id="pagesLink" href="#" target="_blank" rel="noopener">open this detector on the nodehammer site ↗</a>.</div>
+    <div class="hud-row">
+      <button class="btn" id="btnCompare" aria-pressed="false" disabled>Compare with preview</button>
+      <a class="btn" id="btnPages" href="#" target="_blank" rel="noopener">Full viewer ↗</a>
+    </div>
+  </div>
+  <div class="hud hud-br" id="sNums"></div>
+</section>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module" src="gallery/gallery.js"></script>
+</body>
+</html>

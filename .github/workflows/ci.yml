@@ -1078,10 +1078,8 @@ jobs:
       - name: Assemble site
         shell: bash
         run: |
-          scripts/build_pages_site.sh wasm-runtime/share/nodehammer/web _site
-          python scripts/build_example_gallery.py \
-            --runtime wasm-runtime/share/nodehammer/web --site _site \
-            --results example-artifact/example-results example-artifact/fccee-results
+          scripts/build_pages_site.sh wasm-runtime/share/nodehammer/web _site \
+            example-artifact/example-results example-artifact/fccee-results
 
       # Keeps the assembly honest on pull requests, which never deploy: the
       # artifact stays browsable and the job fails here if a posture is

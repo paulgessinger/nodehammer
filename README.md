@@ -353,9 +353,13 @@ build/RelWithDebInfo/nodehammer viewer open
 
 ### …in a browser
 
-Every push to `main` publishes the wasm viewer to
-<https://paulgessinger.github.io/nodehammer/>, in both of the postures the
-web build supports:
+Open the [detector gallery](https://paulgessinger.github.io/nodehammer/) and
+choose a cutaway to fly into its live nodehammer view. **Compare with preview**
+lets you slide between the simplified model and the live scene. The
+[catalog](https://paulgessinger.github.io/nodehammer/catalog.html) lists all
+published presets and their inputs.
+
+You can also open the viewer directly.
 
 | | |
 |---|---|
@@ -363,9 +367,10 @@ web build supports:
 | [`/odd/`](https://paulgessinger.github.io/nodehammer/odd/) | the full Open Data Detector, preconfigured and content-locked |
 | [`/odd-simple/`](https://paulgessinger.github.io/nodehammer/odd-simple/) | the simplified ODD — same, lighter to build |
 
-Each directory is a self-contained static package of the kind the viewer's
-**Publish** command emits. Reproduce the whole site locally with
-`just pages-site` after `just wasm-release`.
+Run `just gallery` for a local preview using the hosted viewers. After
+`just wasm-release`, `just pages-site` builds the gallery with a local app and
+ODD viewers. See [the site build instructions](docs/site/README.md) for
+including locally built examples.
 
 ## Project layout
 

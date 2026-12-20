@@ -8,6 +8,7 @@ extra_css = ["assets/catalog.css"]
 # Keep generated links relative to the site root, including under /nodehammer/.
 use_directory_urls = false
 nav = [
-  { "Overview" = "index.md" },
+  { "Detector gallery" = "index.html" },
+  { "Overview" = "overview.md" },
   { "Detector catalog" = "catalog.md" },
 ]
