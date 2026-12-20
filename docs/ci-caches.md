@@ -24,12 +24,20 @@ recipes and package binaries, including build tools. Extracted sources, build
 trees and downloads are excluded. Without the environment variable it only
 performs the locked install.
 
-Actions caches the resulting `.cache/conan/dependencies.tgz`, rather than the
-entire Conan package store. Exact keys include the lock and relevant build inputs;
-only main saves archives. There is no fallback across dependency configurations,
+Actions caches `.cache/conan/dependencies.tgz` for native, WASM and Key4hep
+builds and `.cache/conan/wheel-dependencies.tgz` for platform wheels. Only
+main saves archives. There is no fallback across dependency configurations,
 so obsolete packages cannot accumulate in the next snapshot. Conan is pinned in
 both the workflow and wheel configuration because its archive format can change
 between versions. Update those pins and the cache key version together.
+
+The macOS runner builds the native archive and the wheel in sequence. They
+share ccache but use separate build directories, Conan homes and archives.
+The wheel action keys the Conan archive on the runner image, wheel identifier,
+Conan version, lock, recipe files, cache helper and `pyproject.toml`. Changes
+to unrelated workflow steps leave the archive usable. Bump the wheel cache
+epoch in `.github/actions/wheel/action.yml` if a toolchain change outside those
+inputs affects compatibility, including a cibuildwheel image change.
 
 The first run using the new archive format is cold. Subsequent runs restore one
 archive per configuration. Key4hep's compiler cache remains incremental, with a

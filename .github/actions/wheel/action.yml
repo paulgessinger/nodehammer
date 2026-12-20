@@ -1,0 +1,104 @@
+name: Build and test platform wheel
+description: Build an abi3 wheel with the web runtime from this run and test the installed package.
+inputs:
+  identifier:
+    description: cibuildwheel platform identifier
+    required: true
+  os:
+    description: Runner image for the dependency cache
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Derive the version outside the container
+      id: version
+      shell: bash
+      # The Linux container has no .git directory. Compute the version once
+      # on the host and drop the local suffix so PyPI accepts the wheel.
+      run: |
+        v=$(SETUPTOOLS_SCM_OVERRIDES_FOR_NODEHAMMER='{local_scheme = "no-local-version"}' \
+            uv run --no-project --with setuptools-scm python -m setuptools_scm | tail -1)
+        echo "value=$v" >> "$GITHUB_OUTPUT"
+        echo "building $v"
+
+    # manylinux sees the runner through /host. Keep the macOS wheel's
+    # profile and 13.3 deployment target separate from the native build.
+    - name: Set wheel cache paths
+      shell: bash
+      run: |
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          echo "CONAN_HOME=/host$HOME/.conan2" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=/host$HOME/.cache/ccache" >> "$GITHUB_ENV"
+        else
+          echo "CONAN_HOME=$HOME/.conan2-wheel" >> "$GITHUB_ENV"
+        fi
+
+    # The wheel graph and compiler inputs determine compatibility. Bump the
+    # epoch for toolchain changes outside these files (e.g. a new manylinux
+    # image). Only restore exact snapshots, never a previous graph.
+    - name: Restore Conan cache
+      id: conan-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/conan/wheel-dependencies.tgz
+        key: conan-v4-2.30.0-wheel-${{ inputs.os }}-${{ inputs.identifier }}-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/cli11/**', 'ci/conan-cache.py', 'pyproject.toml') }}
+
+    # Linux restores the latest compiler cache for this wheel. The macOS
+    # job already set up ccache for the native build.
+    - name: Restore ccache
+      if: runner.os == 'Linux'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ccache
+        key: ccache-wheel-${{ inputs.identifier }}-${{ github.run_id }}
+        restore-keys: |
+          ccache-wheel-${{ inputs.identifier }}-
+
+    - name: Download the web wheel the built wheel will require
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: nodehammer-web-wheel
+        path: dist-web
+
+    - uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
+      env:
+        CIBW_ONLY: ${{ inputs.identifier }}
+        NH_CONAN_CACHE_ARCHIVE: ${{ runner.os == 'Linux' && format('/host{0}/.cache/conan/wheel-dependencies.tgz', github.workspace) || format('{0}/.cache/conan/wheel-dependencies.tgz', github.workspace) }}
+        # Report this build's compiler reuse from inside the Linux container.
+        CIBW_BEFORE_BUILD_LINUX: ccache --zero-stats
+        CIBW_BEFORE_TEST_LINUX: ccache --show-stats
+        SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.version.outputs.value }}
+        # Offer the unpublished runtime while keeping the index available
+        # for test dependencies. The web-pair job tests the exact pair
+        # offline. Linux mounts the project at /project and macOS uses the
+        # host workspace.
+        CIBW_TEST_ENVIRONMENT: >-
+          PIP_FIND_LINKS=${{ runner.os == 'Linux' && '/project/dist-web'
+          || format('{0}/dist-web', github.workspace) }}
+
+    # Give actions/cache access to files written by root through /host.
+    - name: Fix cache ownership
+      if: always() && runner.os == 'Linux'
+      shell: bash
+      run: sudo chown -R "$USER" "$HOME/.conan2" "$HOME/.cache/ccache" "${{ github.workspace }}/.cache/conan" || true
+
+    - name: Save Conan cache
+      if: success() && github.ref == 'refs/heads/main' && steps.conan-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/conan/wheel-dependencies.tgz
+        key: ${{ steps.conan-cache.outputs.cache-primary-key }}
+
+    - name: Save ccache
+      if: always() && runner.os == 'Linux' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ccache
+        key: ccache-wheel-${{ inputs.identifier }}-${{ github.run_id }}
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: wheel-${{ inputs.identifier }}
+        path: wheelhouse/*.whl
+        if-no-files-found: error
+        retention-days: ${{ startsWith(github.ref, 'refs/tags/') && 90 || 7 }}
