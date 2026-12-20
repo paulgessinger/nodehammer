@@ -1,11 +1,35 @@
-# GeoModel SQLite import
+# GeoModel geometry
 
-Build with `NODEHAMMER_WITH_GEOMODEL=ON` and an installed GeoModelCore/GeoModelIO
-6.29.0 or later. The importer is validated against 6.29.0 with GCC 14/15 and
-C++20 for the connector. Athena integration and a public in-memory adapter header
-are separate follow-up work.
+Enable `NODEHAMMER_WITH_GEOMODEL=ON` to snapshot live geometry with the
+[C++20 connector](connector.md). The connector-only build uses GeoModelCore
+6.29.0 or later. Full builds also require GeoModelIO for SQLite import.
 
-For a standalone source build, also enable `NODEHAMMER_FETCH_GEOMODEL=ON`:
+## Live geometry
+
+```cpp
+#include <nodehammer/geomodel.hpp>
+#include <nodehammer/nhb.hpp>
+
+void saveGeometry(const GeoVPhysVol &world) {
+    auto result = nodehammer::fromGeoModel(world);
+    if (result.diags.hasErrors()) {
+        // Report result.diags to the caller before deciding to save a partial scene.
+        return;
+    }
+    nodehammer::writeNhb(result.scene, "detector.nhb.zst");
+}
+```
+
+Keep the input tree alive and stable during the call. The resulting scene owns
+an independent snapshot with nominal transforms in millimetres. A fatal
+traversal failure throws `nodehammer::Error` (NH1300). A partial conversion
+returns a scene with diagnostics. To retain opaque extension shapes with
+warnings, call `nodehammer::fromGeoModel(world, {.allowOpaqueShapes = true})`.
+This changes only the severity of NH1301. See [fidelity](#fidelity) below.
+
+## Building GeoModel from source
+
+For a standalone connector build with the pinned dependency, run
 
 ```sh
 cmake -S . -B build/connector -G Ninja \
@@ -17,32 +41,34 @@ ctest --test-dir build/connector --output-on-failure
 ```
 
 The fetch option defaults to **OFF** and requires the importer to be enabled.
-It builds only Core/IO from pinned GeoModel 6.29.0, using the same compiler as
-nodehammer. Eigen3, SQLite3, Xerces-C and nlohmann_json must already be available;
-the pinned Key4hep environment supplies these. ATLAS extensions, simulation,
-visualization and upstream tests are disabled; submodules and LFS detector
-payloads are not downloaded. To use a local source checkout, set
+It builds GeoModel 6.29.0 with the same compiler as nodehammer. The connector
+builds the Core subproject and needs Eigen3 3.4. Full builds add IO, which
+requires SQLite3, Xerces-C and nlohmann_json. The pinned Key4hep environment
+supplies these dependencies. ATLAS extensions, simulation, visualization and
+upstream tests are disabled. To use a local source checkout, set
 `FETCHCONTENT_SOURCE_DIR_GEOMODEL=/absolute/path/to/GeoModel`.
 
 Embedding projects should normally leave fetching off and provide their own
-GeoModel installation. If both Core and IO targets already exist, nodehammer
-reuses them even when fetching is enabled. Fetching alongside only one of those
-targets is rejected to avoid mixing GeoModel copies.
+GeoModel installation. The connector reuses an existing
+`GeoModelCore::GeoModelKernel` target even when fetching is enabled. Full builds
+also need `GeoModelIO::GeoModelRead` and reject fetching a second copy when
+only part of the required target set is available.
 
 Fetched GeoModel remains a **separate shared-library runtime dependency**. A
 normal nodehammer install does not install GeoModel headers or libraries. To
 install the fetched dependency separately (using the default FetchContent paths):
 
 ```sh
-cmake --build build/connector --target GeoModelIOHelpers --parallel 4
+cmake --build build/connector --target GeoModelHelpers --parallel 4
 cmake --install build/connector/_deps/geomodel-build --prefix /absolute/path/to/geomodel
 ```
 
-`GeoModelIOHelpers` builds the complete Core/IO library set needed by that install.
+For a full build, use its build directory and the `GeoModelIOHelpers` target.
 Add the prefix to `CMAKE_PREFIX_PATH` for subsequent installed-package builds and
 its `lib` directory to the runtime library search path (for example,
-`LD_LIBRARY_PATH` on Linux). GeoModelRead accompanies the optional backend in
-both full and connector builds.
+`LD_LIBRARY_PATH` on Linux).
+
+## SQLite import in full builds
 
 ```sh
 nodehammer convert -i detector.db -o detector.nhb
@@ -51,8 +77,8 @@ nodehammer inspect summary -i detector.nhb
 
 The format name is `geomodel`; extensions are `.db`, `.sqlite`, `.sqlite3`.
 The loader checks the SQLite header and GeoModel tables, then delegates graph
-reconstruction to `GeoModelIO::ReadGeoModel`. The shared internal conversion
-entry point is `ir::importGeoModel(const GeoVPhysVol&, source)`.
+reconstruction to `GeoModelIO::ReadGeoModel`. It then uses the same traversal
+as `fromGeoModel`.
 
 ## CI coverage
 
@@ -60,8 +86,9 @@ The Key4hep job also tests GeoModel. GeoModel is not supplied by that stack:
 the full build uses `NODEHAMMER_FETCH_GEOMODEL=ON` to build Core/IO with
 Key4hep's compiler and dependencies. The job then installs that GeoModel
 separately and uses `find_package` in the independent C++20 connector build,
-including installed and embedded consumers. Both builds enable all three
-backends (TGeo, DD4hep and GeoModel).
+including installed and embedded consumers. Both consumers snapshot a small
+tree, release the input and round-trip the scene through NHB. GeoModelIO
+lookup is disabled for the connector checks.
 
 The GeoModel tests create small SQLite fixtures during the run. They cover
 conversion, opaque-shape policy, NHB round-trips and deferred trap tessellation.
@@ -110,7 +137,7 @@ nodehammer convert -i geometry_atlas.db -o atlas.nhb \
 
 This downgrades only NH1301 to warnings. It neither creates meshes for these shapes
 nor suppresses other unsupported-shape errors. `--strict` still rejects warnings.
-The equivalent library option is `geomodel.allowOpaqueShapes=true`.
+The equivalent SQLite importer option is `geomodel.allowOpaqueShapes=true`.
 
 ## Twisted generic traps
 
@@ -173,7 +200,9 @@ python3 tools/geomodel_inventory.py geometry_atlas.db \
   --source-url https://geomodel.web.cern.ch/examples/geometry_atlas.db > inventory.json
 ```
 
-With tests enabled, `ingestion_geomodel` exercises nested rotations, source sharing,
+With tests enabled, `ingestion_geomodel_live` checks diagnostic severity and fatal
+conversion errors through the public API. In full builds, `ingestion_geomodel`
+exercises nested rotations, source sharing,
 serial placement/identifiers, shifted boolean operands, child-frame compensation,
 concave polygon orientation/volume, nominal alignment, units, opaque diagnostics,
 invalid input, and SQLite/memory/NHB equivalence. SQLite transform comparison allows 1e-12 absolute

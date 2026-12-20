@@ -2,7 +2,7 @@
 
 Link `nodehammer::connector` to convert geometry in a native C++20 application.
 The connector reads and writes raw or zstd-compressed NHB geometry in files
-and memory. It can use the application's existing ROOT and DD4hep installations.
+and memory. It can use the application's existing ROOT, DD4hep and GeoModel installations.
 The [public API guide](public-api-sketch.md) lists the available functions.
 
 ## Build from source inside a parent project
@@ -43,9 +43,21 @@ set(NODEHAMMER_WITH_DD4HEP ON) # also enables TGeo
 
 For ROOT alone set `NODEHAMMER_WITH_TGEO ON`. The connector reuses existing
 backend targets. An application that calls backend APIs directly also links
-the corresponding targets, such as `ROOT::Geom` or `DD4hep::DDCore`. See the
-[GeoModel build notes](geomodel-import.md) for the optional SQLite backend.
-The live GeoModel adapter is still internal.
+the corresponding targets, such as `ROOT::Geom` or `DD4hep::DDCore`.
+
+For a live GeoModel tree, resolve Core in the parent before adding nodehammer.
+Skip the lookup if the parent already provides `GeoModelCore::GeoModelKernel`.
+
+```cmake
+find_package(GeoModelCore 6.29.0 CONFIG REQUIRED)
+set(NODEHAMMER_WITH_GEOMODEL ON)
+# After FetchContent_MakeAvailable(nodehammer)
+target_link_libraries(my_experiment PRIVATE nodehammer::connector GeoModelCore::GeoModelKernel)
+```
+
+The connector-only build needs just GeoModelCore. Full builds also use
+GeoModelIO to load SQLite databases. See the [GeoModel guide](geomodel-import.md)
+for a live conversion example and the supported shapes.
 
 The connector resolves glm, unordered_dense, FlatBuffers and zstd from existing
 targets, compatible packages or FetchContent. To build offline, provide any
@@ -129,7 +141,7 @@ cmake --install build-full --prefix /path/to/install
 
 The full SDK installs both shared libraries, the executable, public headers
 and the CMake package. The minimal SDK omits the full library's I/O, config
-and render headers. Both SDKs include adapter headers for TGeo and DD4hep.
+and render headers. Both SDKs include adapter headers for TGeo, DD4hep and GeoModel.
 For disabled backends these headers report a compile error with rebuild
 instructions.
 
@@ -149,7 +161,9 @@ Connector translation units compile as C++20 into an object library. On
 macOS/Linux, those objects are reused in the connector shared library, the internal
 complete `nodehammer_lib` archive, and `nodehammer_shared`. Remaining library
 sources compile as C++23. Windows builds separate static and DLL connector
-objects because their export annotations differ.
+objects because their export annotations differ. The full build compiles the
+GeoModel SQLite reader separately as C++20 and links it only into the full
+libraries.
 
 The executable links the full static archive. That archive contains
 nodehammer's own objects. CMake supplies third-party dependencies at the

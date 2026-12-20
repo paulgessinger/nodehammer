@@ -19,6 +19,7 @@ counts; conversion and file operations are free functions.
 | `nhr.hpp` | `fromNhr(bytes)`, `toNhr(scene)` |
 | `tgeo.hpp` | `fromTGeo(TGeoManager&)` |
 | `dd4hep.hpp` | `fromDD4hep(dd4hep::Detector&)` |
+| [`geomodel.hpp`](geomodel-import.md) | `fromGeoModel(const GeoVPhysVol&, GeoModelOptions = {})` |
 
 Backend headers always exist. When a backend is disabled, including its header
 produces an `#error` explaining which nodehammer build option and existing

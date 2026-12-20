@@ -24,6 +24,8 @@
 #include <ir/fb/semantic/importer.hpp>
 #include <ir/geomodel/semantic/importer.hpp>
 #include <ir/semantic/flatbuffer.hpp>
+#include <nodehammer/geomodel.hpp>
+#include <nodehammer/nhb.hpp>
 #include <stdexcept>
 using namespace nodehammer::ir;
 void check(bool ok, const char *message) {
@@ -96,6 +98,9 @@ int main(int argc, char **argv) {
             std::get<semantic::BooleanSubtraction>(scene.shapes.at(shiftedVolume.shapeId).data);
         check(boolean.rightTransform[3].x == 1, "relative boolean operand transform");
         auto bytes = semantic::sceneToBytes(scene);
+        const auto snapshot = nodehammer::fromGeoModel(*root);
+        check(!snapshot.diags.hasErrors() && nodehammer::toNhb(snapshot.scene) == bytes,
+              "public adapter must match the shared traversal");
         auto restored = FlatBufferImporter::importFromBytes("roundtrip.nhb", bytes);
         check(semantic::sceneToBytes(restored.scene) == bytes, "NHB round-trip");
         const std::filesystem::path dbPath = argv[1];

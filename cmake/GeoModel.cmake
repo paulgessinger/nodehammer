@@ -4,12 +4,17 @@ include(FetchContent)
 function(nh_geomodel_dependency)
     # Reuse the embedding application's targets, even when fetching is enabled.
     # Never introduce a second GeoModel into an experiment process.
-    if(TARGET GeoModelCore::GeoModelKernel AND TARGET GeoModelIO::GeoModelRead)
+    if(TARGET GeoModelCore::GeoModelKernel AND
+            (NODEHAMMER_CONNECTOR_ONLY OR TARGET GeoModelIO::GeoModelRead))
         return()
     endif()
     if(NOT NODEHAMMER_FETCH_GEOMODEL)
-        find_package(GeoModelCore 6.29.0 CONFIG REQUIRED)
-        find_package(GeoModelIO 6.29.0 CONFIG REQUIRED)
+        if(NOT TARGET GeoModelCore::GeoModelKernel)
+            find_package(GeoModelCore 6.29.0 CONFIG REQUIRED)
+        endif()
+        if(NOT NODEHAMMER_CONNECTOR_ONLY)
+            find_package(GeoModelIO 6.29.0 CONFIG REQUIRED)
+        endif()
         return()
     endif()
     if(TARGET GeoModelCore::GeoModelKernel OR TARGET GeoModelIO::GeoModelRead)
@@ -29,8 +34,19 @@ function(nh_geomodel_dependency)
     set(BUILD_TESTING OFF)
     # Keep the separate GeoModel install predictable on lib/lib64 platforms.
     set(CMAKE_INSTALL_LIBDIR lib)
+    set(geomodel_subdir ".")
+    if(NODEHAMMER_CONNECTOR_ONLY)
+        # The top-level project always configures IO. Supply the two inputs
+        # normally set by that project and build the Core subproject directly.
+        set(geomodel_subdir GeoModelCore)
+        set(GeoModel_VERSION 6.29.0)
+        if(NOT TARGET Eigen3::Eigen)
+            find_package(Eigen3 3.4.0 CONFIG REQUIRED)
+        endif()
+    endif()
     FetchContent_Declare(geomodel
         SYSTEM
+        SOURCE_SUBDIR "${geomodel_subdir}"
         GIT_REPOSITORY https://gitlab.cern.ch/GeoModelDev/GeoModel.git
         GIT_TAG 961bfb7d3af556d875d1b416796fb07266b2bb9d # 6.29.0
         GIT_SUBMODULES ""
@@ -44,5 +60,5 @@ function(nh_geomodel_dependency)
     # CMake 3.25-compatible equivalent of FetchContent's EXCLUDE_FROM_ALL.
     # GeoModel remains a separately installed runtime dependency, as on the
     # find_package path; its headers and exports do not enter the nodehammer SDK.
-    set_property(DIRECTORY "${geomodel_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+    set_property(DIRECTORY "${geomodel_BINARY_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
 endfunction()

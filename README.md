@@ -88,7 +88,7 @@ versus what's on the roadmap.
 
 ### 🚧 Planned / in progress
 
-- **GeoModel SQLite importer** — optional prototype; see [fidelity and limitations](docs/geomodel-import.md).
+- **GeoModel** — snapshot live geometry or import SQLite databases in a full build. See [fidelity and limitations](docs/geomodel-import.md).
 - **Windows viewer verification** — the D3D11 backend builds and passes CI's
   headless tests, but the maintainer has no Windows machine to manually
   verify interactive rendering; the PNG-export readback for D3D11 is a
@@ -313,8 +313,8 @@ Key CMake options:
 | `NODEHAMMER_WITH_TGEO` | ROOT/TGeo importer | ✅ |
 | `NODEHAMMER_WITH_DD4HEP` | DD4hep importer | ✅ |
 | `NODEHAMMER_WITH_GEANT4` | GDML/Geant4 importer | ✅ GDML via Geant4 (requires GDML support) |
-| `NODEHAMMER_WITH_GEOMODEL` | GeoModel SQLite importer | Prototype; [fidelity notes](docs/geomodel-import.md) |
-| `NODEHAMMER_FETCH_GEOMODEL` | Build pinned GeoModel Core/IO (default OFF; requires prerequisites) | [Build notes](docs/geomodel-import.md) |
+| `NODEHAMMER_WITH_GEOMODEL` | Live GeoModel adapter, plus SQLite import in full builds | [Fidelity notes](docs/geomodel-import.md) |
+| `NODEHAMMER_FETCH_GEOMODEL` | Build pinned GeoModel Core, plus IO in full builds (default OFF) | [Build notes](docs/geomodel-import.md) |
 | `NODEHAMMER_BUILD_TESTS` | Build the Catch2 unit-test binary | ✅ |
 | `NODEHAMMER_CONNECTOR_ONLY` | Build the C++20 connector SDK with optional geometry backends | [Connector guide](docs/connector.md) |
 | `NODEHAMMER_BUILD_SHARED` | Install `libnodehammer`, `libnodehammer_connector`, public headers and CMake package | ✅ |
