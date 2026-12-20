@@ -32,8 +32,9 @@
 //   NH0900–NH0999  CLI usage
 //   NH1000–NH1099  web viewer runtime
 //   NH1100–NH1199  project archives
-//   NH1300–NH1399  GeoModel importer
 //   NH1200–NH1299  agent skills
+//   NH1300–NH1399  GeoModel importer
+//   NH1400–NH1499  event interchange
 
 namespace nodehammer::codes {
 // GeoModel import: opaque extension payloads are retained, but cannot be rendered.
@@ -194,5 +195,11 @@ inline constexpr std::string_view kFatalProjectPack = "NH1100";
 // and the remedy is to look at what is there -- or to say `--force` and mean it.
 inline constexpr std::string_view kFatalSkillsUnknown = "NH1200";
 inline constexpr std::string_view kFatalSkillsInstall = "NH1201";
+
+// Event interchange
+inline constexpr std::string_view kFatalPhoenixJson = "NH1400";
+inline constexpr std::string_view kFatalPhoenixExport = "NH1401";
+inline constexpr std::string_view kInfoTrackWithoutSegment = "NH1402";
+inline constexpr std::string_view kWarnMissingEventTarget = "NH1403";
 
 } // namespace nodehammer::codes

@@ -2,16 +2,17 @@
 
 ## Phase 1 event formats
 
-Phase 1 covers two external event formats. Both adapters are planned for
-the [C++20 connector](connector.md), the full native library and WebAssembly.
+Phase 1 covers two external event formats for the [C++20 connector](connector.md),
+the full native library and WebAssembly.
 
 | Format | Import | Export |
 | --- | --- | --- |
-| Phoenix JSON | Yes | Yes |
-| EDM4hep JSON | Yes | Deferred |
+| Phoenix JSON | Available | Available |
+| EDM4hep JSON | Planned | Deferred |
 
-Start with the portable [`EventScene` model](event-data-and-outlines.md#one-event-in-memory)
-and Phoenix JSON import and export. Follow with EDM4hep JSON import.
+The [Phoenix codec](connector.md#events-in-memory) uses the portable
+[`EventScene` model](event-data-and-outlines.md#one-event-in-memory).
+EDM4hep JSON import will target the same model.
 Both adapters can use `nlohmann_json` privately and require no experiment
 software. World-space hits work without detector annotations. The native
 event encoding and live transport protocol remain open.

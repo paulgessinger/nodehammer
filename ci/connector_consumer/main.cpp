@@ -4,6 +4,7 @@
 #endif
 #endif
 #include <nodehammer/nhb.hpp>
+#include <nodehammer/phoenix_json.hpp>
 #include <nodehammer/version.hpp>
 
 #include <iostream>
@@ -21,6 +22,17 @@ bool checkGeoModel();
 #endif
 
 int main() {
+    nodehammer::EventScene event;
+    event.key = "example";
+    event.hits.push_back({"Pixels", {}});
+    nodehammer::EventHit hit;
+    hit.shape = nodehammer::EventPoint{1, 2, 3};
+    const auto ref = event.hits.front().append(hit);
+    const auto decoded = nodehammer::fromPhoenixJson(nodehammer::toPhoenixJson(event));
+    if (decoded.events.size() != 1 || !nodehammer::resolve(decoded.events.front().hits, ref)) {
+        std::cerr << "Phoenix event round trip failed\n";
+        return 1;
+    }
     if (nodehammer::version() != nodehammer::VERSION) {
         std::cerr << "version mismatch: headers=" << nodehammer::VERSION
                   << ", library=" << nodehammer::version() << '\n';

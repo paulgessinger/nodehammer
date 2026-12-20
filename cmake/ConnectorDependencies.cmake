@@ -1,4 +1,4 @@
-# Common dependencies for geometry ingestion. Experiment backends are resolved
+# Common dependencies for geometry and event ingestion. Experiment backends are resolved
 # separately; GeoModel has an explicit opt-in source build in GeoModel.cmake.
 include_guard(GLOBAL)
 include(FetchContent)
@@ -27,6 +27,22 @@ function(nh_connector_dependencies)
     if(NOT EMSCRIPTEN)
         set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     endif()
+    if(NOT TARGET nlohmann_json::nlohmann_json)
+        FetchContent_Declare(nlohmann_json
+            SYSTEM
+            GIT_REPOSITORY https://github.com/nlohmann/json.git
+            GIT_TAG        v3.12.0
+            FIND_PACKAGE_ARGS 3.12.0
+        )
+        set(JSON_Install OFF)
+        FetchContent_MakeAvailable(nlohmann_json)
+        if(nlohmann_json_SOURCE_DIR)
+            install(FILES "${nlohmann_json_SOURCE_DIR}/LICENSE.MIT"
+                DESTINATION ${CMAKE_INSTALL_DATADIR}/nodehammer/licenses/nlohmann_json
+                COMPONENT Runtime)
+        endif()
+    endif()
+
     # ── zstd ──────────────────────────────────────────────────────────────────────
     FetchContent_Declare(zstd
         SYSTEM

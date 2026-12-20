@@ -1,8 +1,9 @@
 # Event data and detector outlines
 
 **Design proposal, December 2026.** This expands the
-[event display design](event-display-design.md). The catalog, event reader
-and overlay described here are proposed work.
+[event display design](event-display-design.md). The connector supports
+[`EventScene` and Phoenix JSON](connector.md#events-in-memory). The catalog,
+viewer integration and overlay described here are proposed work.
 
 An event should be useful with only world coordinates. A hit can also identify
 the sensor that recorded it. The viewer can then draw the sensor boundary even
@@ -12,8 +13,8 @@ can highlight a calorimeter cell or select all hits on a picked sensor.
 ## Phase 1 implementation
 
 Follow the [Phase 1 format scope](event-display-design.md#phase-1-event-formats).
-Start with portable `EventScene` types and Phoenix JSON import and export.
-Then add EDM4hep JSON import. A world-space event needs no detector catalog,
+The portable `EventScene` types and Phoenix JSON import and export are the
+first step. EDM4hep JSON import is next. A world-space event needs no detector catalog,
 native event encoding or live transport.
 
 Share the C++20 implementation across the [connector SDK](connector.md)

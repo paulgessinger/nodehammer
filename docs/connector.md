@@ -1,8 +1,10 @@
 # The nodehammer connector
 
-Link `nodehammer::connector` to convert geometry in a native C++20 application.
-The connector reads and writes raw or zstd-compressed NHB geometry in files
-and memory. It can use the application's existing ROOT, DD4hep and GeoModel installations.
+Link `nodehammer::connector` to convert geometry and exchange event data in a
+native C++20 application. The connector reads and writes raw or zstd-compressed
+[NHB geometry](#saving-and-loading-geometry) in files and memory. It can use
+the application's existing ROOT, DD4hep and GeoModel installations.
+For events it supports [Phoenix JSON import and export](#events-in-memory).
 The [public API guide](public-api-sketch.md) lists the available functions.
 
 ## Build from source inside a parent project
@@ -59,10 +61,10 @@ The connector-only build needs just GeoModelCore. Full builds also use
 GeoModelIO to load SQLite databases. See the [GeoModel guide](geomodel-import.md)
 for a live conversion example and the supported shapes.
 
-The connector resolves glm, unordered_dense, FlatBuffers and zstd from existing
+The connector resolves glm, unordered_dense, FlatBuffers, nlohmann_json and zstd from existing
 targets, compatible packages or FetchContent. To build offline, provide any
 missing sources through `FETCHCONTENT_SOURCE_DIR_<NAME>` overrides for
-`GLM`, `UNORDERED_DENSE`, `FLATBUFFERS` and `ZSTD`. A fetched FlatBuffers
+`GLM`, `UNORDERED_DENSE`, `FLATBUFFERS`, `NLOHMANN_JSON` and `ZSTD`. A fetched FlatBuffers
 build supplies `flatc` on native builds. Installed packages and cross builds
 need a compatible host compiler for the schemas. Generated schema headers
 stay in the build tree.
@@ -85,6 +87,59 @@ callable CLI, use `COMPONENTS Shared` and link `nodehammer::shared`. The full
 library includes the connector implementation. Without explicit components,
 `find_package` loads all available targets. Link one library per consumer and
 exchange serialized bytes between independent deployments.
+
+## Events in memory
+
+An [`EventScene`](../include/nodehammer/event_scene.hpp) owns one event.
+Populate its typed collection vectors directly or use `append` to get a
+reference for another object. Collection names are unique within an object
+kind. References contain the collection name and zero-based row index, so
+they survive vector growth. Preserve row order and collection names when
+editing a linked event.
+
+```cpp
+#include <nodehammer/phoenix_json.hpp>
+
+nodehammer::EventScene event;
+event.key = "run42/event17";
+
+nodehammer::EventCollection<nodehammer::EventTrack> tracks{"Fitted", {}};
+nodehammer::EventTrack track;
+track.samples = {{1, 2, 3}, {4, 5, 6}};
+track.attributes.emplace_back("color", nodehammer::EventValue{"red"});
+nodehammer::EventVertex vertex;
+vertex.position = {1, 2, 3};
+vertex.addTrack(tracks.append(track));
+event.tracks.push_back(std::move(tracks));
+event.vertices.push_back({"Primary", {vertex}});
+
+auto json = nodehammer::toPhoenixJson(event);
+auto decoded = nodehammer::fromPhoenixJson(json);
+```
+
+The [Phoenix codec](../include/nodehammer/phoenix_json.hpp) reads an event map
+in file order. The result holds all decoded events and their diagnostics.
+Use `toPhoenixJson(decoded.events, decoded.units)` to write the entire map
+in the input convention. For a source using centimetres, MeV and ns, pass
+`PhoenixUnits{10, 0.001, 1}` to the reader. Defaults are mm, GeV and ns.
+Angles are radians. The inverse momentum in `dparams` scales inversely with
+the energy unit. Decorations such as labels, cut metadata and style hints
+retain their source values.
+
+The codec handles [Phoenix's documented object kinds](https://github.com/HSF/phoenix/blob/main/guides/developers/event_data_format.md),
+including planar and eight-corner calorimeter cells. It preserves nested
+decorations, named empty collections, parameter-only tracks and associations.
+Point arrays and vertex coordinates are written as objects with `pos`.
+Run, event, hit, channel and cell identifiers are written as strings to
+preserve large integers in JavaScript. Detector element keys are separate
+from channel IDs. Phoenix has no standard field for detector references,
+so exporting a hit with an element key raises an error.
+
+Malformed input throws `nodehammer::Error` with code `NH1400`. Invalid or
+unrepresentable output raises `NH1401`. A track without a sampled segment
+produces `NH1402`. A link to an omitted collection or row produces `NH1403`
+and survives re-export. Use `nodehammer::resolve(event.tracks, ref)` to
+look up a track. It returns a borrowed pointer or `nullptr`.
 
 ## Saving and loading geometry
 
