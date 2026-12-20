@@ -5,7 +5,6 @@
 #include <ir/expanded/scene.hpp>
 
 #include <cmath>
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -66,11 +65,7 @@ int main(int argc, char **argv) {
         if (argc != 2) {
             throw std::runtime_error("expected output fixture path");
         }
-        std::ofstream output(argv[1], std::ios::binary);
-        output.write(reinterpret_cast<const char *>(bytes.data()),
-                     static_cast<std::streamsize>(bytes.size()));
-        output.close();
-        require(!output.fail(), "write transport fixture");
+        nodehammer::writeNhb(handle, argv[1]);
         bool caught = false;
         try {
             (void)nodehammer::toNhb(nodehammer::SemanticScene{});

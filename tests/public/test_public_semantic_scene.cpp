@@ -1,4 +1,3 @@
-#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <nodehammer/io.hpp>
@@ -17,6 +16,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <span>
@@ -202,30 +202,91 @@ TEST_CASE("a SemanticScene handle is cheap to copy and refers to the same scene"
 
 TEST_CASE("NHB transport and file compression share the selected level", "[public][semantic]") {
     const auto scene = nhtest::syntheticScene();
-    const auto dir = std::filesystem::temp_directory_path() / "nh_public_compression";
-    std::filesystem::create_directories(dir);
+    const auto raw = nh::toNhb(scene);
+    const nhtest::TempDir dir{"compression"};
+    const auto checkBytes = [](const auto &path, const auto &expected) {
+        std::ifstream input(path, std::ios::binary);
+        REQUIRE(input.good());
+        const std::vector<char> actual{std::istreambuf_iterator<char>{input}, {}};
+        REQUIRE(std::ranges::equal(std::as_bytes(std::span{actual}), expected));
+    };
     for (const int level : {-1, 3, 9}) {
         const auto compressed = nh::toNhbZstd(scene, level);
-        REQUIRE(nh::toNhb(nh::fromNhb(compressed).scene) == nh::toNhb(scene));
+        REQUIRE(nh::toNhb(nh::fromNhb(compressed).scene) == raw);
         const auto path = dir / "scene.nhb.zst";
         nh::write(scene, path, {.compressionLevel = level});
-        std::ifstream input(path, std::ios::binary);
-        const std::vector<char> actual{std::istreambuf_iterator<char>{input}, {}};
-        REQUIRE(actual.size() == compressed.size());
-        REQUIRE(std::memcmp(actual.data(), compressed.data(), actual.size()) == 0);
-        REQUIRE(nh::toNhb(nh::readSemantic(path).scene) == nh::toNhb(scene));
+        checkBytes(path, compressed);
+        REQUIRE(nh::toNhb(nh::readNhb(path).scene) == raw);
+
+        const auto direct = dir / "direct.nhb.zst";
+        nh::writeNhb(scene, direct, level);
+        checkBytes(direct, compressed);
+        REQUIRE(nh::toNhb(nh::readSemantic(direct).scene) == raw);
     }
     const auto plain = dir / "scene.nhb";
     nh::write(scene, plain, {.compressionLevel = 9});
-    REQUIRE(std::filesystem::file_size(plain) == nh::toNhb(scene).size());
+    checkBytes(plain, raw);
+    nh::writeNhb(scene, plain, 9);
+    checkBytes(plain, raw);
+    REQUIRE(nh::toNhb(nh::readSemantic(plain).scene) == raw);
     const auto forced = dir / "scene.data.zst";
     nh::write(scene, forced, {.format = "nhb", .compressionLevel = 9});
-    REQUIRE(nh::toNhb(nh::readSemantic(forced, {.format = "nhb"}).scene) == nh::toNhb(scene));
+    REQUIRE(nh::toNhb(nh::readSemantic(forced, {.format = "nhb"}).scene) == raw);
+    REQUIRE(nh::toNhb(nh::readNhb(forced).scene) == raw);
+    nh::writeNhb(scene, forced);
+    checkBytes(forced, nh::toNhbZstd(scene));
+
+    const auto renamed = dir / "renamed.nhb";
+    std::filesystem::rename(forced, renamed);
+    REQUIRE(nh::toNhb(nh::readNhb(renamed).scene) == raw);
+
     auto truncated = nh::toNhbZstd(scene);
     truncated.resize(truncated.size() / 2);
     REQUIRE_THROWS_AS(nh::fromNhb(truncated), nh::Error);
     REQUIRE_THROWS_AS(nh::toNhbZstd(nh::SemanticScene{}), nh::Error);
-    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("NHB file helpers report the failing path or handle", "[public][semantic]") {
+    const nhtest::TempDir dir{"nhb_errors"};
+    const auto scene = nhtest::syntheticScene();
+    const auto missing = dir / "missing/scene.nhb";
+    const auto truncated = dir / "truncated.nhb.zst";
+    nh::writeNhb(scene, truncated);
+    std::filesystem::resize_file(truncated, std::filesystem::file_size(truncated) / 2);
+    const auto trailing = dir / "trailing.nhb.zst";
+    nh::writeNhb(scene, trailing);
+    {
+        // A zstd decoder can skip this empty frame, but NHB requires exactly one.
+        std::ofstream append(trailing, std::ios::binary | std::ios::app);
+        REQUIRE(append.write("\x50\x2a\x4d\x18\0\0\0\0", 8).good());
+    }
+    for (const auto &path : {missing, dir.put("invalid.nhb", "bad"), truncated, trailing}) {
+        try {
+            (void)nh::readNhb(path);
+            FAIL("readNhb accepted invalid input");
+        } catch (const nh::Error &error) {
+            CHECK(error.code() == "NH0100");
+            CHECK(error.context() == path.string());
+        }
+    }
+    try {
+        nh::writeNhb(scene, missing);
+        FAIL("writeNhb accepted a missing parent directory");
+    } catch (const nh::Error &error) {
+        CHECK(error.code() == "NH0600");
+        CHECK(error.context() == missing.string());
+    }
+
+    const auto existing = dir / "existing.nhb";
+    nh::writeNhb(scene, existing);
+    try {
+        nh::writeNhb({}, existing);
+        FAIL("writeNhb accepted an empty handle");
+    } catch (const nh::Error &error) {
+        CHECK(error.code() == "NH0800");
+        CHECK(error.context() == "writeNhb");
+    }
+    REQUIRE(nh::toNhb(nh::readNhb(existing).scene) == nh::toNhb(scene));
 }
 
 TEST_CASE("Format-specific read options are explicit and do not leak", "[public][import-options]") {

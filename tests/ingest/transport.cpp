@@ -1,5 +1,6 @@
 #include <nodehammer/nhb.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -24,13 +25,34 @@ void reject(std::span<const std::byte> input) {
 
 int main(int argc, char **argv) {
     try {
-        require(argc == 2, "expected fixture path");
+        require(argc == 3, "expected raw and legacy fixture paths");
         std::ifstream file(argv[1], std::ios::binary);
         require(file.good(), "open fixture");
         const std::vector<char> contents{std::istreambuf_iterator<char>{file}, {}};
         const auto input = std::as_bytes(std::span{contents});
         const auto original = nodehammer::fromNhb(input);
         require(original.scene.nodeCount() == 3, "raw scene count");
+        const auto loaded = nodehammer::readNhb(argv[1]);
+        require(loaded.diags.empty(), "unexpected raw file diagnostics");
+        require(std::ranges::equal(input, nodehammer::toNhb(loaded.scene)), "raw file bytes");
+
+        const auto legacy = nodehammer::readNhb(argv[2]);
+        require(legacy.scene.nodeCount() == 99, "legacy scene count");
+        require(legacy.diags.size() == 1 && legacy.diags.items().front().code == "NH0107" &&
+                    legacy.diags.items().front().context == argv[2],
+                "missing legacy file diagnostic or path");
+#ifdef __linux__
+        // This device opens successfully but rejects writes, including on flush.
+        if (std::filesystem::exists("/dev/full")) {
+            try {
+                nodehammer::writeNhb(original.scene, "/dev/full");
+                throw std::runtime_error("write failure was ignored");
+            } catch (const nodehammer::Error &error) {
+                require(error.code() == "NH0600" && error.context() == "/dev/full",
+                        "write failure diagnostic");
+            }
+        }
+#endif
         for (int level : {-1, 3, 9}) {
             const auto compressed = nodehammer::toNhbZstd(original.scene, level);
             require(compressed.size() >= 4 && compressed[0] == std::byte{0x28} &&

@@ -26,6 +26,7 @@ set(NH_GEOMETRY_SOURCES
     src/ir/semantic/scene.cpp
     src/ir/expanded/conversion.cpp
     src/ir/legacy/nhs8.cpp
+    src/ir/fb/semantic/exporter.cpp
     src/ir/fb/semantic/importer.cpp
 )
 set(NH_CONNECTOR_SOURCES
