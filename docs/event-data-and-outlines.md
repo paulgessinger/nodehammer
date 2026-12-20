@@ -126,6 +126,52 @@ deposits differs. For a Phoenix tower with only angles, keep the projected
 position in the viewer so that changing the envelope moves the tower without
 creating a fictitious measured centroid.
 
+## Rendering stress test with ATLAS AllCalo
+
+Use event **`8504001/330000`** from the pinned
+[Phoenix ATLAS sample](https://raw.githubusercontent.com/HSF/phoenix/3bb607063a46586d8c6b9e66cdc3eb0f7627001c/docs/assets/files/event_data/atlas.json).
+The source contains two events. Keep the original file outside Git and select
+by key so a change in event ordering cannot change the benchmark. From the
+repository root, this command fetches the file into the ignored build tree.
+
+```sh
+curl -fL --create-dirs -o build/events/atlas.json https://raw.githubusercontent.com/HSF/phoenix/3bb607063a46586d8c6b9e66cdc3eb0f7627001c/docs/assets/files/event_data/atlas.json
+```
+
+The file SHA-256 is `b18b1e7a62fcc52545ac709ff68791e8572299bc3d67ac06af3e686fa5f6a09c`.
+Run 330000, event 8504001 has **187,650** rows in `CaloCells.AllCalo`,
+including 90,965 negative energies and 2,703 zeros. It also has 24 clusters,
+1,821 tracker hits, 46 tracks and 3 jets.
+
+- Start with all cells enabled and no energy cut. Keep signed energies and
+  original row indices even if a drawing policy hides some rows.
+- Record import time, time to first frame, peak memory, draw calls and
+  frame time while orbiting. Measure the cell collection alone and with the
+  other collections and detector visible. Repeat on native and WASM.
+- Sweep the energy cut, pick a visible cell and check its original row.
+  Switch to `8504040/330000` and back. Check for stale picks, growing GPU
+  allocations and unnecessary detector rebuilds.
+
+### Calorimeter storage experiment
+
+An exploratory FlatBuffer retained only the first event's key, run and
+event numbers, collection name and ordered energy, η and φ values. The
+source values were unscaled. Both float64 layouts decoded bit-for-bit.
+These are measurements of that projection, not full event sizes.
+
+| Encoding | Bytes | Bytes with zstd 1.5.7 level 3 |
+| --- | ---: | ---: |
+| Compact JSON | 15,087,686 | 3,309,386 |
+| Interleaved float64 triplets | 4,503,768 | 1,534,907 |
+| Separate float64 columns | 4,503,808 | 969,312 |
+
+This favors separate columns and an independently decompressible zstd frame
+per event for a future `.nhe.zst`. A verified view over the decompressed
+columns would let the viewer avoid allocating a full object per cell. Omit
+unused columns, use validity bits for partly populated fields and keep
+offsets for variable-length relations. Preserve exact IDs and test the
+full layout with positions, timing, links and decorations before freezing it.
+
 ## Detector-element catalog in NHB
 
 The experiment client can annotate selected readouts while it still has
