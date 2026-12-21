@@ -1167,9 +1167,14 @@ TessellationOutput tessellateTessellated(const ir::semantic::TessellatedShape &s
         const glm::vec3 v0 = glm::vec3(tri.vertices[0]);
         const glm::vec3 v1 = glm::vec3(tri.vertices[1]);
         const glm::vec3 v2 = glm::vec3(tri.vertices[2]);
-        if (const auto n = flatTriangleNormal(v0, v1, v2)) {
-            appendTriangle(out, {v0, *n}, {v1, *n}, {v2, *n});
+        // Repeated vertices collapse an edge at render precision. Three
+        // distinct collinear vertices can still bridge a split edge to its
+        // unsplit neighbour. Keep that topology for Boolean operands.
+        if (v0 == v1 || v1 == v2 || v0 == v2) {
+            continue;
         }
+        const auto n = flatTriangleNormal(v0, v1, v2).value_or(glm::vec3{0, 0, 1});
+        appendTriangle(out, {v0, n}, {v1, n}, {v2, n});
     }
     return out;
 }

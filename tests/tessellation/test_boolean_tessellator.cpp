@@ -386,3 +386,38 @@ TEST_CASE("Flush box cuts leave no roundoff skins", "[tessellation][boolean][cms
     const double area = 2 * (4.07 * 1.15 - 0.635 * 0.13 + 299 * (4.07 + 1.15));
     CHECK(std::abs(solid->SurfaceArea() - area) < 0.001);
 }
+
+TEST_CASE("Collinear triangles close split edges in Boolean operands", "[tessellation][boolean]") {
+    PrimitiveTessellator tess;
+    const auto cube = tess.tessellate(semantic::BoxShape{1, 1, 1}, kDefault);
+    semantic::TessellatedShape split;
+    for (std::size_t i = 0; i < cube.indices.size(); i += 3) {
+        const glm::dvec3 a = cube.vertices.at(cube.indices.at(i)).position;
+        const glm::dvec3 b = cube.vertices.at(cube.indices.at(i + 1)).position;
+        const glm::dvec3 c = cube.vertices.at(cube.indices.at(i + 2)).position;
+        if (i == 0) {
+            const auto mid = (a + b) / 2.;
+            split.triangles.push_back({{a, mid, c}});
+            split.triangles.push_back({{mid, b, c}});
+            split.triangles.push_back({{a, b, mid}});
+        } else {
+            split.triangles.push_back({{a, b, c}});
+        }
+    }
+    const auto mesh = tess.tessellate(split, kDefault);
+    REQUIRE(mesh.indices.size() == 3 * split.triangles.size());
+    for (const auto &v : mesh.vertices) {
+        CHECK(std::abs(glm::length(v.normal) - 1.f) < 1e-5f);
+    }
+    semantic::GeometryCatalogs catalog;
+    const auto outer = catalog.nextShapeId(), inner = catalog.nextShapeId();
+    catalog.shapes[outer] = {outer, split};
+    catalog.shapes[inner] = {inner, semantic::BoxShape{0.5, 0.5, 0.5}};
+    auto diff =
+        tessellateBooleanShape(semantic::BooleanSubtraction{outer, inner}, catalog, tess, kDefault);
+    REQUIRE(diff.succeeded);
+    DiagnosticList diags;
+    const auto result = meshToManifold(diff, diags, "split cube");
+    REQUIRE(result);
+    CHECK(std::abs(result->Volume() - 7.) < 1e-5);
+}

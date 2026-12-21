@@ -47,8 +47,9 @@ benchmark target but can run without ROOT or Geant4.
   and 4,608 shapes before deduplication. Unknown shapes and mesh fallbacks fail.
   Geant4 keeps additional logical volumes for reflected copies.
 - The benchmark walks both hierarchies in daughter order. It compares shape
-  types, daughter counts, material densities and world transforms, including
-  585,439 reflected placements. Position differences must be below 1e-5 cm
+  types and parameters, daughter counts, material densities and world transforms
+  across 585,439 reflected placements and all ordinary placements.
+  Position differences must be below 1e-5 cm
   and differences between corresponding basis vectors below 1e-7.
 - It compares paired endcap corners for 1,107 traps, dimensions and outward
   normals for 144 cut tubes, and transforms of Boolean operands. Every trap and
@@ -57,9 +58,10 @@ benchmark target but can run without ROOT or Geant4.
 - The [sample selection](../fixtures/configs/cms2018.toml) exports pixel
   endcap rings and mirrored ECAL barrel crystals with geometry fallback disabled.
   All 3,612 GLB instances must have positive determinants, matching transforms
-  and matching local mesh bounds. The script reports compressed scene sizes,
-  elapsed times and, on POSIX, peak child memory use.
+  and matching local mesh bounds. Each instance's local mesh surface area must
+  agree within a relative tolerance of 1e-5. The script reports compressed
+  scene sizes, elapsed times and, on POSIX, peak child memory use.
 
-The checks cover the CMS conversion gaps. They do not compare every primitive
-parameter or require identical triangulation. The sample colors are for
-inspection. A full export without material rules uses nodehammer's grey default.
+The surface area check covers the sample selection and allows different
+triangulations. The sample colors are for inspection. A full export without
+material rules uses nodehammer's grey default.

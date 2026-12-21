@@ -59,6 +59,37 @@ void export_cms() {
         raise RuntimeError("ROOT did not export cms2018.root")
 
 
+def mesh_area(model, binary, primitive):
+    """Sum triangle areas in mesh coordinates, including internal faces."""
+
+    def accessor(index, component, kind, layout):
+        acc = model["accessors"][index]
+        if (acc["componentType"], acc["type"]) != (component, kind):
+            raise ValueError("Unexpected nodehammer GLB accessor format")
+        view = model["bufferViews"][acc["bufferView"]]
+        start = view.get("byteOffset", 0) + acc.get("byteOffset", 0)
+        stride = view.get("byteStride", layout.size)
+        return [
+            layout.unpack_from(binary, start + stride * i) for i in range(acc["count"])
+        ]
+
+    points = accessor(
+        primitive["attributes"]["POSITION"], 5126, "VEC3", struct.Struct("<3f")
+    )
+    indices = accessor(primitive["indices"], 5125, "SCALAR", struct.Struct("<I"))
+    if primitive.get("mode", 4) != 4 or len(indices) % 3:
+        raise ValueError("Expected indexed GLB triangles")
+    area = 0.0
+    for i in range(0, len(indices), 3):
+        a, b, c = (points[j] for (j,) in indices[i : i + 3])
+        x, y, z = (q - p for p, q in zip(a, b))
+        u, v, w = (q - p for p, q in zip(a, c))
+        area += math.hypot(y * w - z * v, z * u - x * w, x * v - y * u) / 2
+    if not math.isfinite(area) or area <= 0:
+        raise ValueError("Invalid GLB surface area")
+    return area
+
+
 def sample(path):
     # The sample is flat after hoisting. Compare each instance in order, since
     # ROOT and Geant4 use different name suffixes and asset identifiers.
@@ -68,6 +99,15 @@ def sample(path):
         if (magic, version, kind) != (b"glTF", 2, b"JSON"):
             raise ValueError(f"Invalid GLB header in {path}")
         model = json.loads(stream.read(length))
+        size, tag = struct.unpack("<I4s", stream.read(8))
+        if tag != b"BIN\x00":
+            raise ValueError(f"Missing GLB binary chunk in {path}")
+        binary = stream.read(size)
+    # Instances share meshes. Compute each primitive's area only once.
+    areas = [
+        [mesh_area(model, binary, p) for p in mesh["primitives"]]
+        for mesh in model["meshes"]
+    ]
     instances = []
     for node in model["nodes"]:
         if "mesh" not in node:
@@ -80,9 +120,11 @@ def sample(path):
         )
         if not det > 0:
             raise ValueError(f"Non-positive determinant in {node['name']}")
-        for primitive in model["meshes"][node["mesh"]]["primitives"]:
+        for primitive, area in zip(
+            model["meshes"][node["mesh"]]["primitives"], areas[node["mesh"]]
+        ):
             pos = model["accessors"][primitive["attributes"]["POSITION"]]
-            instances.append(m + pos["min"] + pos["max"])
+            instances.append((m + pos["min"] + pos["max"], area))
     if len(instances) != 3612:
         raise ValueError(f"Expected 3612 sample instances, got {len(instances)}")
     return instances
@@ -179,12 +221,14 @@ def main():
                 "--supersample",
                 "2",
             )
-    for index, (left, right) in enumerate(zip(*samples)):
+    for index, ((left, a1), (right, a2)) in enumerate(zip(*samples)):
+        if not math.isclose(a1, a2, rel_tol=1e-5):
+            raise ValueError(f"GLB area mismatch at instance {index}: {a1} vs {a2}")
         if not all(
             math.isclose(a, b, abs_tol=1e-5, rel_tol=1e-6) for a, b in zip(left, right)
         ):
             raise ValueError(f"GLB matrix or bounds mismatch at instance {index}")
-    print("CMS pixel ring and ECAL crystal GLB matrices and bounds agree.")
+    print("CMS pixel ring and ECAL crystal GLB matrices, bounds and areas agree.")
     if os.name == "posix":
         import resource
         import sys

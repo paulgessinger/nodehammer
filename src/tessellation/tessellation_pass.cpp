@@ -806,6 +806,25 @@ void bakeReflections(ir::render::Scene &scene) {
             reflect(binding);
         }
     }
+    // Only originals with no remaining regular or proxy instances can go.
+    // Skip the extra traversal entirely for scenes without reflections.
+    if (mirrored.empty()) {
+        return;
+    }
+    for (const auto &[id, node] : scene.nodes) {
+        for (const auto &binding : node.meshBindings) {
+            mirrored.erase(binding.meshId);
+        }
+        for (const auto &binding : node.lodProxyBindings) {
+            mirrored.erase(binding.meshId);
+        }
+        if (mirrored.empty()) {
+            return;
+        }
+    }
+    for (const auto &[original, copy] : mirrored) {
+        scene.meshAssets.erase(original);
+    }
 }
 } // namespace
 

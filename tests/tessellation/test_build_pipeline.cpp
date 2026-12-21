@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
 using namespace nodehammer;
@@ -316,12 +317,27 @@ TEST_CASE("BuildPipeline: reflected frames preserve positions and outward windin
     auto &child = input.nodes.at(root.children.front());
     root.localTransform[2].z = -1;
     child.localTransform[2].z = -1;
+    SECTION("only the mirrored instance uses the parent mesh") {}
+    SECTION("the unreflected child also uses the original mesh") {
+        input.logVols.at(child.logVolId).shapeId = input.logVols.at(root.logVolId).shapeId;
+    }
     input.computeWorldTransforms();
     const auto built = drivePipeline(input, std::nullopt, kSpin);
     REQUIRE(built.scene);
     const auto &scene = *built.scene;
     const auto &parent = scene.nodes.at(scene.rootId);
     const auto &inner = scene.nodes.at(parent.children.front());
+    std::set<render::MeshAssetId> used;
+    for (const auto &[id, node] : scene.nodes) {
+        for (const auto &binding : node.meshBindings) {
+            used.insert(binding.meshId);
+        }
+        for (const auto &binding : node.lodProxyBindings) {
+            used.insert(binding.meshId);
+        }
+    }
+    CHECK(used.size() == 2);
+    CHECK(used.size() == scene.meshAssets.size());
     CHECK(inner.worldTransform[3].z == -100.f);
     CHECK(parent.worldTransform * inner.localTransform == inner.worldTransform);
     for (const auto &[id, node] : scene.nodes) {
