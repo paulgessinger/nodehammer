@@ -253,3 +253,28 @@ TEST_CASE("GDML: unmapped solids retain the Geant4 mesh fallback", "[import][gdm
     REQUIRE(volume > 3.9);
     REQUIRE(volume < 4.2);
 }
+
+TEST_CASE("GDML: mirrored groups retain parametric cut tubes and daughter offsets",
+          "[import][gdml][reflection]") {
+    const auto path = fixture.parent_path() / "reflected_cut_tube.gdml";
+    for (int i = 0; i < 3; ++i) {
+        auto result = GdmlImporter{}.import(path);
+        const auto &scene = result.scene;
+        REQUIRE(scene.validate() == 5);
+        REQUIRE(scene.shapes.size() == 3);
+        const auto &world = scene.logVols.at(scene.root.logVolId);
+        const auto &mirror = world.daughters.at(1);
+        const auto &inside = scene.logVols.at(mirror.logVolId).daughters.at(0);
+        const auto transform = mirror.localTransform * inside.localTransform;
+        CHECK(transform[3].z == Approx(-4));
+        CHECK(glm::determinant(transform) == Approx(-1));
+        const auto shape = scene.logVols.at(inside.logVolId).shapeId;
+        const auto &cut = std::get<semantic::CutTubeShape>(scene.shapes.at(shape).data);
+        CHECK(cut.tube.rMin == Approx(1));
+        CHECK(cut.tube.rMax == Approx(2));
+        CHECK(cut.tube.dz == Approx(3));
+        CHECK(cut.tube.phiDelta == Approx(std::numbers::pi / 4));
+        CHECK(cut.low.x == Approx(0.6));
+        CHECK(cut.high.y == Approx(0.8));
+    }
+}

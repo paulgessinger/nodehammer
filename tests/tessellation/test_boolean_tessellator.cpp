@@ -285,3 +285,104 @@ TEST_CASE("ATLAS stepped partial polycones have closed radial faces",
         }
     }
 }
+
+TEST_CASE("Cut tubes have watertight tilted caps and subtract their signed volume",
+          "[tessellation][boolean][cut_tube]") {
+    PrimitiveTessellator tess;
+    for (double inner : {0.0, 1.0}) {
+        for (double sweep : {1.7, 2 * kPi}) {
+            CAPTURE(inner, sweep);
+            const semantic::CutTubeShape shape{
+                {inner, 2, 3, 0.35, sweep}, {0.5, 0, -1}, {0, -0.25, 1}};
+            const auto mesh = tess.tessellate(shape, kDefault);
+            REQUIRE(mesh.succeeded);
+            for (const auto &v : mesh.vertices) {
+                const auto n = v.position.z > 0 ? shape.high : shape.low;
+                const double z = v.position.z > 0 ? 3 : -3;
+                const auto delta = glm::dvec3(v.position) - glm::dvec3(0, 0, z);
+                REQUIRE(std::abs(glm::dot(delta, n)) < 1e-6);
+                if (v.normal.z != 0) {
+                    CHECK(glm::length(glm::dvec3(v.normal) - glm::normalize(n)) < 1e-6);
+                }
+            }
+            for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
+                const auto &a = mesh.vertices.at(mesh.indices.at(i));
+                const auto &b = mesh.vertices.at(mesh.indices.at(i + 1));
+                const auto &c = mesh.vertices.at(mesh.indices.at(i + 2));
+                CHECK(glm::dot(glm::cross(b.position - a.position, c.position - a.position),
+                               a.normal) > 0);
+            }
+            DiagnosticList diags;
+            auto solid = meshToManifold(mesh, diags, "cut tube");
+            REQUIRE(solid);
+            // Integrate the axial gap 6 - 0.5*x + 0.25*y over the sector.
+            const double end = 0.35 + sweep;
+            const double expected =
+                3 * (4 - inner * inner) * sweep + (8 - inner * inner * inner) / 3 *
+                                                      (-0.5 * (std::sin(end) - std::sin(0.35)) +
+                                                       0.25 * (std::cos(0.35) - std::cos(end)));
+            CHECK(std::abs(solid->Volume() - expected) < 0.002 * expected);
+            semantic::GeometryCatalogs catalog;
+            const auto box = catalog.nextShapeId(), tube = catalog.nextShapeId();
+            catalog.shapes[box] = {box, semantic::BoxShape{5, 5, 5}};
+            catalog.shapes[tube] = {tube, shape};
+            auto result = tessellateBooleanShape(semantic::BooleanSubtraction{box, tube}, catalog,
+                                                 tess, kDefault);
+            REQUIRE(result.succeeded);
+            auto diff = meshToManifold(result, diags, "subtraction");
+            REQUIRE(diff);
+            CHECK(std::abs(diff->Volume() + solid->Volume() - 1000) < 1e-3);
+        }
+    }
+}
+
+TEST_CASE("Cut tube validation checks the swept sector", "[tessellation][cut_tube]") {
+    semantic::CutTubeShape cut{{0, 3, 1, 0, 0.5}, {0, 0, -1}, {-1, 0, 1}};
+    REQUIRE_NOTHROW(validateShape(cut));
+    cut.tube.phiDelta = 2 * kPi;
+    REQUIRE_THROWS_AS(validateShape(cut), std::invalid_argument);
+    CHECK_FALSE(PrimitiveTessellator{}.tessellate(cut, kDefault).succeeded);
+    cut.high = {1, 0, 0};
+    REQUIRE_THROWS_AS(validateShape(cut), std::invalid_argument);
+}
+
+TEST_CASE("Box unions close roundoff gaps but preserve separate solids",
+          "[tessellation][boolean][cms]") {
+    PrimitiveTessellator tess;
+    semantic::GeometryCatalogs catalog;
+    const auto a = catalog.nextShapeId(), b = catalog.nextShapeId();
+    catalog.shapes[a] = {a, semantic::BoxShape{3.9, 2.475 / 10, 71.6}};
+    catalog.shapes[b] = {b, semantic::BoxShape{3, 1.4 / 10, 71.6}};
+    for (double gap : {0., 0.001}) {
+        CAPTURE(gap);
+        glm::dmat4 t{1.};
+        t[3].y = -(3.875 / 10 + gap);
+        auto mesh =
+            tessellateBooleanShape(semantic::BooleanUnion{a, b, t}, catalog, tess, kDefault);
+        REQUIRE(mesh.succeeded);
+        DiagnosticList diags;
+        const auto solid = meshToManifold(mesh, diags, "adjacent boxes");
+        REQUIRE(solid);
+        const double separate = 2 * (7.8 * 0.495 + 6 * 0.28 + (7.8 + 0.495 + 6 + 0.28) * 143.2);
+        const double shared = gap == 0 ? 2 * 6 * 143.2 : 0;
+        CHECK(std::abs(solid->SurfaceArea() - (separate - shared)) < 0.001);
+    }
+}
+
+TEST_CASE("Flush box cuts leave no roundoff skins", "[tessellation][boolean][cms]") {
+    semantic::GeometryCatalogs catalog;
+    const auto a = catalog.nextShapeId(), b = catalog.nextShapeId();
+    catalog.shapes[a] = {a, semantic::BoxShape{2.035, 149.5, 0.575}};
+    catalog.shapes[b] = {b, semantic::BoxShape{0.3175, 149.5, 0.065}};
+    glm::dmat4 t{1.};
+    t[3].x = std::nextafter(1.7175, 0.);
+    t[3].z = std::nextafter(0.51, 0.);
+    auto mesh = tessellateBooleanShape(semantic::BooleanSubtraction{a, b, t}, catalog,
+                                       PrimitiveTessellator{}, kDefault);
+    REQUIRE(mesh.succeeded);
+    DiagnosticList diags;
+    const auto solid = meshToManifold(mesh, diags, "flush cut");
+    REQUIRE(solid);
+    const double area = 2 * (4.07 * 1.15 - 0.635 * 0.13 + 299 * (4.07 + 1.15));
+    CHECK(std::abs(solid->SurfaceArea() - area) < 0.001);
+}

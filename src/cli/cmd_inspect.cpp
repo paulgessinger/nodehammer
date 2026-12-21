@@ -46,6 +46,9 @@ std::string shapeTypeName(const nodehammer::ir::semantic::Shape &shape) {
     return std::visit(
         nodehammer::detail::overloaded{
             [](const nodehammer::ir::semantic::BoxShape &) -> std::string { return "box"; },
+            [](const nodehammer::ir::semantic::CutTubeShape &) -> std::string {
+                return "cut_tube";
+            },
             [](const nodehammer::ir::semantic::TubeShape &) -> std::string { return "tube"; },
             [](const nodehammer::ir::semantic::ConeShape &) -> std::string { return "cone"; },
             [](const nodehammer::ir::semantic::TrdShape &) -> std::string { return "trd"; },

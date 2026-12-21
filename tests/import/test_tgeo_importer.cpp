@@ -6,12 +6,18 @@
 #include <ir/semantic/importer.hpp>
 #include <ir/tgeo/semantic/importer.hpp>
 
+#include <TGeoArb8.h>
 #include <TGeoBBox.h>
 #include <TGeoCompositeShape.h>
+#include <TGeoEltu.h>
 #include <TGeoManager.h>
 #include <TGeoMatrix.h>
+#include <TGeoPara.h>
+#include <TGeoSphere.h>
 #include <TGeoTube.h>
 #include <TGeoVolume.h>
+#include <TGeoXtru.h>
+#include <ir/tgeo/semantic/shape_dispatch.hpp>
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -307,4 +313,56 @@ TEST_CASE("TGeoImporter: sourceSystem is tgeo", "[import][tgeo]") {
         nodehammer::ir::semantic::expand(resultImport.scene), std::move(resultImport.diags)};
     const auto &root = result.scene.nodes.at(result.scene.rootId);
     REQUIRE(root.sourceSystem == "tgeo");
+}
+
+TEST_CASE("TGeoImporter: specialized boxes and tubes preserve their defining data",
+          "[import][tgeo]") {
+    using namespace nodehammer;
+    using namespace nodehammer::ir;
+    resetManager();
+    new TGeoManager("shapes", "shapes");
+    semantic::GeometryCatalogs catalog;
+    DiagnosticList diags;
+    auto read = [&](const TGeoShape &shape) {
+        const auto id = dispatchTGeoShape(&shape, catalog, diags);
+        return catalog.shapes.at(id).data;
+    };
+
+    TGeoTrap trap(4, 10, 45, 1, 2, 3, 5, 2, 3, 4, 6);
+    TGeoGtra twisted(4, 10, 45, 7, 1, 2, 3, 5, 2, 3, 4, 6);
+    double xy[]{-2, -1, -2, 1, 2, 1, 2, -1, -1, -1, -1, 1, 3, 1, 3, -1};
+    TGeoArb8 arb(4, xy);
+    for (TGeoArb8 *source : std::array<TGeoArb8 *, 3>{&trap, &twisted, &arb}) {
+        auto shape = std::get<semantic::GenericTrapShape>(read(*source));
+        REQUIRE(shape.dz == 4);
+        const auto *v = source->GetVertices();
+        for (std::size_t i = 0; i < 8; ++i) {
+            CHECK(shape.vertices[i] == glm::dvec2(v[2 * i], v[2 * i + 1]));
+        }
+    }
+
+    TGeoXtru xtru(2);
+    double x[]{0, 2, 1}, y[]{0, 0, 1};
+    xtru.DefinePolygon(3, x, y);
+    xtru.DefineSection(0, -1);
+    xtru.DefineSection(1, 2, 3, 4, 0.5);
+    const auto extruded = std::get<semantic::ExtrudedShape>(read(xtru));
+    REQUIRE(extruded.polygon.size() == 3);
+    CHECK(extruded.sections.at(1).offset == glm::dvec2(3, 4));
+    CHECK(extruded.sections.at(1).scale == 0.5);
+    TGeoPara para(1, 2, 3, 30, 45, 60);
+    const auto skew = std::get<semantic::ParaShape>(read(para));
+    CHECK(skew.dx == 1);
+    CHECK(skew.theta == Catch::Approx(std::numbers::pi / 4));
+    TGeoCtub cut(1, 2, 3, 10, 55, 0.06, 0, -0.08, 0, 0.08, 0.06);
+    const auto tube = std::get<semantic::CutTubeShape>(read(cut));
+    CHECK(tube.tube.phiDelta == Catch::Approx(std::numbers::pi / 4));
+    CHECK(tube.low.x == Catch::Approx(0.6));
+    CHECK(tube.high.y == Catch::Approx(0.8));
+    CHECK(diags.empty());
+    TGeoEltu ellipse(1, 2, 3);
+    TGeoSphere sphere(0.0, 4.0);
+    CHECK(std::holds_alternative<semantic::UnknownShape>(read(ellipse)));
+    CHECK(std::holds_alternative<semantic::UnknownShape>(read(sphere)));
+    REQUIRE(diags.size() == 2);
 }
