@@ -16,12 +16,22 @@
 #include <nodehammer/tgeo.hpp>
 #endif
 
+#ifdef CONSUMER_WITH_GEOMODEL
+bool checkGeoModel();
+#endif
+
 int main() {
     if (nodehammer::version() != nodehammer::VERSION) {
         std::cerr << "version mismatch: headers=" << nodehammer::VERSION
                   << ", library=" << nodehammer::version() << '\n';
         return 1;
     }
+#ifdef CONSUMER_WITH_GEOMODEL
+    if (!checkGeoModel()) {
+        std::cerr << "GeoModel live conversion or NHB round trip failed\n";
+        return 1;
+    }
+#endif
 #ifdef CONSUMER_WITH_TGEO
     TGeoManager manager("consumer", "existing experiment geometry");
     auto *material = new TGeoMaterial("vacuum", 0, 0, 0);

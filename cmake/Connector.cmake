@@ -63,7 +63,7 @@ if(NODEHAMMER_WITH_GEOMODEL)
     include(${CMAKE_CURRENT_LIST_DIR}/GeoModel.cmake)
     nh_geomodel_dependency()
     list(APPEND NH_CONNECTOR_SOURCES src/ir/geomodel/semantic/importer.cpp)
-    list(APPEND NH_CONNECTOR_BACKEND_DEPS GeoModelIO::GeoModelRead)
+    list(APPEND NH_CONNECTOR_BACKEND_DEPS GeoModelCore::GeoModelKernel)
     list(APPEND NH_CONNECTOR_DEFINES NH_WITH_GEOMODEL=1)
 endif()
 

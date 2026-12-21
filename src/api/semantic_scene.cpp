@@ -1,4 +1,7 @@
 #include <nodehammer/nhb.hpp>
+#if NH_WITH_GEOMODEL
+#include <nodehammer/geomodel.hpp>
+#endif
 #if NH_WITH_TGEO
 #include <nodehammer/tgeo.hpp>
 #endif
@@ -15,6 +18,10 @@
 #include <ir/fb/semantic/importer.hpp>
 #include <ir/semantic/flatbuffer.hpp>
 
+#if NH_WITH_GEOMODEL
+#include <ir/geomodel/semantic/importer.hpp>
+#endif
+
 #if NH_WITH_TGEO
 #include <ir/tgeo/semantic/importer.hpp>
 #include <ir/tgeo/semantic/shared_importer.hpp>
@@ -29,6 +36,18 @@
 #include <utility>
 
 namespace nodehammer {
+
+#if NH_WITH_GEOMODEL
+SemanticResult fromGeoModel(const GeoVPhysVol &root, GeoModelOptions options) {
+    try {
+        return api::asHandle(ir::importGeoModel(root, "<geomodel>", options));
+    } catch (const Error &) {
+        throw;
+    } catch (const std::exception &e) {
+        api::rethrowAsError(e, codes::kFatalGeoModelRead, "<geomodel>");
+    }
+}
+#endif
 
 #if NH_WITH_TGEO
 SemanticResult fromTGeo(TGeoManager &manager) {

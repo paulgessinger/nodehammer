@@ -1,6 +1,6 @@
 # Every adapter header exists. Disabled backends explain how to rebuild the
 # library instead of failing with an unexplained missing header or link symbol.
-foreach(_nh_backend tgeo dd4hep)
+foreach(_nh_backend tgeo dd4hep geomodel)
     string(TOUPPER "${_nh_backend}" _nh_backend_upper)
     set(_nh_header "${CMAKE_CURRENT_BINARY_DIR}/include/nodehammer/${_nh_backend}.hpp")
     if(NODEHAMMER_WITH_${_nh_backend_upper})

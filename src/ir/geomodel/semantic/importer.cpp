@@ -1,7 +1,8 @@
-#include <GeoModelDBManager/GMDBManager.h>
 #include <GeoModelKernel/GeoBox.h>
 #include <GeoModelKernel/GeoCons.h>
+#include <GeoModelKernel/GeoElement.h>
 #include <GeoModelKernel/GeoGenericTrap.h>
+#include <GeoModelKernel/GeoLogVol.h>
 #include <GeoModelKernel/GeoMaterial.h>
 #include <GeoModelKernel/GeoPara.h>
 #include <GeoModelKernel/GeoPcon.h>
@@ -19,19 +20,20 @@
 #include <GeoModelKernel/GeoTube.h>
 #include <GeoModelKernel/GeoTubs.h>
 #include <GeoModelKernel/GeoUnidentifiedShape.h>
+#include <GeoModelKernel/GeoVPhysVol.h>
 #include <GeoModelKernel/GeoVolumeCursor.h>
 #include <GeoModelKernel/Units.h>
-#include <GeoModelRead/ReadGeoModel.h>
 #include <diagnostic_codes.hpp>
 #include <ir/geomodel/semantic/importer.hpp>
 
 #include <algorithm>
-#include <fstream>
 #include <iomanip>
 #include <locale>
+#include <map>
 #include <numeric>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace nodehammer::ir {
 namespace {
@@ -55,6 +57,7 @@ struct Solid {
     bool opaque = false;
 };
 struct State {
+    GeoModelOptions options;
     ImportResult result;
     std::unordered_map<const GeoShape *, Solid> shapes;
     std::unordered_set<const GeoShape *> activeShapes;
@@ -229,14 +232,21 @@ Solid State::shape(const GeoShape *s) {
             value = std::move(mesh);
         } else {
             std::string type = s->type();
-            if (auto unidentified = dynamic_cast<const GeoUnidentifiedShape *>(s))
+            const auto *unidentified = dynamic_cast<const GeoUnidentifiedShape *>(s);
+            if (unidentified) {
                 type += ":" + unidentified->name() + ":" + unidentified->asciiData();
+            }
             value = UnknownShape{type};
             out.opaque = true;
-            result.diags.error(
-                dynamic_cast<const GeoUnidentifiedShape *>(s) ? codes::kErrGeoModelOpaqueShape
-                                                              : codes::kErrGeoModelUnsupportedShape,
-                "Unrenderable GeoModel shape retained as opaque description: " + type);
+            const auto message =
+                "Unrenderable GeoModel shape retained as opaque description: " + type;
+            if (unidentified && options.allowOpaqueShapes) {
+                result.diags.warn(codes::kErrGeoModelOpaqueShape, message);
+            } else {
+                result.diags.error(unidentified ? codes::kErrGeoModelOpaqueShape
+                                                : codes::kErrGeoModelUnsupportedShape,
+                                   message);
+            }
         }
         out.id = result.scene.nextShapeId();
         result.scene.shapes.emplace(out.id, Shape{out.id, std::move(value)});
@@ -311,61 +321,22 @@ LogVolId State::volume(const GeoVPhysVol *v) {
     return id;
 }
 } // namespace
-ImportResult importGeoModel(const GeoVPhysVol &root, std::string source) {
+ImportResult importGeoModel(const GeoVPhysVol &root, std::string source, GeoModelOptions options) {
+    // GeoVolumeCursor holds a PVConstLink. If it took the first reference,
+    // destroying the cursor would also delete the caller's root.
+    if (root.refCount() == 0) {
+        throw Error{codes::kFatalGeoModelRead,
+                    "Hold a GeoModel reference to the root volume (e.g. GeoIntrusivePtr) "
+                    "during conversion",
+                    source};
+    }
     State state;
+    state.options = options;
     state.result.scene.sourceFile = std::move(source);
     auto id = state.volume(&root);
     state.result.scene.root = {root.getLogVol()->getName(), id, state.frames.at(&root)};
     state.result.scene.metadata.defaultSourceSystem = "geomodel";
     (void)state.result.scene.validate();
     return std::move(state.result);
-}
-std::span<const ImporterOptionSpec> GeoModelImporter::optionSpecs() const {
-    static const ImporterOptionSpec specs[] = {
-        {"geomodel.allowOpaqueShapes", false, "--geomodel-allow-opaque-shapes",
-         "Preserve opaque GeoModel shapes with warnings; these shapes cannot be rendered"}};
-    return specs;
-}
-void GeoModelImporter::configure(const ImporterOptions &options) {
-    auto it = options.find("geomodel.allowOpaqueShapes");
-    allowOpaqueShapes_ = it != options.end() && std::get<bool>(it->second);
-}
-ImportResult GeoModelImporter::import(const std::filesystem::path &path) const {
-    if (!std::filesystem::is_regular_file(path))
-        throw Error{codes::kFatalImportFileNotFound, "GeoModel database does not exist",
-                    path.string()};
-    try {
-        std::ifstream input(path, std::ios::binary);
-        char header[16]{};
-        input.read(header, 16);
-        if (!input || std::string_view(header, 16) != std::string_view("SQLite format 3\0", 16))
-            throw std::runtime_error("not a SQLite database");
-        auto db = std::make_shared<GMDBManager>(path.string());
-        if (!db->checkIsDBOpen())
-            throw std::runtime_error("cannot open GeoModel database");
-        if (!db->checkTableFromDB("RootVolume") || !db->checkTableFromDB("GeoNodesTypes"))
-            throw std::runtime_error("SQLite database is not a GeoModel geometry");
-        GeoModelIO::ReadGeoModel reader(db);
-        auto root = reader.buildGeoModel();
-        if (!root)
-            throw std::runtime_error("GeoModel database has no world volume");
-        auto result = importGeoModel(*root, path.string());
-        if (allowOpaqueShapes_) {
-            auto diagnostics = std::move(result.diags).take();
-            result.diags = {};
-            for (auto &d : diagnostics) {
-                if (d.code == codes::kErrGeoModelOpaqueShape)
-                    d.severity = Diagnostic::Severity::Warning;
-                result.diags.add(std::move(d));
-            }
-        }
-        return result;
-    } catch (const std::bad_alloc &) {
-        throw;
-    } catch (const Error &) {
-        throw;
-    } catch (const std::exception &e) {
-        throw Error{codes::kFatalGeoModelRead, e.what(), path.string()};
-    }
 }
 } // namespace nodehammer::ir

@@ -63,8 +63,17 @@ if(NODEHAMMER_WITH_DD4HEP)
         ${PROJECT_SOURCE_DIR}/fixtures/dd4hep/simple_box.xml)
 endif()
 
+if(NODEHAMMER_WITH_GEOMODEL)
+    add_executable(nodehammer_connector_geomodel geomodel_live.cpp)
+    target_link_libraries(nodehammer_connector_geomodel PRIVATE nodehammer::connector
+        GeoModelCore::GeoModelKernel)
+    set_target_properties(nodehammer_connector_geomodel PROPERTIES
+        CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+    add_test(NAME ingestion_geomodel_live COMMAND nodehammer_connector_geomodel)
+endif()
+
 if(WIN32)
-    foreach(test ingestion_geometry ingestion_dd4hep ingestion_equivalence)
+    foreach(test ingestion_geometry ingestion_dd4hep ingestion_equivalence ingestion_geomodel_live)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES
                 ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:nodehammer_connector>")
@@ -72,28 +81,24 @@ if(WIN32)
     endforeach()
 endif()
 
-if(NODEHAMMER_WITH_GEOMODEL)
+if(TARGET nodehammer_geomodel_io_objs)
+    # These fixtures also round-trip through the GeoModel SQLite reader.
     add_executable(nodehammer_geomodel_check geomodel.cpp)
-    target_link_libraries(nodehammer_geomodel_check PRIVATE nodehammer_connector_objs
-        glm::glm unordered_dense::unordered_dense zstd::libzstd_static ${NH_CONNECTOR_BACKEND_DEPS})
-    target_include_directories(nodehammer_geomodel_check PRIVATE
-        "$<TARGET_PROPERTY:nodehammer_connector_objs,INCLUDE_DIRECTORIES>")
-    target_compile_definitions(nodehammer_geomodel_check PRIVATE NH_STATIC)
-    set_target_properties(nodehammer_geomodel_check PROPERTIES CXX_STANDARD 20)
-endif()
-if(NODEHAMMER_WITH_GEOMODEL)
     add_executable(nodehammer_geomodel_geometry geomodel_geometry.cpp)
-    target_link_libraries(nodehammer_geomodel_geometry PRIVATE nodehammer_connector_objs
-        glm::glm unordered_dense::unordered_dense zstd::libzstd_static ${NH_CONNECTOR_BACKEND_DEPS}
-        GeoModelIO::GeoModelWrite)
-    target_include_directories(nodehammer_geomodel_geometry PRIVATE
-        "$<TARGET_PROPERTY:nodehammer_connector_objs,INCLUDE_DIRECTORIES>")
-    target_compile_definitions(nodehammer_geomodel_geometry PRIVATE NH_STATIC)
-    set_target_properties(nodehammer_geomodel_geometry PROPERTIES CXX_STANDARD 20)
+    add_executable(nodehammer_geomodel_traps geomodel_traps.cpp)
+    foreach(test check geometry traps)
+        target_link_libraries(nodehammer_geomodel_${test} PRIVATE nodehammer_connector_objs
+            nodehammer_geomodel_io_objs GeoModelIO::GeoModelRead glm::glm
+            unordered_dense::unordered_dense zstd::libzstd_static ${NH_CONNECTOR_BACKEND_DEPS})
+        target_include_directories(nodehammer_geomodel_${test} PRIVATE
+            "$<TARGET_PROPERTY:nodehammer_connector_objs,INCLUDE_DIRECTORIES>")
+        target_compile_definitions(nodehammer_geomodel_${test} PRIVATE NH_STATIC)
+        set_target_properties(nodehammer_geomodel_${test} PROPERTIES CXX_STANDARD 20)
+    endforeach()
+    target_link_libraries(nodehammer_geomodel_geometry PRIVATE GeoModelIO::GeoModelWrite)
+    target_link_libraries(nodehammer_geomodel_traps PRIVATE GeoModelIO::GeoModelWrite)
     add_test(NAME ingestion_geomodel COMMAND nodehammer_geomodel_geometry "${CMAKE_CURRENT_BINARY_DIR}/geomodel-test.db")
-endif()
-
-if(NODEHAMMER_WITH_GEOMODEL)
+    add_test(NAME ingestion_geomodel_traps COMMAND nodehammer_geomodel_traps "${CMAKE_CURRENT_BINARY_DIR}/geomodel-traps.db")
     set_tests_properties(ingestion_geomodel PROPERTIES FIXTURES_SETUP geomodel_fixture)
     if(TARGET nodehammer)
         add_test(NAME geomodel_cli COMMAND ${CMAKE_COMMAND}
@@ -103,20 +108,6 @@ if(NODEHAMMER_WITH_GEOMODEL)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/geomodel_cli.cmake)
         set_tests_properties(geomodel_cli PROPERTIES FIXTURES_REQUIRED geomodel_fixture)
     endif()
-endif()
-
-if(NODEHAMMER_WITH_GEOMODEL)
-    add_executable(nodehammer_geomodel_traps geomodel_traps.cpp)
-    target_link_libraries(nodehammer_geomodel_traps PRIVATE nodehammer_connector_objs
-        glm::glm unordered_dense::unordered_dense zstd::libzstd_static ${NH_CONNECTOR_BACKEND_DEPS}
-        GeoModelIO::GeoModelWrite)
-    target_include_directories(nodehammer_geomodel_traps PRIVATE
-        "$<TARGET_PROPERTY:nodehammer_connector_objs,INCLUDE_DIRECTORIES>")
-    target_compile_definitions(nodehammer_geomodel_traps PRIVATE NH_STATIC)
-    set_target_properties(nodehammer_geomodel_traps PROPERTIES CXX_STANDARD 20)
-    add_test(NAME ingestion_geomodel_traps COMMAND nodehammer_geomodel_traps "${CMAKE_CURRENT_BINARY_DIR}/geomodel-traps.db")
-endif()
-if(NODEHAMMER_WITH_GEOMODEL)
     set_tests_properties(ingestion_geomodel_traps PROPERTIES FIXTURES_SETUP geomodel_traps_fixture)
     if(TARGET nodehammer)
         add_test(NAME geomodel_traps_cli COMMAND ${CMAKE_COMMAND}

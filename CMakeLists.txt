@@ -12,8 +12,8 @@ project(nodehammer
 
 # This branch returns before discovering or configuring any processing,
 # application, Python, or viewer dependencies.
-option(NODEHAMMER_WITH_GEOMODEL "Enable GeoModel SQLite importer" OFF)
-option(NODEHAMMER_FETCH_GEOMODEL "Build pinned GeoModel Core/IO from source" OFF)
+option(NODEHAMMER_WITH_GEOMODEL "Enable live GeoModel geometry and, in full builds, SQLite import" OFF)
+option(NODEHAMMER_FETCH_GEOMODEL "Build required GeoModel libraries from pinned source" OFF)
 if(NODEHAMMER_FETCH_GEOMODEL AND NOT NODEHAMMER_WITH_GEOMODEL)
     message(FATAL_ERROR "NODEHAMMER_FETCH_GEOMODEL requires NODEHAMMER_WITH_GEOMODEL=ON")
 endif()
@@ -430,6 +430,17 @@ list(APPEND NH_CORE_PRIVATE_DEPS lua::lua sol2::sol2)
 list(APPEND NH_CORE_DEPS ${NH_CONNECTOR_BACKEND_DEPS})
 list(APPEND NH_CORE_DEFINES ${NH_CONNECTOR_DEFINES})
 
+if(NODEHAMMER_WITH_GEOMODEL)
+    # Only full builds load SQLite databases. Keep the GeoModel headers on the
+    # same C++20 boundary as the live adapter and the native CLI entry point.
+    nh_backend_objects(nodehammer_geomodel_io_objs src/ir/geomodel/semantic/sqlite.cpp)
+    target_link_libraries(nodehammer_geomodel_io_objs PRIVATE GeoModelIO::GeoModelRead)
+    if(WIN32)
+        target_compile_definitions(nodehammer_geomodel_io_objs PRIVATE NH_STATIC)
+    endif()
+    list(APPEND NH_CORE_PRIVATE_DEPS GeoModelIO::GeoModelRead)
+endif()
+
 if(NODEHAMMER_WITH_GEANT4)
     find_package(Geant4 REQUIRED COMPONENTS gdml)
     list(APPEND NH_CORE_SOURCES src/ir/geant4/semantic/importer.cpp)
@@ -624,6 +635,9 @@ if(NODEHAMMER_BUILD_SHARED AND NOT WIN32)
     set(NH_CORE_INPUT $<TARGET_OBJECTS:nodehammer_core_objs>)
 else()
     set(NH_CORE_INPUT ${NH_CORE_SOURCES})
+endif()
+if(NODEHAMMER_WITH_GEOMODEL)
+    list(APPEND NH_CORE_INPUT $<TARGET_OBJECTS:nodehammer_geomodel_io_objs>)
 endif()
 
 # ── Static archive ────────────────────────────────────────────────────────────

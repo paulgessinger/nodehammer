@@ -14,7 +14,8 @@ detectors=$!
     ci/verify-shared-install.sh stage
     bash ci/verify-connector.sh build/connector-key4hep \
         -DNODEHAMMER_WITH_TGEO=ON -DNODEHAMMER_WITH_DD4HEP=ON \
-        -DNODEHAMMER_WITH_GEOMODEL=ON -DNODEHAMMER_FETCH_GEOMODEL=OFF
+        -DNODEHAMMER_WITH_GEOMODEL=ON -DNODEHAMMER_FETCH_GEOMODEL=OFF \
+        -DCMAKE_DISABLE_FIND_PACKAGE_GeoModelIO=ON
     "$NH_PYTHON" -m pytest ci -q
 ) &
 validation=$!
