@@ -16,6 +16,7 @@ struct Scene;
 namespace nodehammer::viewer {
 
 class ProjectFs;
+struct EventSource;
 
 /// Top-level viewer lifecycle. Owns the sokol_app window/event loop, the
 /// sokol_gfx render context, and the ImGui state. Native and emscripten
@@ -68,6 +69,9 @@ class App {
     /// clear (revert to demo geometry). May be called before or after run();
     /// scene_renderer uploads lazily on the next frame.
     void setScene(std::shared_ptr<const ir::render::Scene> scene);
+
+    /// Select the startup event before run(). GPU resources are created on init.
+    void setEvents(EventSource source);
 
     /// Hand the viewer a project. Each frame the App polls it; while
     /// Fetching it draws a progress / placeholder panel, and on Ready it

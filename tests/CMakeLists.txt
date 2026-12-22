@@ -46,8 +46,10 @@ add_executable(nodehammer_tests
     viewer/test_byte_buffer.cpp
     viewer/test_app_state.cpp
     viewer/test_event_render_data.cpp
+    viewer/test_event_source.cpp
     viewer/test_wire_lod.cpp
     viewer/test_mesh_buffer_batch.cpp
+    viewer/test_camera.cpp
     viewer/test_camera_json.cpp
     viewer/test_camera_transition.cpp
     viewer/test_viewer_connection.cpp
@@ -175,7 +177,14 @@ if(NODEHAMMER_WITH_VIEWER AND NOT EMSCRIPTEN)
         set_tests_properties(cli_viewer_${name}_fails PROPERTIES WILL_FAIL TRUE)
     endfunction()
 
+    nh_add_viewer_usage_test(missing_event_file NH0901 viewer open --event-file no-such-events.json)
+    nh_add_viewer_usage_test(negative_event_cut NH0900 viewer open --event-demo --event-cut -1)
+    nh_add_viewer_usage_test(unknown_event_key NH0900 viewer open --event-demo --event-key absent)
     nh_add_viewer_usage_test(partial_camera NH0900 viewer open --camera-distance 5)
+    nh_add_viewer_usage_test(event_shot_incomplete_detector NH0900
+                             viewer --input odd.nhb.zst shot --event-demo -o shot.png)
+    nh_add_viewer_usage_test(event_bench_incomplete_detector NH0900
+                             viewer --config tracker.toml bench --event-demo -o bench.json)
     nh_add_viewer_usage_test(shot_without_input NH0900 viewer shot -o shot.png)
     nh_add_viewer_usage_test(bench_without_input NH0900 viewer bench -o bench.json)
     nh_add_viewer_usage_test(missing_project_path NH0901

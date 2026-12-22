@@ -9,7 +9,7 @@
 
 namespace nodehammer::viewer {
 
-/// The event overlay always clips by fragment, including when the detector
+/// Enabled event clipping works per fragment, including when the detector
 /// wedge was cut during tessellation. Share the same sector with picking.
 struct EventWedge {
     bool active;
@@ -17,7 +17,8 @@ struct EventWedge {
     glm::vec2 start;
     glm::vec2 end;
 
-    explicit EventWedge(const Config &cfg) : active(cfg.boolean_cut || cfg.angle_cut) {
+    explicit EventWedge(const Config &cfg)
+        : active(!cfg.event_full_azimuth && (cfg.boolean_cut || cfg.angle_cut)) {
         const auto normalized = [](float radians) {
             constexpr float tau = 2.f * std::numbers::pi_v<float>;
             const float angle = std::fmod(radians, tau);

@@ -328,6 +328,7 @@ set(NH_APP_SOURCES
     src/viewer/app_state.cpp
     src/viewer/camera.cpp
     src/viewer/event_render_data.cpp
+    src/viewer/event_source.cpp
     src/viewer/camera_transition.cpp
     src/viewer/viewer_connection.cpp
     src/viewer/viewer_protocol.cpp

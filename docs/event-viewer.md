@@ -1,0 +1,82 @@
+# Event display
+
+Open **View > Events** and choose **Load ODD demo**. The two synthetic events
+use the C++ event builder. You can also start the native viewer with just the
+events, without loading any geometry.
+
+```bash
+nodehammer viewer open --event-demo
+```
+
+Use the arrows or the event key to switch collisions. **Frame event** fits the
+event to the camera. **Detector** toggles the detector independently. Turn on
+**Ignore detector cut** to keep tracks and deposits visible across a cutaway.
+By default the event follows the same azimuth cut as the detector.
+
+## Reproduce the ODD cutaway
+
+From the repository root, with the built executable on your path, run
+
+```bash
+nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml shot \
+  --event-demo --event-world-scale 0.1 --event-full-azimuth \
+  --angle-cut --cut-start 340 --cut-end 205 \
+  --camera-target-x 0 --camera-target-y 0 --camera-target-z 0 \
+  --camera-distance 377 --camera-yaw 27 --camera-pitch 64 \
+  --shot-width 1120 --shot-height 840 --supersample 2 -o event.png
+```
+
+Use `open` in place of `shot` and omit the last line for an interactive view.
+Event positions are in millimetres. The ODD detector uses centimetres, so
+choose **cm** in the Events panel or supply 0.1 world units per mm. The
+default scale is 1 for detectors in millimetres.
+
+## Load JSON
+
+In the native or web viewer, add a JSON file to **Project** and right-click
+the file. Choose **Open Phoenix events (GeV)**, **Open Phoenix events (MeV)**
+or **Open EDM4hep events**. Import reads the entire file into memory. Only
+the selected event has display geometry on the GPU. The arrows follow the
+file's key order, which can differ from numerical event order.
+
+You can navigate an event while the detector project is incomplete or still
+loading. The viewer keeps the saved detector camera and cut settings during
+an event-only session. Scripted captures with detector geometry require
+both `--input` and `--config` and wait for the detector to finish loading.
+
+The native `open`, `shot` and `bench` commands also accept a path. Phoenix
+is the default. Here is an example using the
+[ATLAS AllCalo sample](event-data-and-outlines.md#rendering-stress-test-with-atlas-allcalo)
+saved as `atlas.json`. The energy scale converts MeV to GeV.
+
+```bash
+nodehammer viewer open --event-file atlas.json --event-energy-scale 0.001 \
+  --event-key 8504001/330000 --event-cut 1
+nodehammer viewer open --event-file events.json --event-format edm4hep
+```
+
+Without an event key the viewer opens the first event. Each collection has
+visibility and colour controls. Cell and cluster thresholds apply to the
+absolute energy in GeV. Negative deposits are blue. The command-line cut
+initializes the cell thresholds. The counts show how many source rows have
+display geometry before filtering. Changing events preserves controls for
+collections with the same kind and name.
+
+## What the display represents
+
+- Tracks follow supplied trajectory points. Without a path the viewer marks
+  available global positions. It does not extrapolate helices or infer a path
+  from links to measurements.
+- Hits and vertices use their supplied positions or shapes. An element ID
+  alone cannot place a hit yet.
+- Calorimeter deposits and clusters use display towers. Direction-only data
+  uses a nominal barrel and endcap envelope. Irregular cells use bounding
+  boxes. Jets use cones. These approximations are for visual inspection.
+- Muons, electrons, photons, missing energy and particle collections have
+  no drawing layer yet. Their data stays in the event, as do rows without
+  drawable coordinates.
+- **Import notes** shows the first 100 diagnostics for the file. The
+  EDM4hep reader groups repeated missing links by collection and relation.
+
+See the [event design](event-data-and-outlines.md) for the data model and
+the planned connection between detector elements and event objects.
