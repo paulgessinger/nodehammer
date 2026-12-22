@@ -169,6 +169,11 @@ Aabb localAabb(const ir::semantic::ShapeVariant &shape, const ir::semantic::Geom
         overloaded{
             [](const ir::semantic::BoxShape &s) { return sym(s.dx, s.dy, s.dz); },
             [](const ir::semantic::TubeShape &s) { return sym(s.rMax, s.rMax, s.dz); },
+            [](const ir::semantic::CutTubeShape &s) {
+                const auto tilt = [](glm::dvec3 n) { return std::hypot(n.x, n.y) / std::abs(n.z); };
+                const double r = s.tube.rMax;
+                return sym(r, r, s.tube.dz + r * std::max(tilt(s.low), tilt(s.high)));
+            },
             [](const ir::semantic::ConeShape &s) {
                 const double r = std::max(s.rMax1, s.rMax2);
                 return sym(r, r, s.dz);

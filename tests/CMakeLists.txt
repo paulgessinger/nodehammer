@@ -314,6 +314,10 @@ nh_apply_emscripten_exe_options(nodehammer_bench)
 
 if(NOT EMSCRIPTEN)
     # Local-only benchmark: build explicitly; excluded from default builds and CTest.
+    add_executable(nodehammer_cms_bench EXCLUDE_FROM_ALL cms_bench.cpp)
+    target_link_libraries(nodehammer_cms_bench PRIVATE nodehammer_lib manifold::manifold)
+    nh_set_compiler_options(nodehammer_cms_bench)
+
     add_executable(nodehammer_selection_bench EXCLUDE_FROM_ALL selection_bench.cpp)
     target_link_libraries(nodehammer_selection_bench PRIVATE nodehammer_lib)
     nh_set_compiler_options(nodehammer_selection_bench)

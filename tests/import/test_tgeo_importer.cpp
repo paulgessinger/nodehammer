@@ -3,15 +3,25 @@
 #include <diagnostic_codes.hpp>
 #include <ir/expanded/conversion.hpp>
 #include <ir/semantic.hpp>
+#include <ir/semantic/flatbuffer.hpp>
 #include <ir/semantic/importer.hpp>
 #include <ir/tgeo/semantic/importer.hpp>
 
+#include <TGeoArb8.h>
 #include <TGeoBBox.h>
 #include <TGeoCompositeShape.h>
+#include <TGeoEltu.h>
+#include <TGeoHype.h>
 #include <TGeoManager.h>
 #include <TGeoMatrix.h>
+#include <TGeoPara.h>
+#include <TGeoSphere.h>
 #include <TGeoTube.h>
 #include <TGeoVolume.h>
+#include <TGeoXtru.h>
+#include <cmath>
+#include <ir/tgeo/semantic/shape_dispatch.hpp>
+#include <numbers>
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -307,4 +317,121 @@ TEST_CASE("TGeoImporter: sourceSystem is tgeo", "[import][tgeo]") {
         nodehammer::ir::semantic::expand(resultImport.scene), std::move(resultImport.diags)};
     const auto &root = result.scene.nodes.at(result.scene.rootId);
     REQUIRE(root.sourceSystem == "tgeo");
+}
+
+TEST_CASE("TGeoImporter: specialized boxes and tubes preserve their defining data",
+          "[import][tgeo]") {
+    using namespace nodehammer;
+    using namespace nodehammer::ir;
+    resetManager();
+    new TGeoManager("shapes", "shapes");
+    semantic::GeometryCatalogs catalog;
+    DiagnosticList diags;
+    auto read = [&](const TGeoShape &shape) {
+        const auto id = dispatchTGeoShape(&shape, catalog, diags);
+        return catalog.shapes.at(id).data;
+    };
+
+    TGeoTrap trap(4, 10, 45, 1, 2, 3, 5, 2, 3, 4, 6);
+    TGeoGtra twisted(4, 10, 45, 7, 1, 2, 3, 5, 2, 3, 4, 6);
+    double xy[]{-2, -1, -2, 1, 2, 1, 2, -1, -1, -1, -1, 1, 3, 1, 3, -1};
+    TGeoArb8 arb(4, xy);
+    for (TGeoArb8 *source : std::array<TGeoArb8 *, 3>{&trap, &twisted, &arb}) {
+        auto shape = std::get<semantic::GenericTrapShape>(read(*source));
+        REQUIRE(shape.dz == 4);
+        const auto *v = source->GetVertices();
+        for (std::size_t i = 0; i < 8; ++i) {
+            CHECK(shape.vertices[i] == glm::dvec2(v[2 * i], v[2 * i + 1]));
+        }
+    }
+
+    TGeoXtru xtru(2);
+    double x[]{0, 2, 1}, y[]{0, 0, 1};
+    xtru.DefinePolygon(3, x, y);
+    xtru.DefineSection(0, -1);
+    xtru.DefineSection(1, 2, 3, 4, 0.5);
+    const auto extruded = std::get<semantic::ExtrudedShape>(read(xtru));
+    REQUIRE(extruded.polygon.size() == 3);
+    CHECK(extruded.sections.at(1).offset == glm::dvec2(3, 4));
+    CHECK(extruded.sections.at(1).scale == 0.5);
+    TGeoPara para(1, 2, 3, 30, 45, 60);
+    const auto skew = std::get<semantic::ParaShape>(read(para));
+    CHECK(skew.dx == 1);
+    CHECK(skew.theta == Catch::Approx(std::numbers::pi / 4));
+    TGeoCtub cut(1, 2, 3, 10, 55, 0.06, 0, -0.08, 0, 0.08, 0.06);
+    const auto tube = std::get<semantic::CutTubeShape>(read(cut));
+    CHECK(tube.tube.phiDelta == Catch::Approx(std::numbers::pi / 4));
+    CHECK(tube.low.x == Catch::Approx(0.6));
+    CHECK(tube.high.y == Catch::Approx(0.8));
+    CHECK(diags.empty());
+    TGeoEltu ellipse(1, 2, 3);
+    TGeoSphere sphere(0.0, 4.0);
+    CHECK(std::holds_alternative<semantic::UnknownShape>(read(ellipse)));
+    CHECK(std::holds_alternative<semantic::UnknownShape>(read(sphere)));
+    REQUIRE(diags.size() == 2);
+}
+
+TEST_CASE("TGeoImporter: assembly bounds and hyperboloid profiles", "[import][tgeo]") {
+    using namespace nodehammer;
+    using namespace nodehammer::ir;
+    resetManager();
+    auto *mgr = new TGeoManager("profiles", "profiles");
+    auto *assembly = new TGeoVolumeAssembly("group");
+    assembly->AddNode(mgr->MakeBox("child", nullptr, 1, 2, 3), 1);
+    assembly->GetShape()->ComputeBBox();
+    semantic::GeometryCatalogs catalog;
+    DiagnosticList diags;
+    const auto group = dispatchTGeoShape(assembly->GetShape(), catalog, diags);
+    const auto &box = std::get<semantic::BoxShape>(catalog.shapes.at(group).data);
+    CHECK(box.dx == 1);
+    CHECK(box.dy == 2);
+    CHECK(box.dz == 3);
+
+    TGeoHype straight(1, 0, 2, 0, 4);
+    const auto tube = dispatchTGeoShape(&straight, catalog, diags);
+    CHECK(std::holds_alternative<semantic::TubeShape>(catalog.shapes.at(tube).data));
+    TGeoHype curved(1, 15, 2, 30, 4);
+    const auto id = dispatchTGeoShape(&curved, catalog, diags);
+    const auto &profile = std::get<semantic::PconShape>(catalog.shapes.at(id).data);
+    REQUIRE(profile.sections.size() >= 3);
+    CHECK(profile.sections.front().z == -4);
+    CHECK(profile.sections.back().z == 4);
+    CHECK(profile.sections.at(profile.sections.size() / 2).z == 0);
+    for (const auto &section : profile.sections) {
+        const double dz = section.z * std::tan(std::numbers::pi / 12);
+        CHECK(section.rMin == Catch::Approx(std::hypot(1., dz)));
+        CHECK(section.rMax == Catch::Approx(std::sqrt(4 + section.z * section.z / 3)));
+    }
+    CHECK(diags.empty());
+}
+
+TEST_CASE("TGeoImporter: invalid parametric solids degrade before scene validation",
+          "[import][tgeo]") {
+    using namespace nodehammer;
+    using namespace nodehammer::ir;
+    resetManager();
+    new TGeoManager("invalid", "invalid");
+    auto check = [](const TGeoShape &source) {
+        semantic::Scene scene;
+        DiagnosticList diags;
+        const auto id = dispatchTGeoShape(&source, scene, diags);
+        REQUIRE(diags.size() == 1);
+        CHECK(diags.items().front().code == codes::kWarnTgeoUnknownShape);
+        CHECK(std::get<semantic::UnknownShape>(scene.shapes.at(id).data).originalType ==
+              source.ClassName());
+        const auto lv = scene.nextLogVolId();
+        const auto material = scene.nextMaterialId();
+        scene.materials[material].id = material;
+        scene.logVols[lv] = {lv, "test", id, material};
+        scene.root = {"test", lv, glm::dmat4{1.}};
+        CHECK_NOTHROW(semantic::sceneToBytes(scene));
+    };
+    TGeoCtub crossing(0, 3, 1, 0, 360, 0, 0, -1, -1, 0, 1);
+    check(crossing);
+    TGeoXtru repeated(2);
+    double x[]{0, 2, 1}, y[]{0, 0, 1};
+    repeated.DefinePolygon(3, x, y);
+    repeated.DefineSection(0, 1);
+    repeated.DefineSection(1, 1);
+    check(repeated);
 }

@@ -764,9 +764,69 @@ TessellationOutput makeBBoxProxy(const ir::semantic::ShapeVariant &shapeData,
     return tess.tessellate(ir::semantic::BoxShape{half.x, half.y, half.z}, params);
 }
 
+// Factor each negative world transform W into (W * F) * F, F = reflect Z.
+// Bake the second F into a shared mesh and compensate each child's local frame.
+// Both the viewer and exporters then see ordinary right-handed instances.
+void bakeReflections(ir::render::Scene &scene) {
+    using namespace ir::render;
+    ankerl::unordered_dense::map<MeshAssetId, MeshAssetId> mirrored;
+    auto reflect = [&](MeshBinding &binding) {
+        auto [it, inserted] = mirrored.try_emplace(binding.meshId);
+        if (inserted) {
+            auto mesh = scene.meshAssets.at(binding.meshId);
+            mesh.id = scene.nextMeshId();
+            it->second = mesh.id;
+            for (auto &vertex : mesh.vertices) {
+                vertex.position.z *= -1;
+                vertex.normal.z *= -1;
+            }
+            for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+                std::swap(mesh.indices[i + 1], mesh.indices[i + 2]);
+            }
+            scene.meshAssets.emplace(mesh.id, std::move(mesh));
+        }
+        binding.meshId = it->second;
+    };
+    for (auto &[id, node] : scene.nodes) {
+        if (glm::determinant(glm::mat3(node.worldTransform)) >= 0) {
+            continue;
+        }
+        node.worldTransform[2] *= -1.f;
+        node.localTransform[2] *= -1.f;
+        for (auto child : node.children) {
+            auto &local = scene.nodes.at(child).localTransform;
+            for (int c = 0; c < 4; ++c) {
+                local[c].z *= -1;
+            }
+        }
+        for (auto &binding : node.meshBindings) {
+            reflect(binding);
+        }
+        for (auto &binding : node.lodProxyBindings) {
+            reflect(binding);
+        }
+    }
+    // Only originals with no remaining regular or proxy instances can go.
+    // Skip the extra traversal entirely for scenes without reflections.
+    if (mirrored.empty()) {
+        return;
+    }
+    for (const auto &[id, node] : scene.nodes) {
+        for (const auto &binding : node.meshBindings) {
+            mirrored.erase(binding.meshId);
+        }
+        for (const auto &binding : node.lodProxyBindings) {
+            mirrored.erase(binding.meshId);
+        }
+        if (mirrored.empty()) {
+            return;
+        }
+    }
+    for (const auto &[original, copy] : mirrored) {
+        scene.meshAssets.erase(original);
+    }
+}
 } // namespace
-
-// ── TessellationPass ──────────────────────────────────────────────────────────
 
 TessellationPass::TessellationPass(const config::NHConfig &config) : config_(config) {}
 
@@ -1362,8 +1422,11 @@ bool TessellationJob::Impl::tessellateMergeDescendants(const ir::expanded::Node 
             slabMax = glm::max(slabMax, tv.position);
             grp.verts.push_back(tv);
         }
-        for (const auto idx : srcMesh.indices) {
-            grp.indices.push_back(idx + idxBase);
+        const bool reverse = glm::determinant(glm::mat3(toLocal)) < 0;
+        for (std::size_t i = 0; i + 2 < srcMesh.indices.size(); i += 3) {
+            grp.indices.push_back(srcMesh.indices[i] + idxBase);
+            grp.indices.push_back(srcMesh.indices[i + (reverse ? 2 : 1)] + idxBase);
+            grp.indices.push_back(srcMesh.indices[i + (reverse ? 1 : 2)] + idxBase);
         }
         // Record this slab's thickness (min extent) for the stack feature size.
         // (Still a thin-plate heuristic, but the feature size only sets the
@@ -1867,6 +1930,7 @@ bool TessellationJob::advance(uint64_t budget_ns) {
 }
 
 TessellationPassResult TessellationJob::take() {
+    bakeReflections(impl_->result.scene);
     // What the pass produced, down the channel every other observation uses.
     // This was six lines printed straight to stderr, which is a decision the
     // library is not entitled to make: an embedding application, and a Python

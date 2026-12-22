@@ -116,7 +116,7 @@ TEST_CASE("NHS9 rejects unsupported versions and malformed references",
     SECTION("required feature") {
         auto bytes = original;
         auto *root = const_cast<fb::SharedGeometry *>(fb::GetSharedGeometry(bytes.data()));
-        setField(root, fb::SharedGeometry::VT_REQUIRED_FEATURES, uint64_t{2});
+        setField(root, fb::SharedGeometry::VT_REQUIRED_FEATURES, uint64_t{4});
         REQUIRE_THROWS_WITH(sceneFromBytes(bytes),
                             "NHS9: unsupported schema version or required features");
     }
@@ -197,6 +197,7 @@ TEST_CASE("NHS9 covers every typed shape payload", "[shared][serialization][flat
     booleanTransform[3][2] = 123.456789012345;
     const std::vector<ShapeVariant> variants{
         TubeShape{1, 2, 3, 0.2, 1.1},
+        CutTubeShape{{1, 2, 3, 0.2, 1.1}, {0.3, 0, -1}, {0, -0.5, 1}},
         ConeShape{1, 2, 3, 4, 5, 0.3, 1.2},
         TrdShape{1, 2, 3, 4, 5},
         ParaShape{1, 2, 3, 0.1, 0.2, 0.3},
@@ -215,14 +216,15 @@ TEST_CASE("NHS9 covers every typed shape payload", "[shared][serialization][flat
         geometry.shapes.emplace(key, Shape{key, variant});
     }
     auto bytes = sceneToBytes(geometry);
-    REQUIRE(nodehammer::shared_fbs::GetSharedGeometry(bytes.data())->required_features() == 1);
+    REQUIRE(nodehammer::shared_fbs::GetSharedGeometry(bytes.data())->required_features() == 3);
     auto restored = sceneFromBytes(bytes);
     REQUIRE(restored.shapes.size() == geometry.shapes.size());
     for (const auto &[key, shape] : geometry.shapes) {
         const auto &copy = restored.shapes.at(key);
         REQUIRE(nlohmann::json(copy) == nlohmann::json(shape));
         if (std::holds_alternative<ExtrudedShape>(shape.data) ||
-            std::holds_alternative<GenericTrapShape>(shape.data)) {
+            std::holds_alternative<GenericTrapShape>(shape.data) ||
+            std::holds_alternative<CutTubeShape>(shape.data)) {
             Shape decoded{key, shapeVariantFromJson(nlohmann::json(shape))};
             REQUIRE(nlohmann::json(decoded) == nlohmann::json(shape));
         }
@@ -512,5 +514,12 @@ TEST_CASE("parametric shape deduplication retains section and vertex differences
     auto changedTrap = trap;
     changedTrap.vertices[0].x += 0.1;
     add(changedTrap);
-    REQUIRE(scene.deduplicateShapes() == 2);
+    CutTubeShape cut{{1, 2, 3}, {0, 0.1, -1}, {0.2, 0, 1}};
+    add(cut);
+    add(cut);
+    cut.high.x = 0.3;
+    add(cut);
+    cut.low.x = 0.4;
+    add(cut);
+    REQUIRE(scene.deduplicateShapes() == 3);
 }

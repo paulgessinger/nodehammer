@@ -41,6 +41,12 @@ struct ExtrudedSection { z:double; x:double; y:double; scale:double; }
 table ExtrudedShape { polygon:[DVec2] (required); sections:[ExtrudedSection] (required); }
 table GenericTrapShape { dz:double; vertices:[DVec2] (required); }
 
+table CutTubeShape {
+    tube:TubeShape (required);
+    low:DVec3 (required);
+    high:DVec3 (required);
+}
+
 union ShapeData {
     BoxShape,
     TubeShape,
@@ -56,7 +62,8 @@ union ShapeData {
     BooleanSubtraction,
     UnknownShape,
     ExtrudedShape,
-    GenericTrapShape
+    GenericTrapShape,
+    CutTubeShape
 }
 
 table Shape {

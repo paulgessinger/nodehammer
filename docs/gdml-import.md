@@ -29,18 +29,31 @@ Geant4's internally scaled polyhedra radii are converted to nodehammer apothems.
 sections, offsets and scale factors. `G4GenericTrap` and `G4Trap` retain their
 paired four-vertex endcaps. These shapes survive JSON and NHB round trips without
 an import-time mesh. Extrusions and planar traps tessellate exactly apart from
-floating-point rounding. Twisted generic-trap sides are bilinear surfaces;
-`max_segments_circle` controls their longitudinal subdivision at render time
-(one strip for planar sides, the configured count for twisted traps).
+floating-point rounding. Twisted generic-trap sides are bilinear surfaces.
+The tessellator uses a common strip count based on the variation between
+corresponding edges and the generic trap tolerance.
 
-Remaining solids, including generic R/Z-contour polyhedra, use
+`G4CutTubs` preserves the angular sector and both inclined end planes, including
+inside Boolean solids. It shares the `cut_tube` representation with `TGeoCtub`.
+The tessellator samples the circular walls at the requested resolution and
+projects their endpoints onto the planes.
+
+For `G4ReflectedSolid` wrappers created with `G4ReflectZ3D`, the importer keeps
+the underlying solid and moves the reflection into the placement. It compensates
+daughter transforms to preserve their world positions. The render pass mirrors
+shared meshes, normals and triangle winding so backface culling works on both
+sides. See the [CMS comparison](cms.md) for a real detector example.
+
+Remaining solids, including other reflection transforms and generic R/Z-contour
+polyhedra, use
 `G4VSolid::GetPolyhedron()` and become triangle meshes, with an `NH0112`
 informational diagnostic. Their mesh resolution is fixed at import time by
 Geant4; nodehammer's later circle-resolution setting cannot refine them. A solid
 without a usable Geant4 polyhedron fails the import.
 
 NHB files containing extrusions or generic traps require the NHS9 parametric-shape
-feature. Older readers reject them; legacy NHS8 writing cannot encode these shapes.
+feature. Cut tubes require the NHS9 cut-tube feature. Legacy NHS8 writing cannot
+encode these shapes.
 
 Replica and parameterised placements currently fail explicitly (`NH0110`),
 rather than importing only one copy. Sensitive-detector bindings, optical

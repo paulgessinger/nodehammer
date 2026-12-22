@@ -4,6 +4,7 @@
 #include <G4BooleanSolid.hh>
 #include <G4Box.hh>
 #include <G4Cons.hh>
+#include <G4CutTubs.hh>
 #include <G4DisplacedSolid.hh>
 #include <G4Element.hh>
 #include <G4ExtrudedSolid.hh>
@@ -19,6 +20,7 @@
 #include <G4Polyhedra.hh>
 #include <G4PolyhedraHistorical.hh>
 #include <G4Polyhedron.hh>
+#include <G4ReflectedSolid.hh>
 #include <G4SolidStore.hh>
 #include <G4StateManager.hh>
 #include <G4SystemOfUnits.hh>
@@ -151,6 +153,14 @@ struct Builder {
         if (const auto *box = dynamic_cast<const G4Box *>(solid)) {
             data = semantic::BoxShape{box->GetXHalfLength() / cm, box->GetYHalfLength() / cm,
                                       box->GetZHalfLength() / cm};
+        } else if (const auto *cut = dynamic_cast<const G4CutTubs *>(solid)) {
+            const auto low = cut->GetLowNorm();
+            const auto high = cut->GetHighNorm();
+            data = semantic::CutTubeShape{{cut->GetInnerRadius() / cm, cut->GetOuterRadius() / cm,
+                                           cut->GetZHalfLength() / cm, cut->GetStartPhiAngle(),
+                                           cut->GetDeltaPhiAngle()},
+                                          {low.x(), low.y(), low.z()},
+                                          {high.x(), high.y(), high.z()}};
         } else if (const auto *tube = dynamic_cast<const G4Tubs *>(solid)) {
             data = semantic::TubeShape{tube->GetInnerRadius() / cm, tube->GetOuterRadius() / cm,
                                        tube->GetZHalfLength() / cm, tube->GetStartPhiAngle(),
@@ -277,13 +287,38 @@ struct Builder {
         return index;
     }
 
+    // Geant4's reflection factory wraps the solid and conjugates all daughter
+    // placements. Move the wrapper to the placement, undoing the parent frame
+    // change on the way down. Other transforms retain the polyhedron fallback.
+    static const G4ReflectedSolid *zReflection(const G4LogicalVolume *lv) {
+        const auto *ref = dynamic_cast<const G4ReflectedSolid *>(lv->GetSolid());
+        if (ref && ref->GetDirectTransform3D() == G4ReflectZ3D()) {
+            return ref;
+        }
+        return nullptr;
+    }
+
+    static glm::dmat4 placement(const G4VPhysicalVolume *pv, bool reflectedParent) {
+        auto m = transform(pv->GetObjectRotationValue(), pv->GetObjectTranslation());
+        if (reflectedParent) {
+            for (int c = 0; c < 4; ++c) {
+                m[c].z *= -1;
+            }
+        }
+        if (zReflection(pv->GetLogicalVolume())) {
+            m[2] *= -1;
+        }
+        return m;
+    }
+
     semantic::LogVolId volume(const G4LogicalVolume *lv) {
         if (auto it = volumes.find(lv); it != volumes.end())
             return it->second;
         const auto id = result.scene.nextLogVolId();
         volumes.emplace(lv, id);
-        semantic::LogicalVolume out{id, lv->GetName(), shape(lv->GetSolid()),
-                                    material(lv->GetMaterial())};
+        const auto *ref = zReflection(lv);
+        const auto *solid = ref ? ref->GetConstituentMovedSolid() : lv->GetSolid();
+        semantic::LogicalVolume out{id, lv->GetName(), shape(solid), material(lv->GetMaterial())};
         for (std::size_t i = 0; i < lv->GetNoDaughters(); ++i) {
             const auto *pv = lv->GetDaughter(i);
             if (pv->IsReplicated() || pv->IsParameterised())
@@ -293,9 +328,7 @@ struct Builder {
                     pv->GetName()};
             const auto child = volume(pv->GetLogicalVolume());
             result.scene.metadata.placementTags[{id, out.daughters.size()}] = tags(pv);
-            out.daughters.push_back(
-                {pv->GetName(), child,
-                 transform(pv->GetObjectRotationValue(), pv->GetObjectTranslation())});
+            out.daughters.push_back({pv->GetName(), child, placement(pv, ref != nullptr)});
         }
         result.scene.logVols.emplace(id, std::move(out));
         return id;
@@ -333,7 +366,7 @@ ImportResult GdmlImporter::import(const std::filesystem::path &path) const {
         scene.sourceFile = path.string();
         scene.metadata.defaultSourceSystem = "geant4";
         scene.root = {world->GetName(), builder.volume(world->GetLogicalVolume()),
-                      transform(world->GetObjectRotationValue(), world->GetObjectTranslation())};
+                      Builder::placement(world, false)};
         scene.metadata.occurrenceTags[{}] = builder.tags(world);
         const auto count = scene.validate();
         builder.result.diags.debug(
