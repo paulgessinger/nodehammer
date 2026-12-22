@@ -21,26 +21,9 @@ void EventView::select(std::optional<EventSelection> picked) {
 }
 
 void EventView::clearHiddenSelection() {
-    if (!current.selection) {
-        return;
+    if (current.selection && !eventRowVisible(current, *current.selection)) {
+        select(std::nullopt);
     }
-    const auto [index_in_view, row] = *current.selection;
-    const auto &layer = current.layers.at(index_in_view);
-    if (layer.visible) {
-        if (!layer.has_energy) {
-            return;
-        }
-        // Instances retain source order, even when some rows were skipped.
-        // Avoid scanning a full calorimeter on every threshold change.
-        for (const auto &batch : layer.batches) {
-            const auto it = std::ranges::lower_bound(batch.instances, row, {}, &EventInstance::row);
-            if (it != batch.instances.end() && it->row == row &&
-                std::abs(it->energy) >= layer.energy_cut) {
-                return;
-            }
-        }
-    }
-    select(std::nullopt);
 }
 
 EventRenderData EventView::prepare(std::size_t next, const EventDisplayOptions &options) {

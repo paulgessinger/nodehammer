@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <span>
 
 namespace nodehammer::viewer::ui {
@@ -48,7 +49,7 @@ void eventSelector(const EventView &view, float scale, const UiActions &actions)
 
 void selectionDetails(const EventView &view, const UiActions &actions) {
     if (!view.current.selection) {
-        ImGui::TextDisabled("Click an event object to inspect it.");
+        ImGui::TextDisabled("Select a row or click an event object.");
         return;
     }
     const auto selected = *view.current.selection;
@@ -67,19 +68,82 @@ void selectionDetails(const EventView &view, const UiActions &actions) {
     ImGui::EndChild();
 }
 
-void layerControls(EventLayer &layer, const UiActions &actions) {
-    bool changed = ImGui::Checkbox("##visible", &layer.visible);
-    ImGui::SameLine();
-    changed |= ImGui::ColorEdit3("##color", glm::value_ptr(layer.color),
-                                 ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
-    ImGui::SameLine();
-    ImGui::TextUnformatted(layer.name.c_str());
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s\n%zu of %zu rows have display geometry", layer.name.c_str(),
-                          layer.drawable_rows, layer.rows);
+void collectionRows(const EventRenderData &data, std::size_t index, int reveal,
+                    const UiActions &actions) {
+    const auto count = data.layers.at(index).rows;
+    if (count == 0) {
+        ImGui::TextDisabled("Empty collection");
+        return;
     }
-    ImGui::TextDisabled("%s  %zu / %zu", eventKindName(layer.kind), layer.drawable_rows,
-                        layer.rows);
+    // Limit the scroll area, not the source rows. A large calorimeter
+    // should neither push other collections away nor format offscreen rows.
+    constexpr int max_visible = 8;
+    constexpr std::size_t max_rows = std::numeric_limits<int>::max() - 1;
+    const int rows = static_cast<int>(std::min(count, max_rows));
+    const float step = ImGui::GetTextLineHeightWithSpacing();
+    ImGui::SetNextWindowContentSize({0.f, step * static_cast<float>(rows)});
+    if (reveal >= 0) {
+        ImGui::SetNextWindowScroll(
+            {0.f, step * static_cast<float>(std::max(0, reveal - max_visible / 2))});
+    }
+    const float height = step * static_cast<float>(std::min(rows, max_visible));
+    if (ImGui::BeginChild("##rows", {0.f, height})) {
+        ImGuiListClipper clipper;
+        clipper.Begin(rows, step);
+        while (clipper.Step()) {
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                const EventSelection ref{index, static_cast<std::size_t>(i)};
+                const auto label = eventRowLabel(data, ref);
+                ImGui::BeginDisabled(!eventRowVisible(data, ref));
+                if (ImGui::Selectable(label.c_str(), data.selection == ref)) {
+                    actions.select_event_row(index, ref.row);
+                }
+                ImGui::EndDisabled();
+            }
+        }
+    }
+    ImGui::EndChild();
+}
+
+void layerControls(EventRenderData &data, std::size_t index, const UiActions &actions) {
+    auto &layer = data.layers.at(index);
+    bool changed = false;
+    if (!layer.inspect_only) {
+        changed |= ImGui::Checkbox("##visible", &layer.visible);
+        ImGui::SameLine();
+        changed |= ImGui::ColorEdit3("##color", glm::value_ptr(layer.color),
+                                     ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
+        ImGui::SameLine();
+    }
+    // Reveal a scene pick once. Keep manual scrolling and collapsing
+    // available while the selection is unchanged.
+    const auto selected = data.selection;
+    const int row = selected && selected->layer == index ? static_cast<int>(selected->row) : -1;
+    const auto key = ImGui::GetID("##last_row");
+    auto *storage = ImGui::GetStateStorage();
+    const bool reveal = row != storage->GetInt(key, -1) && row >= 0;
+    storage->SetInt(key, row);
+    if (reveal) {
+        ImGui::SetNextItemOpen(true);
+    }
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth;
+    if (row >= 0) {
+        flags |= ImGuiTreeNodeFlags_Selected;
+    }
+    const bool open = ImGui::TreeNodeEx("##collection", flags, "%s", layer.name.c_str());
+    if (reveal && !ImGui::IsItemVisible()) {
+        ImGui::SetScrollHereY(0.25f);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s\n%zu rows, %zu drawable", layer.name.c_str(), layer.rows,
+                          layer.drawable_rows);
+    }
+    if (layer.inspect_only) {
+        ImGui::TextDisabled("%s  %zu rows, inspect only", eventKindName(layer.kind), layer.rows);
+    } else {
+        ImGui::TextDisabled("%s  %zu / %zu", eventKindName(layer.kind), layer.drawable_rows,
+                            layer.rows);
+    }
     if (layer.has_energy) {
         float cut = layer.energy_cut;
         ImGui::SetNextItemWidth(-1.f);
@@ -92,6 +156,10 @@ void layerControls(EventLayer &layer, const UiActions &actions) {
     }
     if (changed) {
         actions.event_changed();
+    }
+    if (open) {
+        collectionRows(data, index, reveal ? row : -1, actions);
+        ImGui::TreePop();
     }
 }
 
@@ -173,7 +241,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     }
     for (std::size_t i = 0; i < view.current.layers.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
-        layerControls(view.current.layers[i], actions);
+        layerControls(view.current, i, actions);
         ImGui::PopID();
         ImGui::Spacing();
     }

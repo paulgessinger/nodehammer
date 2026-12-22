@@ -13,7 +13,23 @@ namespace nodehammer::viewer {
 // Canonical solids occupy [-0.5, 0.5] along each local axis. The cylinder
 // and cone run along +Z, with the cone tip at the negative end.
 enum class EventShape { Box, Sphere, Cylinder, Cone };
-enum class EventKind { Hit, Track, Vertex, Cell, Cluster, PlanarCell, IrregularCell, Jet };
+enum class EventKind {
+    Hit,
+    Track,
+    Vertex,
+    Cell,
+    Cluster,
+    PlanarCell,
+    IrregularCell,
+    Jet,
+    CaloContribution,
+    MissingEnergy,
+    Muon,
+    Electron,
+    Photon,
+    ReconstructedParticle,
+    MCParticle
+};
 
 struct EventInstance {
     glm::mat4 transform{1.f};
@@ -32,6 +48,7 @@ struct EventLayer {
     std::size_t collection{}; // index within this kind in the source event
     std::size_t rows{};
     std::size_t drawable_rows{};
+    bool inspect_only{}; // typed collection without a drawing layer
     bool visible{true};
     glm::vec3 color{1.f};
     bool has_energy{};

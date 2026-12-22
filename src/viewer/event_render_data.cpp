@@ -197,6 +197,19 @@ struct Builder {
             {0.18 * length, 0.18 * length, length}, basis(axis), jet.energy.value_or(0.));
     }
 
+    // Expose source-only collections to the event tree and inspector. Never
+    // walk their rows or manufacture positions during display preparation.
+    template <class C> void inspectionLayers(const std::vector<C> &items, EventKind kind) {
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            auto &layer = data.layers.emplace_back();
+            layer.kind = kind;
+            layer.collection = i;
+            layer.name = items[i].name;
+            layer.rows = items[i].rows.size();
+            layer.inspect_only = true;
+        }
+    }
+
     template <class C>
     void collections(const std::vector<C> &items, EventKind kind, glm::vec3 color) {
         const bool cells = kind == EventKind::Cell || kind == EventKind::PlanarCell ||
@@ -264,6 +277,13 @@ EventRenderData prepareEvent(const EventScene &event, const EventDisplayOptions 
     builder.collections(src.irregularCaloCells, EventKind::IrregularCell, {0.94f, 0.52f, 0.25f});
     builder.collections(src.caloClusters, EventKind::Cluster, {1.f, 0.1f, 0.34f});
     builder.collections(src.jets, EventKind::Jet, {0.48f, 0.28f, 1.f});
+    builder.inspectionLayers(src.caloContributions, EventKind::CaloContribution);
+    builder.inspectionLayers(src.missingEnergy, EventKind::MissingEnergy);
+    builder.inspectionLayers(src.muons, EventKind::Muon);
+    builder.inspectionLayers(src.electrons, EventKind::Electron);
+    builder.inspectionLayers(src.photons, EventKind::Photon);
+    builder.inspectionLayers(src.reconstructedParticles, EventKind::ReconstructedParticle);
+    builder.inspectionLayers(src.mcParticles, EventKind::MCParticle);
     return std::move(builder.data);
 }
 
@@ -285,6 +305,20 @@ const char *eventKindName(EventKind kind) {
         return "Irregular cells";
     case EventKind::Jet:
         return "Jets";
+    case EventKind::CaloContribution:
+        return "Calo contributions";
+    case EventKind::MissingEnergy:
+        return "Missing energy";
+    case EventKind::Muon:
+        return "Muons";
+    case EventKind::Electron:
+        return "Electrons";
+    case EventKind::Photon:
+        return "Photons";
+    case EventKind::ReconstructedParticle:
+        return "Reconstructed particles";
+    case EventKind::MCParticle:
+        return "MC particles";
     }
     return "Unknown";
 }

@@ -65,6 +65,7 @@ struct UiActions {
     std::function<void()> clear_event_selection;
     std::function<void(std::string_view, std::string_view, double)> open_events;
     std::function<void(std::size_t, float)> select_event;
+    std::function<void(std::size_t, std::size_t)> select_event_row;
     std::function<void()> close_project;
     std::function<void()> rescan_project;
     std::function<void()> rebake_ibl;

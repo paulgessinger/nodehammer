@@ -3016,6 +3016,10 @@ void App::Impl::onFrame() {
         last_scene_change = stm_now();
     };
     ui_actions.select_event = [this](std::size_t index, float scale) { selectEvent(index, scale); };
+    ui_actions.select_event_row = [this](std::size_t layer, std::size_t row) {
+        events.select(EventSelection{layer, row});
+        last_scene_change = stm_now();
+    };
     ui_actions.open_events = [this](std::string_view key, std::string_view format, double scale) {
         try {
             const auto resolved = project_->resolve(key);
