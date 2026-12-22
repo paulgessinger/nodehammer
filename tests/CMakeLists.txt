@@ -5,6 +5,7 @@ add_executable(nodehammer_tests
     geometry/test_subtract_daughters.cpp
     tessellation/test_wire_cut.cpp
     ir/test_occurrence_tree.cpp
+    ir/test_element_catalog.cpp
     ir/test_shared_flatbuffer.cpp
     ir/test_legacy_shared.cpp
     ir/test_shared_geometry.cpp
