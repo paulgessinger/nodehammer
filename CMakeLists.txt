@@ -244,6 +244,7 @@ set(NH_CORE_SOURCES
     src/config/color_parse.cpp
     src/config/predicate_parser.cpp
     src/ir/synthetic/semantic/importer.cpp
+    src/ir/semantic/element_catalog.cpp
     src/ir/semantic/importer_registry.cpp
     src/ir/json/semantic/importer.cpp
     src/ir/fb/render/flatbuffer.cpp

@@ -280,11 +280,12 @@ The following layout is a candidate to measure before freezing the schema.
 A source ordinal is the zero-based depth-first preorder index in the exact
 serialized graph, with the root at zero and daughters in stored order. It is
 local to that file. The stable event-facing key remains the readout and ID.
-Reuse the [selector's subtree counts and child offsets](../src/selection/occurrence_selector.cpp#L221-L293)
-to descend to an ordinal and reconstruct its [daughter route](../src/ir/semantic.hpp#L280-L283)
-without expanding the tree. The [occurrence tree](../src/ir/semantic/occurrence_tree.hpp#L304-L339)
-then yields the volume and world transform. Build a lookup index only for
-requested readouts. Keep caches bounded on native and WASM.
+The in-memory [element catalog](../src/ir/semantic/element_catalog.hpp)
+owns a reference to the immutable source scene and groups bindings by readout.
+It reuses the [selector's subtree counts and child offsets](../src/ir/semantic/occurrence_index.hpp)
+to descend to a placement and compose its world transform without expanding
+the tree. Several keys can reference the same placement. An unknown key
+returns no placement. The catalog currently lives outside the NHB file.
 
 Viewer filters, merging, LOD and cuts leave this numbering intact. Exporting
 a pruned or reordered NHB changes it. Remap retained entries during projection,
