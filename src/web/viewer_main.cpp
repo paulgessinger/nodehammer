@@ -46,10 +46,11 @@ namespace {
 // sync with the readField calls below — the warnUnknownKeys check uses it
 // to flag silent typos in JSON keys (the boundary's main weakness vs. a
 // strongly-typed binding like embind).
-constexpr std::array<std::string_view, 18> kKnownOptionKeys = {
-    "title",     "width",      "height",   "vsync",          "cull",       "pauseWhenUnfocused",
-    "autoOrbit", "orbitSpeed", "angleCut", "shaderAngleCut", "booleanCut", "cutStart",
-    "cutEnd",    "pbr",        "archive",  "lock",           "camera",     "embed",
+constexpr std::array<std::string_view, 19> kKnownOptionKeys = {
+    "title",     "width",      "height",     "vsync",          "cull",       "pauseWhenUnfocused",
+    "autoOrbit", "orbitSpeed", "angleCut",   "shaderAngleCut", "booleanCut", "cutStart",
+    "cutEnd",    "pbr",        "background", "archive",        "lock",       "camera",
+    "embed",
 };
 
 constexpr std::array<std::string_view, 7> kKnownCameraKeys = {
@@ -163,6 +164,11 @@ __attribute__((used)) int nh_viewer_start(const char *opts_json) {
     }
     if (readField(j, "pbr", cfg.enable_pbr)) {
         cfg.startup_overrides.enable_pbr = cfg.enable_pbr;
+    }
+    if (std::string bg_str; readField(j, "background", bg_str)) {
+        if (auto parsed = nodehammer::viewer::parseBackgroundSpec(bg_str)) {
+            cfg.startup_overrides.background = *parsed;
+        }
     }
     cfg.initial_camera = parseCamera(j);
     cfg.startup_overrides.camera = cfg.initial_camera;

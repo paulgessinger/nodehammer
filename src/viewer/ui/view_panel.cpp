@@ -200,16 +200,34 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
             ImGui::EndDisabled();
         }
 
-        // Background dome — sample the IBL prefilter cubemap as the visible
-        // sky on pixels that haven't been written by scene geometry. Greyed
-        // out under depth-debug for the same reason as FXAA/AO (composite
-        // short-circuits to depth visualization in those modes).
+        // Background — either the IBL prefilter cubemap sky dome (matching
+        // metallic reflections) or a flat display-space solid color (e.g. white
+        // for figures). Greyed out under depth/overdraw debug views where the
+        // composite pass short-circuits.
         {
             const bool depth_debug = (ctx.quality.debug_view != DebugView::Off);
             ImGui::BeginDisabled(depth_debug);
-            ImGui::Checkbox("background", &ctx.quality.enable_background);
-            ImGui::SetItemTooltip("Show the IBL sky as the visible background "
-                                  "(matches the reflected sky on metallics)");
+            const char *kBgModeLabels[] = {"Sky (IBL)", "Solid color"};
+            int bg_idx = static_cast<int>(ctx.quality.background_mode);
+            if (ImGui::Combo("background", &bg_idx, kBgModeLabels, IM_ARRAYSIZE(kBgModeLabels))) {
+                ctx.quality.background_mode = static_cast<BackgroundMode>(bg_idx);
+            }
+            ImGui::SetItemTooltip("Choose between the IBL sky dome (matches metallic reflections) "
+                                  "or a flat solid color unaffected by exposure or tonemapping.");
+            if (ctx.quality.background_mode == BackgroundMode::Solid) {
+                ImGui::ColorEdit3("background color", ctx.quality.background_color.data());
+                if (ImGui::SmallButton("White")) {
+                    ctx.quality.background_color = {1.0f, 1.0f, 1.0f};
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Dark")) {
+                    ctx.quality.background_color = kDefaultSolidBackgroundColor;
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Black")) {
+                    ctx.quality.background_color = {0.0f, 0.0f, 0.0f};
+                }
+            }
             ImGui::EndDisabled();
         }
 

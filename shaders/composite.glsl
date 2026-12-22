@@ -71,10 +71,12 @@ layout(binding=0) uniform composite_params {
     //     anyway, but we still gate to skip the texture fetch on the
     //     hot path. yzw reserved.
     vec4 ao_params;
-    // x = enable_background (0.0 or 1.0). When 1 and a pixel's scene depth
-    //     equals the clear value (no scene geometry), `sampleScene` returns
-    //     the IBL prefilter cubemap sampled along the world-space view ray
-    //     instead of the scene color. yzw reserved.
+    // x = background mode (0.0 = solid RGB color in yzw, 1.0 = IBL sky dome).
+    //     When a pixel's scene depth equals the clear value (no scene geometry),
+    //     `sampleScene` either returns the solid color verbatim (bypassing AO,
+    //     exposure, look, and tonemap) or samples the IBL prefilter cubemap
+    //     along the world-space view ray.
+    // yzw = display-space RGB solid background color (used when x < 0.5).
     vec4 background_params;
     // Inverse of the camera's view-projection matrix. Used to reconstruct
     // a world-space view direction from screen-space NDC for the background
@@ -241,22 +243,25 @@ vec3 reconstructViewDir(vec2 uv) {
 // scene target is RGBA16F. AO multiplies the linear scene color *before*
 // exposure so the slider stays consistent with tonemap on/off.
 //
-// Background dome: when enable_background is on AND the pixel has depth ==
-// clear (no scene geometry), `c` is the IBL prefilter cubemap sampled along
-// the world-space view ray. AO is skipped on background pixels (no surface
-// to occlude). Tonemap is applied uniformly so the on-screen sky matches the
-// reflected sky tonally.
+// Background: when a pixel has depth == clear (no scene geometry):
+//   - Solid mode (background_params.x < 0.5): return background_params.yzw
+//     directly, bypassing AO, exposure, look, and tonemap so solid backdrops
+//     such as pure white (#FFFFFF) stay exact and FXAA anti-aliases edges
+//     directly against them.
+//   - Sky mode (background_params.x >= 0.5): sample the IBL prefilter cubemap
+//     along the world-space view ray, skipping AO and applying exposure/look/
+//     tonemap uniformly so the on-screen sky matches metallic reflections.
 vec3 sampleScene(vec2 uv) {
-    vec3 c;
-    bool is_bg = false;
-    if (background_params.x > 0.5) {
-        // textureLod (vs texture) everywhere in sampleScene: FXAA calls this
-        // from inside a dynamic search loop where implicit-LOD derivatives are
-        // undefined (and WGSL forbids implicit sampling in non-uniform control
-        // flow). All these targets are single-mip, so LOD 0 is identical.
-        float d = textureLod(sampler2D(scene_depth, smp_depth), uv, 0.0).r;
-        is_bg = isBackground(d);
+    // textureLod (vs texture) everywhere in sampleScene: FXAA calls this
+    // from inside a dynamic search loop where implicit-LOD derivatives are
+    // undefined (and WGSL forbids implicit sampling in non-uniform control
+    // flow). All these targets are single-mip, so LOD 0 is identical.
+    float d = textureLod(sampler2D(scene_depth, smp_depth), uv, 0.0).r;
+    bool is_bg = isBackground(d);
+    if (is_bg && background_params.x < 0.5) {
+        return background_params.yzw;
     }
+    vec3 c;
     if (is_bg) {
         vec3 dir = reconstructViewDir(uv);
         c = textureLod(samplerCube(background_env, smp_env), dir, 0.0).rgb;

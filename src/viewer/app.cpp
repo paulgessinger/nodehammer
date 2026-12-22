@@ -251,6 +251,7 @@ struct App::Impl {
     // Pending one-shot startup screenshot (set by App::requestScreenshot before
     // run()). Triggered from onFrame once the scene is loaded and settled.
     bool startup_screenshot_pending{false};
+    bool startup_screenshot_session_{false};
     std::string startup_screenshot_path;
     PngExportSettings startup_screenshot_settings;
 
@@ -378,6 +379,8 @@ struct App::Impl {
     // leave the color untouched. Compared against the current debug view each
     // frame to detect the transition.
     bool last_rendered_overdraw{false};
+    BackgroundMode last_rendered_bg_mode{BackgroundMode::Sky};
+    std::array<float, 3> last_rendered_bg_color{kDefaultSolidBackgroundColor};
 
     uint64_t frame_count{0};
     uint64_t fps_window_start{0};
@@ -585,6 +588,10 @@ void App::Impl::loadViewerConfigState() {
 
 void App::Impl::applyStartupOverrides() {
     applyViewerStartupOverrides(startup_overrides, cfg, &camera);
+    if (startup_overrides.background) {
+        quality.background_mode = startup_overrides.background->mode;
+        quality.background_color = startup_overrides.background->color;
+    }
     last_saved_viewer_config_state = currentViewerConfigStateToml();
 }
 
@@ -665,10 +672,11 @@ void App::Impl::savePersistentState(bool force) {
 
     persistViewerConfigState(force);
 
-    // Bench mode intentionally overrides quality at runtime (fixed scale, no
-    // dynamic scaling/cap). Keep those transient overrides out of persisted
-    // viewer quality so a benchmark run doesn't clobber the user's profile.
-    if (!bench_pending_) {
+    // Bench and headless screenshot modes intentionally override quality/view
+    // settings at runtime (fixed scale, one-shot background). Keep those
+    // transient overrides out of persisted viewer quality so they don't clobber
+    // the user's interactive profile.
+    if (!bench_pending_ && !startup_screenshot_session_) {
         const std::string render_quality_state = currentRenderQualityStateToml();
         if (force || render_quality_state != last_saved_render_quality_state) {
             platform_->savePersistentText(kRenderQualityStateKey, render_quality_state);
@@ -1516,7 +1524,10 @@ void App::Impl::render() {
         // across that transition -- force a re-render for the switch frame.
         const bool overdraw_toggled =
             (quality.debug_view == DebugView::Overdraw) != last_rendered_overdraw;
-        render_scene = scene_changing || converging || scene_target_resized || overdraw_toggled;
+        const bool bg_changed = quality.background_mode != last_rendered_bg_mode ||
+                                quality.background_color != last_rendered_bg_color;
+        render_scene =
+            scene_changing || converging || scene_target_resized || overdraw_toggled || bg_changed;
     }
 
     // Open the GPU-timeline frame. stamp() after each sg_end_pass() below records
@@ -1532,11 +1543,23 @@ void App::Impl::render() {
         sg_pass scene_pass{};
         scene_pass.action.colors[0].load_action = SG_LOADACTION_CLEAR;
         // The overdraw debug view accumulates a fragment count additively, so
-        // it needs a zero clear; every other view uses the neutral background
-        // gray (0x202830).
-        scene_pass.action.colors[0].clear_value = (quality.debug_view == DebugView::Overdraw)
-                                                      ? sg_color{0.0f, 0.0f, 0.0f, 0.0f}
-                                                      : sg_color{0.125f, 0.157f, 0.188f, 1.0f};
+        // it needs a zero clear. Solid-background mode clears to the solid
+        // color (in linear space for HDR blending under translucent surfaces);
+        // sky mode clears to neutral gray (0x202830).
+        if (quality.debug_view == DebugView::Overdraw) {
+            scene_pass.action.colors[0].clear_value = sg_color{0.0f, 0.0f, 0.0f, 0.0f};
+        } else if (quality.background_mode == BackgroundMode::Solid) {
+            auto toLinear = [](float s) {
+                return (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+            };
+            scene_pass.action.colors[0].clear_value = sg_color{
+                toLinear(quality.background_color.at(0)), toLinear(quality.background_color.at(1)),
+                toLinear(quality.background_color.at(2)), 1.0f};
+        } else {
+            scene_pass.action.colors[0].clear_value = sg_color{0.125f, 0.157f, 0.188f, 1.0f};
+        }
+        last_rendered_bg_mode = quality.background_mode;
+        last_rendered_bg_color = quality.background_color;
         scene_pass.action.depth.load_action = SG_LOADACTION_CLEAR;
         scene_pass.action.depth.clear_value = useReversedZ() ? 0.0f : 1.0f;
         // STORE so the composite pass's depth-debug view can sample the
@@ -1847,8 +1870,8 @@ namespace {
 // so their keys are cleared from the address bar on the next commit.
 constexpr const char *kUrlManagedKeys =
     "cull,pauseWhenUnfocused,autoOrbit,orbitSpeed,angleCut,shaderAngleCut,booleanCut,"
-    "cutStart,cutEnd,pbr,cameraTargetX,cameraTargetY,cameraTargetZ,cameraDistance,cameraYaw,"
-    "cameraPitch,cameraProjection";
+    "cutStart,cutEnd,pbr,background,cameraTargetX,cameraTargetY,cameraTargetZ,cameraDistance,"
+    "cameraYaw,cameraPitch,cameraProjection";
 } // namespace
 
 std::string App::Impl::browserUrlStateQuery(bool include_view, bool include_camera) const {
@@ -1867,6 +1890,15 @@ std::string App::Impl::browserUrlStateQuery(bool include_view, bool include_came
         appendUrlFloat(query, "cutStart", cfg.angle_cut_start_deg, 0.f);
         appendUrlFloat(query, "cutEnd", cfg.angle_cut_end_deg, 90.f);
         appendUrlBool(query, "pbr", cfg.enable_pbr, true);
+        if (quality.background_mode != BackgroundMode::Sky) {
+            // Strip leading '#' so query string values never need percent-encoding.
+            std::string bg =
+                formatBackgroundSpec(quality.background_mode, quality.background_color);
+            if (!bg.empty() && bg.front() == '#') {
+                bg.erase(bg.begin());
+            }
+            appendUrlParam(query, "background", bg);
+        }
     }
     if (include_camera) {
         appendUrlParam(query, "cameraTargetX", formatUrlFloat(camera.target.x));
@@ -2234,6 +2266,10 @@ void App::Impl::applyProjectManifest() {
         }
         if (!startup_overrides.enable_pbr) {
             eff.enable_pbr = ov->enable_pbr;
+        }
+        if (!startup_overrides.background && ov->background) {
+            quality.background_mode = ov->background->mode;
+            quality.background_color = ov->background->color;
         }
         if (!startup_overrides.camera) {
             eff.camera = ov->camera;
@@ -3028,6 +3064,7 @@ void App::setScene(std::shared_ptr<const ir::render::Scene> scene) {
 
 void App::requestScreenshot(std::string path, PngExportSettings settings) {
     impl_->startup_screenshot_pending = true;
+    impl_->startup_screenshot_session_ = true;
     impl_->startup_screenshot_path = std::move(path);
     impl_->startup_screenshot_settings = settings;
 }

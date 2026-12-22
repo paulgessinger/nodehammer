@@ -1,6 +1,7 @@
 #pragma once
 
 #include <viewer/camera.hpp>
+#include <viewer/render_quality.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -28,6 +29,7 @@ struct ConfigStartupOverrides {
     std::optional<float> angle_cut_start_deg;
     std::optional<float> angle_cut_end_deg;
     std::optional<bool> enable_pbr;
+    std::optional<BackgroundSpec> background;
     std::optional<Camera> camera;
 };
 

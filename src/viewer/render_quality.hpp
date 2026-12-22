@@ -1,5 +1,10 @@
 #pragma once
 
+#include <array>
+#include <optional>
+#include <string>
+#include <string_view>
+
 namespace nodehammer::viewer {
 
 enum class DebugView : int {
@@ -45,6 +50,35 @@ enum class FxaaQualityPreset : int {
     High = 2,
     Ultra = 3,
 };
+
+/// Visible backdrop painted on pixels where no scene geometry wrote depth.
+///   Sky   = sample the IBL prefilter cubemap along the view ray (tonemapped)
+///   Solid = constant display-space RGB color (`background_color`), applied
+///           directly after tonemapping so pure white stays #FFFFFF regardless
+///           of exposure/tonemap/AO while metallic IBL reflections stay active.
+enum class BackgroundMode : int {
+    Sky = 0,
+    Solid = 1,
+};
+
+/// Default solid background color (neutral dark slate #202830).
+inline constexpr std::array<float, 3> kDefaultSolidBackgroundColor{0.125f, 0.157f, 0.188f};
+
+/// Parsed background specification (for CLI `--background`, URL steer, and
+/// archive `[view]` manifests).
+struct BackgroundSpec {
+    BackgroundMode mode{BackgroundMode::Sky};
+    std::array<float, 3> color{kDefaultSolidBackgroundColor};
+};
+
+/// Parse `"sky"`, `"white"`, `"black"`, `"dark"`/`"gray"`/`"grey"`, or a 6-digit
+/// hex color (`"#RRGGBB"` / `"RRGGBB"`, case-insensitive). Returns `std::nullopt`
+/// on unrecognized input.
+[[nodiscard]] std::optional<BackgroundSpec> parseBackgroundSpec(std::string_view spec);
+
+/// Format a background setting into its canonical string (`"sky"` or `"#rrggbb"`).
+[[nodiscard]] std::string formatBackgroundSpec(BackgroundMode mode,
+                                               const std::array<float, 3> &color);
 
 /// Runtime visual-quality controls for the viewer's render stack. Kept
 /// separate from `Config` because Config is the user/CLI-facing persisted
@@ -208,12 +242,12 @@ struct RenderQualitySettings {
     float contrast{1.9f};
     float saturation{1.0f};
 
-    /// When on, the composite pass samples the IBL prefilter cubemap as a
-    /// fullscreen background on pixels that haven't been written by scene
-    /// geometry (depth = clear value). Driven by the same Nishita/gradient
-    /// bake the IBL specular reflections come from, so the on-screen sky
-    /// matches the reflected sky.
-    bool enable_background{true};
+    /// Visible backdrop for pixels without geometry (depth = clear value).
+    /// `Sky` samples the IBL prefilter cubemap; `Solid` paints
+    /// `background_color` verbatim (bypassing exposure/look/tonemap).
+    BackgroundMode background_mode{BackgroundMode::Sky};
+    /// Display-space RGB `[0, 1]` used when `background_mode == BackgroundMode::Solid`.
+    std::array<float, 3> background_color{kDefaultSolidBackgroundColor};
 };
 
 } // namespace nodehammer::viewer

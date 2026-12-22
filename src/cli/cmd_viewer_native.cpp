@@ -90,6 +90,7 @@ struct WindowOptions {
     CLI::Option *cutStartOpt = nullptr;
     CLI::Option *cutEndOpt = nullptr;
     CLI::Option *pbrOpt = nullptr;
+    CLI::Option *backgroundOpt = nullptr;
     CLI::Option *cameraTargetXOpt = nullptr;
     CLI::Option *cameraTargetYOpt = nullptr;
     CLI::Option *cameraTargetZOpt = nullptr;
@@ -108,7 +109,8 @@ WindowOptions addWindowOptions(CLI::App &sub,
                                const std::shared_ptr<nodehammer::viewer::Camera> &camera,
                                const std::shared_ptr<float> &yawDeg,
                                const std::shared_ptr<float> &pitchDeg,
-                               const std::shared_ptr<std::string> &cullModeStr) {
+                               const std::shared_ptr<std::string> &cullModeStr,
+                               const std::shared_ptr<std::string> &backgroundStr) {
     WindowOptions win;
     sub.add_option("--width", cfg->width, "Initial window width in pixels")->capture_default_str();
     sub.add_option("--height", cfg->height, "Initial window height in pixels")
@@ -142,6 +144,9 @@ WindowOptions addWindowOptions(CLI::App &sub,
                         ->capture_default_str();
     win.pbrOpt = sub.add_flag("!--no-pbr", cfg->enable_pbr, "Disable PBR/IBL shading")
                      ->capture_default_str();
+    win.backgroundOpt = sub.add_option("--background", *backgroundStr,
+                                       "Background: sky, white, black, dark, or #RRGGBB")
+                            ->capture_default_str();
     win.cameraTargetXOpt =
         sub.add_option("--camera-target-x", camera->target.x, "Initial camera target X coordinate");
     win.cameraTargetYOpt =
@@ -183,13 +188,14 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
     auto cameraYawDeg = std::make_shared<float>(0.f);
     auto cameraPitchDeg = std::make_shared<float>(0.f);
     auto cullModeStr = std::make_shared<std::string>("auto");
+    auto backgroundStr = std::make_shared<std::string>("sky");
 
-    const auto openWin =
-        addWindowOptions(*openSub, cfg, initialCamera, cameraYawDeg, cameraPitchDeg, cullModeStr);
-    const auto shotWin =
-        addWindowOptions(*shotSub, cfg, initialCamera, cameraYawDeg, cameraPitchDeg, cullModeStr);
-    const auto benchWin =
-        addWindowOptions(*benchSub, cfg, initialCamera, cameraYawDeg, cameraPitchDeg, cullModeStr);
+    const auto openWin = addWindowOptions(*openSub, cfg, initialCamera, cameraYawDeg,
+                                          cameraPitchDeg, cullModeStr, backgroundStr);
+    const auto shotWin = addWindowOptions(*shotSub, cfg, initialCamera, cameraYawDeg,
+                                          cameraPitchDeg, cullModeStr, backgroundStr);
+    const auto benchWin = addWindowOptions(*benchSub, cfg, initialCamera, cameraYawDeg,
+                                           cameraPitchDeg, cullModeStr, backgroundStr);
 
     // ── shot ─────────────────────────────────────────────────────────────────
     //
@@ -228,8 +234,9 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
     // window option are resolved the same way whether a person is going to look
     // at the result or a file is.
     const auto runNative = [viewer, cfg, initialCamera, cameraYawDeg, cameraPitchDeg, cullModeStr,
-                            screenshot, benchScale](NativeMode mode, const WindowOptions &win,
-                                                    const std::string &outPath) {
+                            backgroundStr, screenshot,
+                            benchScale](NativeMode mode, const WindowOptions &win,
+                                        const std::string &outPath) {
         // The only command that never had one. Every other `cmd_*.cpp` has run
         // its body through this since the error model landed; this one instead
         // validated by hand and called `std::exit`, which meant a
@@ -273,6 +280,14 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
             }
             if (*win.pbrOpt) {
                 cfg->startup_overrides.enable_pbr = cfg->enable_pbr;
+            }
+            if (*win.backgroundOpt) {
+                auto parsedBg = nodehammer::viewer::parseBackgroundSpec(*backgroundStr);
+                if (!parsedBg) {
+                    throw CLI::ValidationError(
+                        "--background", "must be sky, white, black, dark, or a #RRGGBB hex color");
+                }
+                cfg->startup_overrides.background = *parsedBg;
             }
 
             const bool hasCameraOption = *win.cameraTargetXOpt || *win.cameraTargetYOpt ||

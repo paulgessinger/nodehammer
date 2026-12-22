@@ -38,9 +38,9 @@ async function viewerOptions(query, defaults = {}) {
 }
 
 test('embed passes the committed cut and culling settings to Wasm', async () => {
-    const options = await viewerOptions('?embed=1&booleanCut=1&cutStart=45&cutEnd=90&cull=force-on');
+    const options = await viewerOptions('?embed=1&booleanCut=1&cutStart=45&cutEnd=90&cull=force-on&background=white');
     assert.deepEqual(options, {
-        embed: true, booleanCut: true, cutStart: 45, cutEnd: 90, cull: 'force-on',
+        embed: true, booleanCut: true, cutStart: 45, cutEnd: 90, cull: 'force-on', background: 'white',
     });
 });
 
