@@ -160,6 +160,7 @@ declines to write one — the same facts, two callers, two judgements.
 | -------------------------------- | -------------------------------------------------- |
 | file will not open               | throw `kFatalImportFileNotFound`                    |
 | bytes fail FlatBuffers verify     | throw `kFatalImportFileNotFound` from the codec     |
+| malformed physical node tree      | throw `kFatalInvalidNodeTree` (`NH0205`) during NHR, NHS8 or semantic JSON decoding, or before modifying a malformed reachable tree in selection |
 | no backend claims the format      | throw `kFatalImportFormatUnknown`                   |
 | config will not parse or validate | throw from `read`; **report** from `check`          |
 | unknown config key                | `Warning`                                           |

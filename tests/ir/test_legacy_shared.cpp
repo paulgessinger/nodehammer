@@ -1,11 +1,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <detail/zstd_io.hpp>
+#include <diagnostic_codes.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <ir/expanded/adapt.hpp>
 #include <ir/expanded/conversion.hpp>
 #include <ir/fb/semantic/importer.hpp>
 #include <ir/legacy/nhs8.hpp>
 #include <ir/semantic/flatbuffer.hpp>
+#include <ir/semantic_json.hpp>
 #include <selection/occurrence_selector.hpp>
 
 using namespace nodehammer;
@@ -111,6 +113,53 @@ TEST_CASE("Legacy upgrade refuses malformed topology instead of dropping data",
     SECTION("invalid root") { s.rootId = NodeId{999}; }
     REQUIRE_THROWS(semantic::fromExpanded(s));
 }
+TEST_CASE("NHS8 rejects invalid parent links during decoding", "[ir][legacy][topology]") {
+    auto bytes = legacy::nhs8::semanticSceneToBytes(makeExpandedScene());
+    const auto *fb = fbs::GetSemanticScene(bytes.data());
+    auto *parents = const_cast<flatbuffers::Vector<uint32_t> *>(fb->nodes()->parent_ids());
+    REQUIRE(parents->size() == 5);
+    REQUIRE(fb->root_id() == 1);
+    SECTION("root cycle") { parents->Mutate(0, 1); }
+    SECTION("dangling parent") { parents->Mutate(1, 99); }
+    SECTION("disconnected cycle") {
+        parents->Mutate(1, 3);
+        parents->Mutate(2, 2);
+    }
+    REQUIRE_THROWS_AS(legacy::nhs8::semanticSceneFromBytes(bytes), Error);
+    try {
+        (void)FlatBufferImporter::importFromBytes("broken.nhb", bytes);
+        FAIL("expected invalid node tree");
+    } catch (const Error &e) {
+        REQUIRE(e.code() == codes::kFatalInvalidNodeTree);
+    }
+}
+
+TEST_CASE("Expanded JSON rejects cycles and ambiguous node IDs on decode",
+          "[ir][legacy][topology]") {
+    nlohmann::json json = makeExpandedScene();
+    auto &nodes = json.at("content").at("nodes");
+    SECTION("cycle") { nodes.at(4)["children"] = {1}; }
+    SECTION("duplicate node") {
+        const auto duplicate = nodes.at(0);
+        nodes.push_back(duplicate);
+    }
+    SECTION("dangling parent") { nodes.at(2)["parentId"] = 99; }
+    REQUIRE_THROWS_AS(json.get<expanded::Scene>(), Error);
+}
+
+TEST_CASE("Expanded passes reject a back edge before changing derived values",
+          "[ir][legacy][topology]") {
+    auto scene = makeExpandedScene();
+    auto &root = scene.nodes.at(scene.rootId);
+    root.originalPath = "/before";
+    root.worldTransform = glm::dmat4{2};
+    scene.nodes.at(NodeId{5}).children.push_back(root.id);
+    REQUIRE_THROWS_AS(scene.computeOriginalPaths(), Error);
+    REQUIRE_THROWS_AS(scene.computeWorldTransforms(), Error);
+    CHECK(root.originalPath == "/before");
+    CHECK(root.worldTransform == glm::dmat4{2});
+}
+
 TEST_CASE("Frozen NHS8 detector fixture upgrades without changing stored occurrences",
           "[ir][shared][legacy]") {
     auto imported = FlatBufferImporter{}.import(std::filesystem::path{NODEHAMMER_FIXTURES_DIR} /

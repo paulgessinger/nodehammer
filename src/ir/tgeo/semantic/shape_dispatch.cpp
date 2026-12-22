@@ -1,22 +1,30 @@
 #include <diagnostic_codes.hpp>
 #include <ir/tgeo/semantic/shape_dispatch.hpp>
 
+#include <TGeoArb8.h>
 #include <TGeoBBox.h>
 #include <TGeoBoolNode.h>
 #include <TGeoCompositeShape.h>
 #include <TGeoCone.h>
+#include <TGeoHype.h>
 #include <TGeoMatrix.h>
+#include <TGeoPara.h>
 #include <TGeoPcon.h>
 #include <TGeoPgon.h>
 #include <TGeoShape.h>
+#include <TGeoShapeAssembly.h>
 #include <TGeoTessellated.h>
 #include <TGeoTorus.h>
 #include <TGeoTrd1.h>
 #include <TGeoTrd2.h>
 #include <TGeoTube.h>
+#include <TGeoXtru.h>
 
 #include <array>
+#include <cmath>
 #include <format>
+#include <stdexcept>
+#include <typeinfo>
 
 namespace nodehammer::ir {
 
@@ -33,11 +41,36 @@ glm::dmat4 tgeoMatrixToGlm(const TGeoMatrix *m) {
     };
 }
 
+// ROOT derives many unrelated solids from a bounding box or a tube.
+// Only accept the exact concrete type for these fallback-prone cases.
+template <class T> const T *exactShape(const TGeoShape *shape) {
+    return typeid(*shape) == typeid(T) ? static_cast<const T *>(shape) : nullptr;
+}
+
+semantic::TubeShape tubeSegment(const TGeoTubeSeg &tube) {
+    constexpr double rad = std::numbers::pi / 180.0;
+    return {tube.GetRmin(), tube.GetRmax(), tube.GetDz(), tube.GetPhi1() * rad,
+            (tube.GetPhi2() - tube.GetPhi1()) * rad};
+}
+
 } // namespace
 
 semantic::ShapeId dispatchTGeoShape(const TGeoShape *shape, semantic::GeometryCatalogs &scene,
                                     DiagnosticList &diags) {
     semantic::ShapeVariant variant;
+    // ROOT accepts some solids that cannot be encoded as valid semantic
+    // shapes. Report these at the source, before selection or serialization.
+    auto checked = [&](auto data) -> semantic::ShapeVariant {
+        try {
+            semantic::validateShape(data);
+            return data;
+        } catch (const std::invalid_argument &error) {
+            diags.warn(codes::kWarnTgeoUnknownShape,
+                       std::format("unsupported {}: {}", shape->ClassName(), error.what()),
+                       shape->GetName());
+            return semantic::UnknownShape{shape->ClassName()};
+        }
+    };
 
     // ── Composite (boolean) ───────────────────────────────────────────────────
     if (const auto *comp = dynamic_cast<const TGeoCompositeShape *>(shape)) {
@@ -75,12 +108,32 @@ semantic::ShapeId dispatchTGeoShape(const TGeoShape *shape, semantic::GeometryCa
         variant = std::move(ts);
     }
     // ── Tube / TubeSeg ────────────────────────────────────────────────────────
-    else if (const auto *tubeSeg = dynamic_cast<const TGeoTubeSeg *>(shape)) {
-        variant = semantic::TubeShape{tubeSeg->GetRmin(), tubeSeg->GetRmax(), tubeSeg->GetDz(),
-                                      tubeSeg->GetPhi1() * std::numbers::pi / 180.0,
-                                      (tubeSeg->GetPhi2() - tubeSeg->GetPhi1()) * std::numbers::pi /
-                                          180.0};
-    } else if (const auto *tube = dynamic_cast<const TGeoTube *>(shape)) {
+    else if (const auto *cut = exactShape<TGeoCtub>(shape)) {
+        // Some ROOT GDML readers scale the normal components along with lengths.
+        const auto normal = [](const double *n) {
+            return glm::normalize(glm::dvec3{n[0], n[1], n[2]});
+        };
+        variant = checked(semantic::CutTubeShape{tubeSegment(*cut), normal(cut->GetNlow()),
+                                                 normal(cut->GetNhigh())});
+    } else if (const auto *hype = exactShape<TGeoHype>(shape)) {
+        if (hype->GetStIn() == 0 && hype->GetStOut() == 0) {
+            variant = semantic::TubeShape{hype->GetRmin(), hype->GetRmax(), hype->GetDz()};
+        } else {
+            // Sample the curved axial profile as a polycone. Keep the waist
+            // and both ends exact, leaving azimuthal resolution to the renderer.
+            semantic::PconShape profile;
+            constexpr int halfSteps = 16;
+            profile.sections.reserve(2 * halfSteps + 1);
+            for (int i = -halfSteps; i <= halfSteps; ++i) {
+                const double z = hype->GetDz() * i / halfSteps;
+                profile.sections.push_back({z, std::sqrt(hype->RadiusHypeSq(z, true)),
+                                            std::sqrt(hype->RadiusHypeSq(z, false))});
+            }
+            variant = std::move(profile);
+        }
+    } else if (const auto *tubeSeg = exactShape<TGeoTubeSeg>(shape)) {
+        variant = tubeSegment(*tubeSeg);
+    } else if (const auto *tube = exactShape<TGeoTube>(shape)) {
         variant = semantic::TubeShape{tube->GetRmin(), tube->GetRmax(), tube->GetDz()};
     }
     // ── Cone / ConeSeg ────────────────────────────────────────────────────────
@@ -133,8 +186,37 @@ semantic::ShapeId dispatchTGeoShape(const TGeoShape *shape, semantic::GeometryCa
         }
         variant = std::move(ps);
     }
-    // ── Box (must be last — it is the base class of most shapes) ─────────────
-    else if (const auto *box = dynamic_cast<const TGeoBBox *>(shape)) {
+    // Specialized solids must precede the exact box case.
+    else if (const auto *arb = dynamic_cast<const TGeoArb8 *>(shape)) {
+        // Includes TGeoTrap and TGeoGtra. SetPoints preserves vertex pairing.
+        std::array<double, 24> points{};
+        arb->SetPoints(points.data());
+        semantic::GenericTrapShape trap;
+        trap.dz = arb->GetDz();
+        for (std::size_t i = 0; i < trap.vertices.size(); ++i) {
+            trap.vertices[i] = {points[i * 3], points[i * 3 + 1]};
+        }
+        variant = checked(trap);
+    } else if (const auto *xtru = dynamic_cast<const TGeoXtru *>(shape)) {
+        semantic::ExtrudedShape extrusion;
+        for (int i = 0; i < xtru->GetNvert(); ++i) {
+            extrusion.polygon.push_back({xtru->GetX(i), xtru->GetY(i)});
+        }
+        for (int i = 0; i < xtru->GetNz(); ++i) {
+            extrusion.sections.push_back(
+                {xtru->GetZ(i), {xtru->GetXOffset(i), xtru->GetYOffset(i)}, xtru->GetScale(i)});
+        }
+        variant = checked(std::move(extrusion));
+    } else if (const auto *para = dynamic_cast<const TGeoPara *>(shape)) {
+        constexpr double rad = std::numbers::pi / 180.0;
+        variant = semantic::ParaShape{para->GetX(),           para->GetY(),
+                                      para->GetZ(),           para->GetAlpha() * rad,
+                                      para->GetTheta() * rad, para->GetPhi() * rad};
+    } else if (const auto *assembly = dynamic_cast<const TGeoShapeAssembly *>(shape)) {
+        // An assembly has no intrinsic solid. Retain its ROOT bounding box
+        // for consumers that display or approximate its envelope.
+        variant = semantic::BoxShape{assembly->GetDX(), assembly->GetDY(), assembly->GetDZ()};
+    } else if (const auto *box = exactShape<TGeoBBox>(shape)) {
         variant = semantic::BoxShape{box->GetDX(), box->GetDY(), box->GetDZ()};
     }
     // ── Unknown ───────────────────────────────────────────────────────────────

@@ -53,7 +53,8 @@ versus what's on the roadmap.
 - **Importers**: ROOT/TGeo, DD4hep, and GDML through Geant4, switchable at
   build time (`NODEHAMMER_WITH_TGEO`, `NODEHAMMER_WITH_DD4HEP`,
   `NODEHAMMER_WITH_GEANT4`). See [GDML import](docs/gdml-import.md) for coverage
-  and Homebrew build instructions.
+  and Homebrew build instructions. The [CMS benchmark](docs/cms.md) compares
+  the TGeo and GDML importers on the same detector.
 - **Exporters**: glTF/GLB and OBJ (render IR), plus the native `.nhb`/`.nhb.zst`
   FlatBuffers semantic-scene container — a documented, zstd-compressible
   [on-disk format](docs/nhb-format.txt).
@@ -88,7 +89,7 @@ versus what's on the roadmap.
 
 ### 🚧 Planned / in progress
 
-- **GeoModel SQLite importer** — optional prototype; see [fidelity and limitations](docs/geomodel-import.md).
+- **GeoModel** — snapshot live geometry or import SQLite databases in a full build. See [fidelity and limitations](docs/geomodel-import.md).
 - **Windows viewer verification** — the D3D11 backend builds and passes CI's
   headless tests, but the maintainer has no Windows machine to manually
   verify interactive rendering; the PNG-export readback for D3D11 is a
@@ -313,10 +314,11 @@ Key CMake options:
 | `NODEHAMMER_WITH_TGEO` | ROOT/TGeo importer | ✅ |
 | `NODEHAMMER_WITH_DD4HEP` | DD4hep importer | ✅ |
 | `NODEHAMMER_WITH_GEANT4` | GDML/Geant4 importer | ✅ GDML via Geant4 (requires GDML support) |
-| `NODEHAMMER_WITH_GEOMODEL` | GeoModel SQLite importer | Prototype; [fidelity notes](docs/geomodel-import.md) |
-| `NODEHAMMER_FETCH_GEOMODEL` | Build pinned GeoModel Core/IO (default OFF; requires prerequisites) | [Build notes](docs/geomodel-import.md) |
+| `NODEHAMMER_WITH_GEOMODEL` | Live GeoModel adapter, plus SQLite import in full builds | [Fidelity notes](docs/geomodel-import.md) |
+| `NODEHAMMER_FETCH_GEOMODEL` | Build pinned GeoModel Core, plus IO in full builds (default OFF) | [Build notes](docs/geomodel-import.md) |
 | `NODEHAMMER_BUILD_TESTS` | Build the Catch2 unit-test binary | ✅ |
-| `NODEHAMMER_BUILD_SHARED` | Also build and install `libnodehammer` and `libnodehammer_ingest` + the public headers + a CMake package config | 🚧 packaging works; the API it exposes is still being written |
+| `NODEHAMMER_CONNECTOR_ONLY` | Build the C++20 connector SDK with optional geometry backends | [Connector guide](docs/connector.md) |
+| `NODEHAMMER_BUILD_SHARED` | Install `libnodehammer`, `libnodehammer_connector`, public headers and CMake package | ✅ |
 
 With `NODEHAMMER_BUILD_SHARED=ON`, `cmake --install` adds both shared libraries,
 `include/nodehammer/`, and a package config, so a consumer needs only:
@@ -327,7 +329,7 @@ target_link_libraries(app PRIVATE nodehammer::shared)
 ```
 
 No `find_dependency` for zstd, flatbuffers, manifold or the rest — the shared
-library absorbs them. `ci/shared-build.sh` runs the whole thing end to end and,
+library absorbs them. `ci/verify-shared-install.sh` checks the package and,
 on ELF, checks that nothing third-party or internal escaped into the export
 table. CI runs it on every native platform.
 
@@ -349,6 +351,17 @@ The repo ships a real detector fixture — the Open Data Detector — ready to c
 ```bash
 just odd    # full ODD → glb (see the Justfile for single-stave recipes too)
 build/RelWithDebInfo/nodehammer viewer open
+```
+
+### Event display
+
+Run a [synthetic collision over the ODD tracker](docs/event-viewer.md) or load
+Phoenix and EDM4hep JSON from **Project**. Use **View > Events** to change
+the event, hide collections and adjust energy thresholds.
+
+```bash
+build/RelWithDebInfo/nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml open \
+  --event-demo --event-world-scale 0.1 --angle-cut --cut-start 340 --cut-end 205 --event-full-azimuth
 ```
 
 ### …in a browser
@@ -392,8 +405,9 @@ web/           browser viewer entry point
 MIT © Paul Gessinger — see [LICENSE](LICENSE). Third-party license texts
 for vendored/bundled assets live under [LICENSES/](LICENSES).
 
-### Embedding geometry ingestion
+### Embedding the connector
 
-For experiment integration without the processing/viewer dependency stack, see
-[the C++20 ingestion library](docs/ingestion-library.md). It reuses existing ROOT
-and DD4hep installations and provides `nodehammer::ingest`.
+Use the [C++20 connector](docs/connector.md) to read and write experiment
+geometry as NHB files or bytes. Link `nodehammer::connector` from an installed SDK
+or build it in your project with FetchContent and `NODEHAMMER_CONNECTOR_ONLY=ON`.
+It reuses existing ROOT and DD4hep installations.

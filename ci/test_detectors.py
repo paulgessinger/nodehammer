@@ -99,6 +99,18 @@ def test_catalog_is_scheduled_by_input(tmp_path, monkeypatch, thread_pool):
     assert len({key for key, _ in seen}) == 4
 
 
+def test_idea_imports_fill_the_first_two_worker_slots(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, 'argv', ['detectors.py', '--geometry-root', str(tmp_path),
+                                    '--output', str(tmp_path), '--jobs', '2'])
+
+    def check_order(tasks, outputs, jobs):
+        assert [label for _, label, _, _ in tasks[:jobs]] == ['IDEA_o2_v01', 'IDEA_o1_v03']
+        return 0
+
+    monkeypatch.setattr(detectors, 'steer', check_order)
+    assert detectors.main() == 0
+
+
 def process_result(key):
     return {key: {'status': 'passed', 'pid': os.getpid()}}
 

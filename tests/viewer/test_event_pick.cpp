@@ -1,0 +1,157 @@
+#include <viewer/config.hpp>
+#include <viewer/event_pick.hpp>
+
+#include <nodehammer/event_builder.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <limits>
+
+using namespace nodehammer::viewer;
+
+namespace {
+
+struct PickScene {
+    EventRenderData event;
+    Camera camera;
+    Config config;
+
+    EventLayer &add(EventShape shape, glm::vec3 center, std::size_t row = 0,
+                    glm::vec3 size = glm::vec3{1.f}) {
+        auto &layer = event.layers.emplace_back();
+        const auto world = glm::scale(glm::translate(glm::mat4{1.f}, center), size);
+        layer.batches.push_back({shape, {{world, row, 0.f}}});
+        return layer;
+    }
+
+    auto pick(glm::vec2 pixel = {200.f, 100.f}) const {
+        return pickEvent(event, camera, config, pixel, {400.f, 200.f});
+    }
+};
+
+} // namespace
+
+TEST_CASE("event picking resolves the nearest visible surface to its original row",
+          "[viewer][event_pick]") {
+    PickScene scene;
+    scene.add(EventShape::Sphere, {0, 0, 2}, 17);
+    scene.add(EventShape::Box, {0, 0, 0}, 140003, {1, 1, 6});
+    scene.add(EventShape::Box, {3, 0, 8});
+    auto &cells = scene.event.layers.at(1);
+    cells.has_energy = true;
+    cells.energy_cut = 5.f;
+    cells.batches.front().instances.front().energy = -5.f;
+    // The box center is behind the marker, but its front surface is closer.
+    CHECK((scene.pick() == EventSelection{1, 140003}));
+    cells.energy_cut = 5.1f;
+    CHECK((scene.pick() == EventSelection{0, 17}));
+    scene.event.layers.front().visible = false;
+    CHECK_FALSE(scene.pick());
+    cells.energy_cut = 0.f;
+    CHECK((scene.pick() == EventSelection{1, 140003}));
+}
+
+TEST_CASE("event picking keeps row identity across missing geometry and energy cuts",
+          "[viewer][event_pick]") {
+    nodehammer::EventBuilder builder{"event"};
+    auto cells = builder.caloCells("AllCalo");
+    cells.add({.cellId = "unknown"});
+    cells.add({.energy = -2., .position = nodehammer::Vec3{0., 0., 100.}});
+    cells.add({.energy = 0.1, .position = nodehammer::Vec3{0., 0., 300.}});
+    PickScene scene;
+    scene.event = prepareEvent(builder.finish());
+    scene.camera.distance = 500.f;
+    CHECK((scene.pick() == EventSelection{0, 2}));
+    scene.event.layers.front().energy_cut = 1.f;
+    CHECK((scene.pick() == EventSelection{0, 1}));
+}
+
+TEST_CASE("event picking uses camera depth and top-left viewport coordinates",
+          "[viewer][event_pick]") {
+    PickScene scene;
+    scene.camera.fov_deg = 90.f;
+    scene.camera.near_plane = 4.5f;
+    scene.camera.far_plane = 5.5f;
+    scene.add(EventShape::Sphere, {5, 2.5f, 5}, 31);
+    scene.add(EventShape::Cylinder, {10, 5, 5}, 32);
+    CHECK((scene.pick({300, 50}) == EventSelection{0, 31}));
+    CHECK_FALSE(scene.pick({300, 150}));
+    scene.camera.projection = ProjectionMode::Orthographic;
+    CHECK((scene.pick({300, 50}) == EventSelection{1, 32}));
+    scene.camera.near_plane = 5.6f;
+    scene.camera.far_plane = 10.f;
+    CHECK_FALSE(scene.pick({300, 50}));
+    scene.camera.near_plane = -5.f;
+    scene.add(EventShape::Sphere, {10, 5, 13}, 33);
+    CHECK((scene.pick({300, 50}) == EventSelection{2, 33}));
+}
+
+TEST_CASE("event picking rejects empty or invalid viewports and singular transforms",
+          "[viewer][event_pick]") {
+    PickScene scene;
+    CHECK_FALSE(scene.pick());
+    scene.add(EventShape::Box, {0, 0, 0}, 0, {0, 1, 1});
+    CHECK_FALSE(scene.pick());
+    scene.add(EventShape::Box, {0, 0, 0}, 0, {100, 100, 1});
+    CHECK_FALSE(scene.pick({-1, 100}));
+    CHECK_FALSE(scene.pick({400, 100}));
+    CHECK_FALSE(scene.pick({200, 200}));
+    CHECK_FALSE(scene.pick({200, std::numeric_limits<float>::quiet_NaN()}));
+    CHECK_FALSE(pickEvent(scene.event, scene.camera, scene.config, {0, 0}, {0, 100}));
+}
+
+TEST_CASE("event picking distinguishes round shapes from their bounding boxes",
+          "[viewer][event_pick]") {
+    PickScene scene;
+    scene.camera.projection = ProjectionMode::Orthographic;
+    scene.add(EventShape::Sphere, {0.4f, 0.4f, 0});
+    scene.add(EventShape::Cylinder, {0.4f, 0.4f, 0});
+    CHECK_FALSE(scene.pick());
+    scene.add(EventShape::Box, {0.4f, 0.4f, 0}, 3);
+    CHECK((scene.pick() == EventSelection{2, 3}));
+}
+
+TEST_CASE("event picking respects the direction and taper of a rotated jet cone",
+          "[viewer][event_pick]") {
+    PickScene scene;
+    scene.camera.projection = ProjectionMode::Orthographic;
+    auto &layer = scene.add(EventShape::Cone, {0.35f, 0.2f, 0}, 71);
+    auto &world = layer.batches.front().instances.front().transform;
+    world = glm::rotate(world, glm::radians(90.f), glm::vec3{0, 1, 0});
+    CHECK_FALSE(scene.pick()); // narrow end
+    world[3].x = -0.35f;
+    CHECK((scene.pick() == EventSelection{0, 71})); // broad end
+}
+
+TEST_CASE("event picking skips discarded surfaces on wrapped and wide wedges",
+          "[viewer][event_pick]") {
+    PickScene scene;
+    scene.camera.target = {3, -1, 0};
+    scene.add(EventShape::Box, scene.camera.target);
+    scene.config.angle_cut = true;
+    scene.config.angle_cut_start_deg = 330.f;
+    scene.config.angle_cut_end_deg = 20.f;
+    CHECK_FALSE(scene.pick());
+    scene.config.angle_cut_start_deg = 20.f;
+    scene.config.angle_cut_end_deg = 330.f;
+    CHECK(scene.pick());
+    scene.config.angle_cut_end_deg = 355.f;
+    CHECK_FALSE(scene.pick());
+    scene.config.event_full_azimuth = true;
+    CHECK(scene.pick());
+}
+
+TEST_CASE("event picking can see the back surface when the front is clipped",
+          "[viewer][event_pick]") {
+    PickScene scene;
+    scene.camera.yaw = glm::radians(90.f);
+    scene.camera.target = {0, 1, 0};
+    scene.add(EventShape::Box, scene.camera.target);
+    scene.camera.far_plane = 10.f;
+    CHECK(scene.pick());
+    scene.config.boolean_cut = true; // discard the front at positive X and Y
+    CHECK_FALSE(scene.pick());
+    scene.camera.far_plane = 11.f;
+    CHECK(scene.pick());
+}

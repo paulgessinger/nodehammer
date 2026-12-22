@@ -51,7 +51,8 @@ class Scene : public semantic::GeometryCatalogs {
     /// on a loaded scene to avoid colliding with — and overwriting — them.
     void reseedIdCounters();
 
-    /// BFS pass: compose parent × local to set worldTransform on every node.
+    /// Check the reachable tree before updating any transforms or paths.
+    /// Compose parent × local to set worldTransform on every reachable node.
     void computeWorldTransforms();
 
     /// BFS pass: build originalPath from root for every reachable node.
@@ -65,8 +66,8 @@ class Scene : public semantic::GeometryCatalogs {
     /// BFS traversal from root; calls fn(const expanded::Node &) for every reachable node.
     /// Guards on both a missing id and a repeat visit, so a dangling child id is
     /// skipped rather than throwing from inside the traversal and a cycle
-    /// terminates rather than looping forever. Matches the guards in
-    /// `reachableNodes` (src/selection/selector.cpp).
+    /// terminates rather than looping forever. This traversal is best-effort;
+    /// use checkedReachableNodes for passes that require a tree.
     template <typename Fn> void visitBFS(Fn &&fn) const {
         if (nodes.empty() || !nodes.contains(rootId)) {
             return;

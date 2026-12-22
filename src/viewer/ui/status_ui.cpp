@@ -14,7 +14,9 @@ void renderStatusWindow(bool *open, const ViewerUiContext &ctx, const UiActions 
         return;
     }
 
-    if (!ctx.has_scene) {
+    // A visible event can be interactive while its detector still needs a
+    // second root or has failed to build. Keep the project guidance visible.
+    if (!ctx.has_scene || (!ctx.has_detector && !ctx.scene_uploaded)) {
         bool show_drag_hint = true;
         if (ctx.project != nullptr) {
             if (ctx.project->status() == ProjectFsStatus::Error) {

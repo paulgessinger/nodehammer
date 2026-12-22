@@ -1,0 +1,292 @@
+#include <viewer/event_render_data.hpp>
+
+#include "event/event_data.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
+
+namespace nodehammer::viewer {
+namespace {
+
+using namespace nodehammer::detail;
+using Point = glm::dvec3;
+constexpr Point kZ{0., 0., 1.};
+
+Point point(const Vec3 &p) { return {p[0], p[1], p[2]}; }
+
+Point unit(Point v) {
+    const double scale = std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)});
+    return scale > 0 ? glm::normalize(v / scale) : kZ;
+}
+
+Point direction(const EventDirection &d) {
+    const double phi = d.phi.value();
+    if (d.theta) {
+        const double r = std::sin(*d.theta);
+        return {r * std::cos(phi), r * std::sin(phi), std::cos(*d.theta)};
+    }
+    const double eta = d.eta.value();
+    const double r = 1. / std::cosh(eta);
+    return {r * std::cos(phi), r * std::sin(phi), std::tanh(eta)};
+}
+
+// Rotate +Z to the supplied normal along the shortest arc. The -Z pole
+// uses a half-turn about Y, as specified by CaloPlane.
+glm::dmat3 basis(Point n) {
+    const double r = std::hypot(n.x, n.y);
+    if (r == 0.) {
+        const double sign = n.z < 0. ? -1. : 1.;
+        return {{sign, 0., 0.}, {0., 1., 0.}, {0., 0., sign}};
+    }
+    const double x = n.x / r, y = n.y / r;
+    const double xy = x * y * (n.z - 1.);
+    return {{y * y + n.z * x * x, xy, -n.x}, {xy, x * x + n.z * y * y, -n.y}, n};
+}
+
+// The detector envelope is a display convention for angular data only.
+Point project(Point n, const CaloDisplay &display, const EventDisplayOptions &opt) {
+    if (display.z && n.z != 0.) {
+        return n * (*display.z / n.z);
+    }
+    if (display.radius) {
+        return n * *display.radius;
+    }
+    const double r = std::hypot(n.x, n.y);
+    const double barrel = r > 0. ? opt.barrel_radius / r : std::numeric_limits<double>::infinity();
+    const double endcap =
+        n.z != 0. ? opt.endcap_z / std::abs(n.z) : std::numeric_limits<double>::infinity();
+    return n * std::min(barrel, endcap);
+}
+
+struct Builder {
+    EventRenderData data;
+    const EventDisplayOptions &opt;
+    std::size_t row{};
+
+    void add(EventShape shape, Point center, Point size, const glm::dmat3 &axes = glm::dmat3{1.},
+             double energy = 0.) {
+        // A finite measurement may still be outside the float GPU domain.
+        // Keep its source row but never let it corrupt the camera bounds.
+        if (!(size.x > 0. && size.y > 0. && size.z > 0.)) {
+            return;
+        }
+        center *= opt.world_scale;
+        size *= opt.world_scale;
+        // Leave headroom for squared lengths in the camera and picker.
+        constexpr double limit = 1.e18;
+        if (!glm::all(glm::lessThan(glm::abs(center) + size, Point{limit})) ||
+            !glm::all(glm::greaterThan(size, Point{std::numeric_limits<float>::min()})) ||
+            std::abs(energy) > std::numeric_limits<float>::max()) {
+            return;
+        }
+        const glm::mat4 transform{glm::vec4(axes[0] * size.x, 0.), glm::vec4(axes[1] * size.y, 0.),
+                                  glm::vec4(axes[2] * size.z, 0.), glm::vec4(center, 1.)};
+        const glm::vec3 half = 0.5f * glm::vec3(glm::abs(transform[0]) + glm::abs(transform[1]) +
+                                                glm::abs(transform[2]));
+        const glm::vec3 mid{transform[3]};
+        if (data.instance_count == 0) {
+            data.min = mid - half;
+            data.max = mid + half;
+        } else {
+            data.min = glm::min(data.min, mid - half);
+            data.max = glm::max(data.max, mid + half);
+        }
+        ++data.instance_count;
+        auto &layer = data.layers.back();
+        auto &batches = layer.batches;
+        auto it = std::find_if(batches.begin(), batches.end(),
+                               [shape](const auto &b) { return b.shape == shape; });
+        if (it == batches.end()) {
+            batches.push_back({shape, {}});
+            it = batches.end() - 1;
+            if (batches.size() == 1) {
+                it->instances.reserve(layer.rows);
+            }
+        }
+        it->instances.push_back({transform, row, static_cast<float>(energy)});
+    }
+
+    void segment(Point a, Point b, double width) {
+        const Point delta = b - a;
+        const double length = glm::length(delta);
+        if (length > 0.) {
+            add(EventShape::Cylinder, (a + b) * 0.5, {width, width, length}, basis(delta / length));
+        }
+    }
+
+    void draw(const EventHit &hit) {
+        if (const auto *p = std::get_if<Vec3>(&hit.shape)) {
+            add(EventShape::Sphere, point(*p), Point{opt.hit_diameter});
+        } else if (const auto *line = std::get_if<EventSegment>(&hit.shape)) {
+            segment(point(line->start), point(line->end), opt.hit_diameter * 0.5);
+        } else if (const auto *box = std::get_if<EventBox>(&hit.shape)) {
+            add(EventShape::Box, point(box->center), point(box->dimensions));
+        }
+    }
+
+    void draw(const EventVertex &v) {
+        add(EventShape::Sphere, point(v.position), Point{opt.hit_diameter * 1.8});
+    }
+
+    void draw(const EventTrack &track) {
+        const auto &path = track.trajectory;
+        if (path.size() >= 2) {
+            for (std::size_t i = 1; i < path.size(); ++i) {
+                segment(point(path[i - 1]), point(path[i]), opt.track_diameter);
+            }
+            return;
+        }
+        // Isolated positions are markers. A pivot, a channel ID or a list of
+        // associated hits cannot substitute for a sampled trajectory.
+        const auto mark = [&](const Vec3 &p) {
+            add(EventShape::Sphere, point(p), Point{opt.track_diameter * 1.6});
+        };
+        if (!path.empty()) {
+            mark(path.front());
+        } else if (auto *p = std::get_if<TrackParameters>(&track.reference)) {
+            mark(p->position);
+        }
+        if (track.states) {
+            for (const auto &state : *track.states) {
+                if (auto *p = std::get_if<TrackParameters>(&state.parameters)) {
+                    mark(p->position);
+                }
+            }
+        }
+    }
+
+    template <typename T> void tower(const T &t, double default_side) {
+        if (!t.position && !t.direction.phi) {
+            return;
+        }
+        Point axis = t.direction.phi ? direction(t.direction) : unit(point(*t.position));
+        const Point anchor = t.position ? point(*t.position) : project(axis, t.display, opt);
+        if constexpr (std::is_same_v<T, EventCaloCluster>) {
+            if (t.intrinsicTheta && t.intrinsicPhi) {
+                axis = direction({.phi = t.intrinsicPhi, .theta = t.intrinsicTheta});
+            }
+        }
+        const double side = t.display.side.value_or(default_side);
+        const double length =
+            t.display.length.value_or(std::max(side, std::abs(t.energy) * opt.length_per_gev));
+        add(EventShape::Box, anchor, {side, side, length}, basis(axis), t.energy);
+    }
+
+    void draw(const EventCaloDeposit &t) { tower(t, opt.cell_side); }
+    void draw(const EventCaloCluster &t) { tower(t, opt.cluster_side); }
+
+    void draw(const EventIrregularCell &cell) {
+        // Conservative envelope until the renderer accepts arbitrary cell meshes.
+        auto lo = point(cell.corners.front()), hi = lo;
+        for (const auto &corner : cell.corners) {
+            lo = glm::min(lo, point(corner));
+            hi = glm::max(hi, point(corner));
+        }
+        add(EventShape::Box, (hi + lo) * 0.5, hi - lo, glm::dmat3{1.}, cell.energy.value_or(0.));
+    }
+
+    void draw(const EventJet &jet) {
+        const Point origin{jet.originX.value_or(0.), jet.originY.value_or(0.),
+                           jet.originZ.value_or(0.)};
+        const auto axis = direction(jet.direction);
+        const double length = glm::length(project(axis, {}, opt)) * 0.85;
+        add(EventShape::Cone, origin + axis * (0.5 * length),
+            {0.18 * length, 0.18 * length, length}, basis(axis), jet.energy.value_or(0.));
+    }
+
+    template <class C>
+    void collections(const std::vector<C> &items, EventKind kind, glm::vec3 color) {
+        const bool cells = kind == EventKind::Cell || kind == EventKind::PlanarCell ||
+                           kind == EventKind::IrregularCell;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const auto &item = items[i];
+            auto &layer = data.layers.emplace_back();
+            layer.name = item.name;
+            layer.kind = kind;
+            layer.collection = i;
+            layer.color = color;
+            layer.has_energy = cells || kind == EventKind::Cluster;
+            layer.energy_cut = cells ? opt.cell_cut : 0.f;
+            auto append = [&](const auto &rows, auto emit) {
+                layer.rows = rows.size();
+                for (row = 0; row < rows.size(); ++row) {
+                    const auto before = data.instance_count;
+                    emit(rows[row]);
+                    if (before != data.instance_count) {
+                        ++layer.drawable_rows;
+                    }
+                }
+            };
+            if constexpr (std::is_same_v<C, EventCaloPlane>) {
+                const auto axes = basis(unit(point(item.normal)));
+                append(item.cells, [&](const auto &cell) {
+                    const double side = cell.cellSize;
+                    const double length =
+                        std::max(side, std::abs(cell.energy) * opt.length_per_gev);
+                    const Point center = axes * Point{cell.position[0], cell.position[1],
+                                                      item.distance + 0.5 * length};
+                    add(EventShape::Box, center, {side, side, length}, axes, cell.energy);
+                });
+            } else {
+                append(item.rows, [&](const auto &entry) { draw(entry); });
+            }
+        }
+    }
+};
+
+} // namespace
+
+EventRenderData prepareEvent(const EventScene &event, const EventDisplayOptions &options) {
+    if (!event.valid()) {
+        throw std::invalid_argument("Cannot prepare an empty event handle");
+    }
+    for (const auto scale : {options.world_scale, options.barrel_radius, options.endcap_z,
+                             options.hit_diameter, options.track_diameter, options.cell_side,
+                             options.cluster_side, options.length_per_gev}) {
+        if (!(scale > 0.f) || !std::isfinite(scale)) {
+            throw std::invalid_argument("Event display scales must be finite and positive");
+        }
+    }
+    if (!std::isfinite(options.cell_cut) || options.cell_cut < 0.f) {
+        throw std::invalid_argument("Event energy cut must be finite and non-negative");
+    }
+    Builder builder{{}, options};
+    builder.data.source = event;
+    const auto &src = nodehammer::detail::EventAccess::get(event);
+    builder.collections(src.hits, EventKind::Hit, {0.2f, 0.95f, 1.f});
+    builder.collections(src.tracks, EventKind::Track, {1.f, 0.72f, 0.08f});
+    builder.collections(src.vertices, EventKind::Vertex, {1.f, 0.24f, 0.48f});
+    builder.collections(src.caloCells, EventKind::Cell, {1.f, 0.39f, 0.08f});
+    builder.collections(src.planarCaloCells, EventKind::PlanarCell, {0.9f, 0.5f, 0.12f});
+    builder.collections(src.irregularCaloCells, EventKind::IrregularCell, {0.94f, 0.52f, 0.25f});
+    builder.collections(src.caloClusters, EventKind::Cluster, {1.f, 0.1f, 0.34f});
+    builder.collections(src.jets, EventKind::Jet, {0.48f, 0.28f, 1.f});
+    return std::move(builder.data);
+}
+
+const char *eventKindName(EventKind kind) {
+    switch (kind) {
+    case EventKind::Hit:
+        return "Hits";
+    case EventKind::Track:
+        return "Tracks";
+    case EventKind::Vertex:
+        return "Vertices";
+    case EventKind::Cell:
+        return "Cells";
+    case EventKind::Cluster:
+        return "Clusters";
+    case EventKind::PlanarCell:
+        return "Planar cells";
+    case EventKind::IrregularCell:
+        return "Irregular cells";
+    case EventKind::Jet:
+        return "Jets";
+    }
+    return "Unknown";
+}
+
+} // namespace nodehammer::viewer

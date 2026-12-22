@@ -1,0 +1,32 @@
+# CMS 2018 pixel endcap ring Booleans and mirrored barrel crystals.
+hoist_orphans = true
+
+[[selection_rules]]
+drop_if = 'name ~= "*"'
+
+[[selection_rules]]
+keep_if = 'volume ~= "PixelForwardInnerDiskOuterRing*" || volume ~= "EBRY_01*"'
+
+[materials.pixel]
+base_color = "#EFA443"
+
+[materials.crystal]
+base_color = "#4095BC"
+
+[[rules]]
+match = 'volume ~= "PixelForwardInnerDiskOuterRing*"'
+material = "pixel"
+
+[[rules]]
+match = 'volume ~= "EBRY_01*"'
+material = "crystal"
+
+[[rules]]
+match = 'volume ~= "OCMS*"'
+[rules.tessellation]
+skip_geometry = true
+
+[[rules]]
+[rules.tessellation]
+fallback = "fail"
+max_segments_circle = 32

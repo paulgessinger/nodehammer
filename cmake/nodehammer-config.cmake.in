@@ -2,10 +2,9 @@
 
 set(nodehammer_FOUND TRUE)
 unset(nodehammer_NOT_FOUND_MESSAGE)
-set(nodehammer_Ingest_FOUND FALSE)
-set(nodehammer_Shared_FOUND FALSE)
 set(_nh_available "")
-foreach(_nh_component Ingest Shared)
+foreach(_nh_component Connector Shared)
+    set(nodehammer_${_nh_component}_FOUND FALSE)
     string(TOLOWER "${_nh_component}" _nh_suffix)
     if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/nodehammer-${_nh_suffix}-targets.cmake")
         list(APPEND _nh_available ${_nh_component})
@@ -25,21 +24,11 @@ foreach(_nh_component IN LISTS _nh_requested)
             "Component '${_nh_component}' is not installed. Available: ${_nh_available}. ")
         continue()
     endif()
-    if(_nh_component STREQUAL "Ingest")
-        # Both libraries absorb implementation archives. Experiment backends
-        # remain runtime dependencies; consumers need no CMake dependency lookup.
-        include("${CMAKE_CURRENT_LIST_DIR}/nodehammer-ingest-targets.cmake")
-        set(nodehammer_Ingest_FOUND TRUE)
-    elseif(_nh_component STREQUAL "Shared")
-        # The full shared library absorbs implementation archives. Enabled
-        # shared backends remain runtime dependencies, not CMake dependencies.
-        include("${CMAKE_CURRENT_LIST_DIR}/nodehammer-shared-targets.cmake")
-        set(nodehammer_Shared_FOUND TRUE)
-        # Preserve the previously installed shared target spelling.
-        if(NOT TARGET nodehammer::nodehammer)
-            add_library(nodehammer::nodehammer ALIAS nodehammer::shared)
-        endif()
-    endif()
+    # Both libraries absorb implementation archives. Experiment backends
+    # remain runtime dependencies and require no CMake dependency lookup.
+    string(TOLOWER "${_nh_component}" _nh_suffix)
+    include("${CMAKE_CURRENT_LIST_DIR}/nodehammer-${_nh_suffix}-targets.cmake")
+    set(nodehammer_${_nh_component}_FOUND TRUE)
 endforeach()
 
 unset(_nh_available)
@@ -78,7 +67,7 @@ unset(_nh_suffix)
 # positive here blocks a consumer outright, which is worse than the failure the
 # check exists to make legible.
 set(_nh_runtime_file "${CMAKE_CURRENT_LIST_DIR}/nodehammer-runtime.txt")
-if((nodehammer_Ingest_FOUND OR nodehammer_Shared_FOUND) AND MSVC AND CMAKE_BUILD_TYPE AND EXISTS "${_nh_runtime_file}")
+if((nodehammer_Connector_FOUND OR nodehammer_Shared_FOUND) AND MSVC AND CMAKE_BUILD_TYPE AND EXISTS "${_nh_runtime_file}")
     file(READ "${_nh_runtime_file}" _nh_lib_runtime)
     string(STRIP "${_nh_lib_runtime}" _nh_lib_runtime)
 

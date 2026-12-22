@@ -298,6 +298,31 @@ TEST_CASE("SelectionEngine: prune throws NH0401 when the rules drop the root",
     }
 }
 
+TEST_CASE("SelectionEngine rejects malformed reachable trees before pruning",
+          "[selection][selector][topology]") {
+    auto [scene, rootId, trackerId, sensorId] = makeThreeLevelScene();
+    SECTION("child cycle") { scene.nodes.at(sensorId).children.push_back(rootId); }
+    SECTION("dangling parent") { scene.nodes.at(sensorId).parentId = ir::expanded::NodeId{99}; }
+    SECTION("dropped parent points to itself") { scene.nodes.at(trackerId).parentId = trackerId; }
+    SelectionRule dropTracker;
+    dropTracker.action = SelectionAction::DropIf;
+    dropTracker.predicate = PredicateExpr{NameGlobPredicate{"tracker"}};
+    const auto parent = scene.nodes.at(sensorId).parentId;
+    for (const bool hoist : {false, true}) {
+        SelectionEngine engine{{dropTracker}, hoist};
+        REQUIRE_THROWS_AS(engine.dryRun(scene), Error);
+        try {
+            (void)engine.prune(scene);
+            FAIL("expected invalid node tree");
+        } catch (const Error &e) {
+            REQUIRE(e.code() == codes::kFatalInvalidNodeTree);
+        }
+        CHECK(scene.nodes.size() == 3);
+        CHECK(scene.nodes.at(sensorId).parentId == parent);
+        CHECK(scene.nodes.at(rootId).children.size() == 1);
+    }
+}
+
 TEST_CASE("SelectionEngine: prune produces structurally sound scene", "[selection][selector]") {
     auto [scene, rootId, trackerId, sensorId] = makeThreeLevelScene();
 
@@ -543,6 +568,23 @@ TEST_CASE("SelectionEngine hoist: no kept ancestor falls back to root",
     REQUIRE(t.x == Catch::Approx(8.0));
     REQUIRE(t.y == Catch::Approx(0.0));
     REQUIRE(t.z == Catch::Approx(0.0));
+}
+
+TEST_CASE("SelectionEngine hoists across consecutive dropped ancestors",
+          "[selection][selector][hoist][topology]") {
+    auto scene = makeLinearScene({"root", "kept", "drop1", "drop2", "sensor"},
+                                 {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {3, 0, 0}, {4, 0, 0}});
+    SelectionRule drop;
+    drop.action = SelectionAction::DropIf;
+    drop.predicate = PredicateExpr{NameGlobPredicate{"drop*"}};
+    SelectionEngine engine{{drop}, true};
+    REQUIRE(engine.prune(scene).empty());
+    REQUIRE(scene.nodes.size() == 3);
+    const auto kept = scene.nodes.at(scene.rootId).children.at(0);
+    const auto &sensor = scene.nodes.at(scene.nodes.at(kept).children.at(0));
+    CHECK(sensor.parentId == kept);
+    CHECK(sensor.localTransform[3].x == Catch::Approx(9.0));
+    CHECK(sensor.originalPath == "/root/kept/drop1/drop2/sensor");
 }
 
 TEST_CASE("SelectionEngine hoist: subtree of hoisted node is preserved",

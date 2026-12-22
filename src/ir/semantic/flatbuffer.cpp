@@ -18,6 +18,9 @@
 namespace nodehammer::ir::semantic {
 namespace {
 namespace fbs = nodehammer::shared_fbs;
+constexpr uint64_t kParametricShapes = 1;
+constexpr uint64_t kCutTubes = 2;
+constexpr uint64_t kSupportedFeatures = kParametricShapes | kCutTubes;
 struct TransformPoolBuild {
     std::vector<double> values;
     std::map<std::array<uint64_t, 16>, uint32_t> indices;
@@ -66,6 +69,14 @@ ShapeOffsetResult serializeShapeVariant(flatbuffers::FlatBufferBuilder &builder,
                 auto o =
                     fbs::CreateTubeShape(builder, s.rMin, s.rMax, s.dz, s.phiStart, s.phiDelta);
                 return {fbs::ShapeData_TubeShape, o.Union()};
+            },
+            [&](const semantic::CutTubeShape &s) -> ShapeOffsetResult {
+                const auto &t = s.tube;
+                const auto tube =
+                    fbs::CreateTubeShape(builder, t.rMin, t.rMax, t.dz, t.phiStart, t.phiDelta);
+                const fbs::DVec3 low(s.low.x, s.low.y, s.low.z), high(s.high.x, s.high.y, s.high.z);
+                return {fbs::ShapeData_CutTubeShape,
+                        fbs::CreateCutTubeShape(builder, tube, &low, &high).Union()};
             },
             [&](const semantic::ConeShape &s) -> ShapeOffsetResult {
                 auto o = fbs::CreateConeShape(builder, s.rMin1, s.rMax1, s.rMin2, s.rMax2, s.dz,
@@ -177,6 +188,15 @@ semantic::ShapeVariant deserializeShapeVariant(fbs::ShapeData type, const void *
     case fbs::ShapeData_TubeShape: {
         const auto *s = static_cast<const fbs::TubeShape *>(data);
         return semantic::TubeShape{s->r_min(), s->r_max(), s->dz(), s->phi_start(), s->phi_delta()};
+    }
+    case fbs::ShapeData_CutTubeShape: {
+        const auto *cut = static_cast<const fbs::CutTubeShape *>(data);
+        const auto *t = cut->tube();
+        const auto normal = [](const fbs::DVec3 *v) { return glm::dvec3(v->x(), v->y(), v->z()); };
+        return semantic::CutTubeShape{
+            {t->r_min(), t->r_max(), t->dz(), t->phi_start(), t->phi_delta()},
+            normal(cut->low()),
+            normal(cut->high())};
     }
     case fbs::ShapeData_ConeShape: {
         const auto *s = static_cast<const fbs::ConeShape *>(data);
@@ -717,8 +737,11 @@ std::vector<std::byte> sceneToBytes(const Scene &geometry) {
     uint64_t features = 0;
     for (const auto &[id, shape] : scene.shapes) {
         if (std::holds_alternative<ExtrudedShape>(shape.data) ||
-            std::holds_alternative<GenericTrapShape>(shape.data))
-            features |= 1;
+            std::holds_alternative<GenericTrapShape>(shape.data)) {
+            features |= kParametricShapes;
+        } else if (std::holds_alternative<CutTubeShape>(shape.data)) {
+            features |= kCutTubes;
+        }
     }
     auto result = fbs::CreateSharedGeometry(b, 6, features, sourceFile, root, count, tf, mats, sh,
                                             columns.volumes, columns.metadata, columns.strings);
@@ -727,25 +750,29 @@ std::vector<std::byte> sceneToBytes(const Scene &geometry) {
     return {begin, begin + b.GetSize()};
 }
 
+std::vector<std::byte> decompressFlatbuffer(std::span<const std::byte> bytes) {
+    const auto size = ZSTD_getFrameContentSize(bytes.data(), bytes.size());
+    if (size == ZSTD_CONTENTSIZE_UNKNOWN || size == ZSTD_CONTENTSIZE_ERROR ||
+        size >= FLATBUFFERS_MAX_BUFFER_SIZE) {
+        throw std::runtime_error("NHB: invalid or oversized zstd frame");
+    }
+    const auto compressedSize = ZSTD_findFrameCompressedSize(bytes.data(), bytes.size());
+    if (ZSTD_isError(compressedSize) || compressedSize != bytes.size()) {
+        throw std::runtime_error("NHB: truncated or trailing compressed data");
+    }
+    return detail::zstd_io::decompress(bytes);
+}
+
 Scene sceneFromBytes(std::span<const std::byte> bytes) {
     std::vector<std::byte> decompressed;
     if (detail::zstd_io::isCompressed(bytes)) {
-        // Refuse oversized frames before allocating. NHS9 remains one FlatBuffer.
-        const auto size = ZSTD_getFrameContentSize(bytes.data(), bytes.size());
-        if (size == ZSTD_CONTENTSIZE_UNKNOWN || size == ZSTD_CONTENTSIZE_ERROR ||
-            size >= FLATBUFFERS_MAX_BUFFER_SIZE)
-            throw std::runtime_error("NHB: invalid or oversized zstd frame");
-        const auto compressedSize = ZSTD_findFrameCompressedSize(bytes.data(), bytes.size());
-        if (ZSTD_isError(compressedSize) || compressedSize != bytes.size())
-            throw std::runtime_error("NHB: truncated or trailing compressed data");
-        decompressed = detail::zstd_io::decompress(bytes);
+        decompressed = decompressFlatbuffer(bytes);
         bytes = decompressed;
     }
     if (bytes.size() < 8 || bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE)
         throw std::runtime_error("NHB: invalid FlatBuffer size");
     if (std::memcmp(bytes.data() + 4, "NHS8", 4) == 0) {
         auto legacy = legacy::nhs8::semanticSceneFromBytes(bytes);
-        legacy.computeWorldTransforms();
         legacy.computeOriginalPaths();
         return fromExpanded(legacy);
     }
@@ -760,7 +787,7 @@ Scene sceneFromBytes(std::span<const std::byte> bytes) {
     if (!fbs::VerifySharedGeometryBuffer(verifier))
         throw std::runtime_error("NHS9: invalid FlatBuffer");
     const auto *fb = fbs::GetSharedGeometry(bytes.data());
-    if (fb->schema_version() != 6 || (fb->required_features() & ~uint64_t{1}) != 0)
+    if (fb->schema_version() != 6 || (fb->required_features() & ~kSupportedFeatures) != 0)
         throw std::runtime_error("NHS9: unsupported schema version or required features");
     if (fb->transforms()->size() % 16)
         throw std::runtime_error("NHS9: malformed transform pool");

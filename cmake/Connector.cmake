@@ -4,15 +4,24 @@ configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/include/nodehammer/version.hpp.in
     ${CMAKE_CURRENT_BINARY_DIR}/include/nodehammer/version.hpp @ONLY)
 
-# Expose only ingestion headers to source consumers, matching the minimal install.
-foreach(_nh_header semantic_scene.hpp nhb.hpp diagnostics.hpp visibility.hpp)
-    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/include/nodehammer/${_nh_header}"
-        "${CMAKE_CURRENT_BINARY_DIR}/include/nodehammer/${_nh_header}" COPYONLY)
+# Source and installed consumers see the same public headers. Backend headers
+# are selected separately by PublicBackendHeaders.cmake.
+set(NH_CONNECTOR_HEADERS
+    include/nodehammer/diagnostics.hpp
+    include/nodehammer/edm4hep_json.hpp
+    include/nodehammer/event_builder.hpp
+    include/nodehammer/event_scene.hpp
+    include/nodehammer/phoenix_json.hpp
+    include/nodehammer/visibility.hpp
+    include/nodehammer/semantic_scene.hpp
+    include/nodehammer/nhb.hpp)
+foreach(_nh_header IN LISTS NH_CONNECTOR_HEADERS)
+    configure_file("${_nh_header}" "${CMAKE_CURRENT_BINARY_DIR}/${_nh_header}" COPYONLY)
 endforeach()
 
-set(NH_INGEST_SOURCES
-    src/version.cpp
-    src/api/diagnostics.cpp
+# Portable codecs are also compiled for the full library and WebAssembly.
+# Keep experiment adapters separate so those dependencies stay opt-in.
+set(NH_GEOMETRY_SOURCES
     src/api/semantic_scene.cpp
     src/ir/expanded/scene.cpp
     src/ir/semantic/flatbuffer.cpp
@@ -21,29 +30,40 @@ set(NH_INGEST_SOURCES
     src/ir/semantic/scene.cpp
     src/ir/expanded/conversion.cpp
     src/ir/legacy/nhs8.cpp
+    src/ir/fb/semantic/exporter.cpp
     src/ir/fb/semantic/importer.cpp
 )
-set(NH_INGEST_BACKEND_DEPS "")
-set(NH_INGEST_DEFINES "")
+set(NH_EVENT_SOURCES
+    src/event/edm4hep_json.cpp
+    src/event/event_builder.cpp
+    src/event/event_json.cpp
+    src/event/phoenix_json.cpp)
+set(NH_CONNECTOR_SOURCES
+    src/version.cpp
+    src/api/diagnostics.cpp
+    ${NH_EVENT_SOURCES}
+    ${NH_GEOMETRY_SOURCES})
+set(NH_CONNECTOR_BACKEND_DEPS "")
+set(NH_CONNECTOR_DEFINES "")
 if(NODEHAMMER_WITH_TGEO)
     if(NOT TARGET ROOT::Geom)
         find_package(ROOT REQUIRED COMPONENTS Geom)
     endif()
-    list(APPEND NH_INGEST_SOURCES
+    list(APPEND NH_CONNECTOR_SOURCES
         src/ir/tgeo/semantic/shared_importer.cpp
         src/ir/tgeo/semantic/importer.cpp
         src/ir/tgeo/semantic/shape_dispatch.cpp)
-    list(APPEND NH_INGEST_BACKEND_DEPS ROOT::Geom)
-    list(APPEND NH_INGEST_DEFINES NH_WITH_TGEO=1)
+    list(APPEND NH_CONNECTOR_BACKEND_DEPS ROOT::Geom)
+    list(APPEND NH_CONNECTOR_DEFINES NH_WITH_TGEO=1)
 endif()
 if(NODEHAMMER_WITH_DD4HEP)
     if(NOT TARGET DD4hep::DDCore)
         find_package(DD4hep REQUIRED)
     endif()
-    list(APPEND NH_INGEST_SOURCES src/ir/dd4hep/semantic/importer.cpp
+    list(APPEND NH_CONNECTOR_SOURCES src/ir/dd4hep/semantic/importer.cpp
         src/ir/dd4hep/semantic/shared_importer.cpp)
-    list(APPEND NH_INGEST_BACKEND_DEPS DD4hep::DDCore)
-    list(APPEND NH_INGEST_DEFINES NH_WITH_DD4HEP=1)
+    list(APPEND NH_CONNECTOR_BACKEND_DEPS DD4hep::DDCore)
+    list(APPEND NH_CONNECTOR_DEFINES NH_WITH_DD4HEP=1)
 endif()
 
 if(NODEHAMMER_WITH_GEOMODEL)
@@ -52,37 +72,37 @@ if(NODEHAMMER_WITH_GEOMODEL)
     endif()
     include(${CMAKE_CURRENT_LIST_DIR}/GeoModel.cmake)
     nh_geomodel_dependency()
-    list(APPEND NH_INGEST_SOURCES src/ir/geomodel/semantic/importer.cpp)
-    list(APPEND NH_INGEST_BACKEND_DEPS GeoModelIO::GeoModelRead)
-    list(APPEND NH_INGEST_DEFINES NH_WITH_GEOMODEL=1)
+    list(APPEND NH_CONNECTOR_SOURCES src/ir/geomodel/semantic/importer.cpp)
+    list(APPEND NH_CONNECTOR_BACKEND_DEPS GeoModelCore::GeoModelKernel)
+    list(APPEND NH_CONNECTOR_DEFINES NH_WITH_GEOMODEL=1)
 endif()
 
 set(NH_FBS_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated/flatbuffers)
 if(TARGET flatbuffers::flatc)
-    set(NH_INGEST_FLATC flatbuffers::flatc)
+    set(NH_CONNECTOR_FLATC flatbuffers::flatc)
 elseif(TARGET flatc AND NOT CMAKE_CROSSCOMPILING)
-    set(NH_INGEST_FLATC flatc)
+    set(NH_CONNECTOR_FLATC flatc)
 else()
-    find_program(NH_INGEST_FLATC_EXE flatc REQUIRED)
-    set(NH_INGEST_FLATC "${NH_INGEST_FLATC_EXE}")
+    find_program(NH_CONNECTOR_FLATC_EXE flatc REQUIRED)
+    set(NH_CONNECTOR_FLATC "${NH_CONNECTOR_FLATC_EXE}")
 endif()
 set(NH_SEMANTIC_GENERATED ${NH_FBS_GENERATED_DIR}/semantic_generated.h)
 add_custom_command(OUTPUT ${NH_SEMANTIC_GENERATED}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${NH_FBS_GENERATED_DIR}
-    COMMAND ${NH_INGEST_FLATC} --cpp -o ${NH_FBS_GENERATED_DIR}
+    COMMAND ${NH_CONNECTOR_FLATC} --cpp -o ${NH_FBS_GENERATED_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}/schemas/semantic.fbs
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/schemas/semantic.fbs ${NH_INGEST_FLATC}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/schemas/semantic.fbs ${NH_CONNECTOR_FLATC}
     VERBATIM)
 set(NH_SHARED_GENERATED ${NH_FBS_GENERATED_DIR}/shared_generated.h)
 add_custom_command(OUTPUT ${NH_SHARED_GENERATED}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${NH_FBS_GENERATED_DIR}
-    COMMAND ${NH_INGEST_FLATC} --cpp -o ${NH_FBS_GENERATED_DIR}
+    COMMAND ${NH_CONNECTOR_FLATC} --cpp -o ${NH_FBS_GENERATED_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}/schemas/shared.fbs
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/schemas/shared.fbs ${NH_INGEST_FLATC}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/schemas/shared.fbs ${NH_CONNECTOR_FLATC}
     VERBATIM)
 add_custom_target(nodehammer_semantic_generate DEPENDS ${NH_SEMANTIC_GENERATED} ${NH_SHARED_GENERATED})
 
-# ROOT-facing adapters and tests share the ingestion language boundary. Do not
+# ROOT-facing adapters and tests share the connector language boundary. Do not
 # link nodehammer_lib here: its C++23 interface requirement would raise the floor.
 function(nh_backend_objects target)
     add_library(${target} OBJECT EXCLUDE_FROM_ALL ${ARGN})
@@ -101,77 +121,73 @@ function(nh_backend_objects target)
     # definitions supplied by the embedding project). The object consumers
     # declare their own link dependencies, so these stay implementation-only.
     target_link_libraries(${target} PRIVATE glm::glm
-        unordered_dense::unordered_dense zstd::libzstd_static ${NH_INGEST_BACKEND_DEPS})
+        unordered_dense::unordered_dense zstd::libzstd_static ${NH_CONNECTOR_BACKEND_DEPS})
     # Generated codecs only need FlatBuffers headers, not its parser archive.
     target_include_directories(${target} SYSTEM PRIVATE
         "$<TARGET_PROPERTY:flatbuffers::flatbuffers,INTERFACE_INCLUDE_DIRECTORIES>")
     target_compile_definitions(${target} PRIVATE
         "$<TARGET_PROPERTY:flatbuffers::flatbuffers,INTERFACE_COMPILE_DEFINITIONS>")
-    target_compile_definitions(${target} PRIVATE ${NH_INGEST_DEFINES})
+    target_compile_definitions(${target} PRIVATE ${NH_CONNECTOR_DEFINES})
     nh_set_compiler_options(${target})
     nh_set_visibility(${target})
 endfunction()
 
-function(nh_ingest_objects target)
-    nh_backend_objects(${target} ${NH_INGEST_SOURCES})
+function(nh_connector_objects target)
+    nh_backend_objects(${target} ${NH_CONNECTOR_SOURCES})
+    target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json)
 endfunction()
 
-nh_ingest_objects(nodehammer_ingest_objs)
+nh_connector_objects(nodehammer_connector_objs)
 if(WIN32 OR EMSCRIPTEN)
-    target_compile_definitions(nodehammer_ingest_objs PRIVATE NH_STATIC)
+    target_compile_definitions(nodehammer_connector_objs PRIVATE NH_STATIC)
 endif()
-set(NH_INGEST_SHARED_OBJECTS nodehammer_ingest_objs)
+set(NH_CONNECTOR_SHARED_OBJECTS nodehammer_connector_objs)
 if(WIN32 AND NOT EMSCRIPTEN)
-    nh_ingest_objects(nodehammer_ingest_shared_objs)
-    target_compile_definitions(nodehammer_ingest_shared_objs PRIVATE NH_EXPORTS)
-    set(NH_INGEST_SHARED_OBJECTS nodehammer_ingest_shared_objs)
+    nh_connector_objects(nodehammer_connector_shared_objs)
+    target_compile_definitions(nodehammer_connector_shared_objs PRIVATE NH_EXPORTS)
+    set(NH_CONNECTOR_SHARED_OBJECTS nodehammer_connector_shared_objs)
 endif()
 
 # The full libraries consume the objects directly; none depends on this DSO.
 # Emscripten only uses those objects in its statically linked modules.
 if(NOT EMSCRIPTEN)
-    add_library(nodehammer_ingest SHARED EXCLUDE_FROM_ALL
-        $<TARGET_OBJECTS:${NH_INGEST_SHARED_OBJECTS}>)
-    add_library(nodehammer::ingest ALIAS nodehammer_ingest)
-    nh_set_compiler_options(nodehammer_ingest)
-    nh_set_visibility(nodehammer_ingest)
-    if(NODEHAMMER_INGEST_ONLY OR NODEHAMMER_BUILD_SHARED)
-        set_property(TARGET nodehammer_ingest PROPERTY EXCLUDE_FROM_ALL OFF)
+    add_library(nodehammer_connector SHARED EXCLUDE_FROM_ALL
+        $<TARGET_OBJECTS:${NH_CONNECTOR_SHARED_OBJECTS}>)
+    add_library(nodehammer::connector ALIAS nodehammer_connector)
+    nh_set_compiler_options(nodehammer_connector)
+    nh_set_visibility(nodehammer_connector)
+    if(NODEHAMMER_CONNECTOR_ONLY OR NODEHAMMER_BUILD_SHARED)
+        set_property(TARGET nodehammer_connector PROPERTY EXCLUDE_FROM_ALL OFF)
     endif()
-    set_target_properties(nodehammer_ingest PROPERTIES
-        EXPORT_NAME ingest VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}
+    set_target_properties(nodehammer_connector PROPERTIES
+        EXPORT_NAME connector VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}
         INSTALL_RPATH_USE_LINK_PATH ON)
-    target_compile_features(nodehammer_ingest INTERFACE cxx_std_20)
-    target_include_directories(nodehammer_ingest INTERFACE
+    target_compile_features(nodehammer_connector INTERFACE cxx_std_20)
+    target_include_directories(nodehammer_connector INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     # Absorb static zstd; experiment backends remain shared runtime dependencies.
-    target_link_libraries(nodehammer_ingest PRIVATE zstd::libzstd_static ${NH_INGEST_BACKEND_DEPS})
+    target_link_libraries(nodehammer_connector PRIVATE zstd::libzstd_static ${NH_CONNECTOR_BACKEND_DEPS})
     if(UNIX AND NOT APPLE)
-        target_link_options(nodehammer_ingest PRIVATE
+        target_link_options(nodehammer_connector PRIVATE
             "LINKER:--exclude-libs,ALL" "LINKER:--no-undefined" "LINKER:--enable-new-dtags")
     endif()
 endif()
 
 # Wheel builds select only the Python target and component, so they do not
-# build or package the standalone ingestion DSO or the SDK.
-if(NODEHAMMER_INGEST_ONLY OR NODEHAMMER_BUILD_SHARED)
-    install(TARGETS nodehammer_ingest EXPORT nodehammer-ingest-targets
+# build or package the standalone connector DSO or the SDK.
+if(NODEHAMMER_CONNECTOR_ONLY OR NODEHAMMER_BUILD_SHARED)
+    install(TARGETS nodehammer_connector EXPORT nodehammer-connector-targets
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Runtime NAMELINK_COMPONENT Development
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Development)
-    install(FILES
-        include/nodehammer/semantic_scene.hpp
-        include/nodehammer/nhb.hpp
-        ${CMAKE_CURRENT_BINARY_DIR}/include/nodehammer/version.hpp
-        include/nodehammer/diagnostics.hpp
-        include/nodehammer/visibility.hpp
+    install(FILES ${NH_CONNECTOR_HEADERS} ${CMAKE_CURRENT_BINARY_DIR}/include/nodehammer/version.hpp
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/nodehammer COMPONENT Development)
-    install(EXPORT nodehammer-ingest-targets NAMESPACE nodehammer::
+    install(EXPORT nodehammer-connector-targets NAMESPACE nodehammer::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/nodehammer COMPONENT Development)
     include(${CMAKE_CURRENT_LIST_DIR}/InstallPackage.cmake)
 endif()
-if(NODEHAMMER_INGEST_ONLY)
+if(NODEHAMMER_CONNECTOR_ONLY)
     install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE
         DESTINATION ${CMAKE_INSTALL_DATADIR}/nodehammer COMPONENT Runtime)
 endif()

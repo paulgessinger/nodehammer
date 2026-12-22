@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<gdml>
+  <materials>
+    <element name="Hydrogen" formula="H" Z="1"><atom value="1.00794"/></element>
+    <material name="Gas"><D value="0.01" unit="g/cm3"/><fraction n="1" ref="Hydrogen"/></material>
+  </materials>
+  <solids>
+    <box name="worldBox" x="200" y="200" z="200" lunit="cm"/>
+    <box name="assembly" x="20" y="20" z="20" lunit="cm"/>
+    <cutTube name="segment" rmin="10" rmax="20" z="60" lunit="mm"
+             startphi="10" deltaphi="45" aunit="deg"
+             lowX="0.6" lowY="0" lowZ="-0.8" highX="0" highY="0.8" highZ="0.6"/>
+  </solids>
+  <structure>
+    <volume name="leaf"><materialref ref="Gas"/><solidref ref="segment"/></volume>
+    <volume name="group">
+      <materialref ref="Gas"/><solidref ref="assembly"/>
+      <physvol name="inside"><volumeref ref="leaf"/><position z="4" unit="cm"/></physvol>
+    </volume>
+    <volume name="world">
+      <materialref ref="Gas"/><solidref ref="worldBox"/>
+      <physvol name="normal"><volumeref ref="group"/><position x="-30" unit="cm"/></physvol>
+      <physvol name="mirror">
+        <volumeref ref="group"/><position x="30" unit="cm"/>
+        <scale name="flip" x="1" y="1" z="-1"/>
+      </physvol>
+    </volume>
+  </structure>
+  <setup name="Default" version="1.0"><world ref="world"/></setup>
+</gdml>

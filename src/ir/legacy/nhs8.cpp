@@ -1,5 +1,6 @@
 #include <cstring>
 #include <ir/legacy/nhs8.hpp>
+#include <ir/node_tree.hpp>
 
 #include <detail/overloaded.hpp>
 
@@ -237,6 +238,9 @@ ShapeOffsetResult serializeShapeVariant(flatbuffers::FlatBufferBuilder &builder,
             },
             [](const semantic::ExtrudedShape &) -> ShapeOffsetResult {
                 throw std::runtime_error("NHS8 cannot encode extruded shapes; use NHS9");
+            },
+            [](const semantic::CutTubeShape &) -> ShapeOffsetResult {
+                throw std::runtime_error("NHS8 cannot encode cut tubes; use NHS9");
             },
             [](const semantic::GenericTrapShape &) -> ShapeOffsetResult {
                 throw std::runtime_error("NHS8 cannot encode generic traps; use NHS9");
@@ -1074,6 +1078,7 @@ expanded::Scene semanticSceneFromFlatBuffer(const fbs::SemanticScene &fb) {
         }
     }
 
+    validateNodeTree(scene);
     return scene;
 }
 

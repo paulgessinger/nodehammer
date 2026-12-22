@@ -1,6 +1,7 @@
 #include "generic_trap.hpp"
 #include <detail/overloaded.hpp>
 #include <diagnostic_codes.hpp>
+#include <tessellation/flat_triangle.hpp>
 #include <tessellation/primitive_tessellator.hpp>
 
 #include <glm/glm.hpp>
@@ -254,7 +255,12 @@ TessellationOutput tessellateTube(const ir::semantic::TubeShape &s, const Tessel
     // A tube is "full" when it sweeps a complete circle; partial tubes need
     // extra side-wall faces to close the open arc ends.
     const bool full = (dphi >= 2.0f * kPi - 1e-6f);
-    auto angle = [&](int i) { return sweepAngle(phi0, dphi, i, segs); };
+    auto angle = [&](int i) {
+        if (i == segs) {
+            return full ? phi0 : phi0 + dphi;
+        }
+        return sweepAngle(phi0, dphi, i, segs);
+    };
 
     // ── Outer wall ────────────────────────────────────────────────────────────
     // One quad per angular segment. The outward radial direction at angle a is
@@ -324,55 +330,41 @@ TessellationOutput tessellateTube(const ir::semantic::TubeShape &s, const Tessel
     }
 
     // ── Side caps (partial arc only) ──────────────────────────────────────────
-    // A partial tube is like a slice of pie: the two cut edges need flat faces.
-    // Each side cap is a rectangle (or two triangles for a solid tube) whose
-    // normal points perpendicular to the cut plane, inward toward the arc centre.
-    //
-    //        phi0+dphi
-    //          /
-    //    -----/---       The two side-cap faces close the open pie-slice ends.
-    //    |  /     |      Normal at phi0:      (-sin(phi0),  cos(phi0), 0)
-    //    |/       |      Normal at phi0+dphi: ( sin(end),  -cos(end),  0)
-    //    |---------
-    //          phi0
+    // Use exactly the wall endpoints to avoid cracks in Boolean operands.
     if (!full) {
         for (int side = 0; side < 2; ++side) {
-            const float a = (side == 0) ? phi0 : phi0 + dphi;
-            // Normal perpendicular to the cut plane, pointing inward.
-            const glm::vec3 n = (side == 0) ? glm::vec3{-std::sin(a), std::cos(a), 0}
-                                            : glm::vec3{std::sin(a), -std::cos(a), 0};
-            const float ca = std::cos(a), sa = std::sin(a);
-            if (rMin > 0.0f) {
-                if (side == 0) {
-                    appendQuad(out, {glm::vec3{rMax * ca, rMax * sa, -hz}, n},
-                               {glm::vec3{rMin * ca, rMin * sa, -hz}, n},
-                               {glm::vec3{rMin * ca, rMin * sa, hz}, n},
-                               {glm::vec3{rMax * ca, rMax * sa, hz}, n});
-                } else {
-                    appendQuad(out, {glm::vec3{rMin * ca, rMin * sa, -hz}, n},
-                               {glm::vec3{rMax * ca, rMax * sa, -hz}, n},
-                               {glm::vec3{rMax * ca, rMax * sa, hz}, n},
-                               {glm::vec3{rMin * ca, rMin * sa, hz}, n});
-                }
-            } else {
-                // Solid tube: the side cap is a full rectangle from axis to rMax.
-                // Split into two triangles because the two ends of the rectangle
-                // lie at z=-hz and z=+hz (four distinct corners).
-                if (side == 0) {
-                    appendTriangle(out, {glm::vec3{0, 0, -hz}, n},
-                                   {glm::vec3{rMax * ca, rMax * sa, hz}, n},
-                                   {glm::vec3{rMax * ca, rMax * sa, -hz}, n});
-                    appendTriangle(out, {glm::vec3{0, 0, -hz}, n}, {glm::vec3{0, 0, hz}, n},
-                                   {glm::vec3{rMax * ca, rMax * sa, hz}, n});
-                } else {
-                    appendTriangle(out, {glm::vec3{0, 0, -hz}, n},
-                                   {glm::vec3{rMax * ca, rMax * sa, -hz}, n},
-                                   {glm::vec3{rMax * ca, rMax * sa, hz}, n});
-                    appendTriangle(out, {glm::vec3{0, 0, -hz}, n},
-                                   {glm::vec3{rMax * ca, rMax * sa, hz}, n},
-                                   {glm::vec3{0, 0, hz}, n});
-                }
-            }
+            const float a = angle(side == 0 ? 0 : segs);
+            const glm::vec3 radial{std::cos(a), std::sin(a), 0};
+            const glm::vec3 n = (side == 0 ? 1.f : -1.f) * glm::vec3{radial.y, -radial.x, 0};
+            const glm::vec3 first = radial * (side == 0 ? rMin : rMax);
+            const glm::vec3 last = radial * (side == 0 ? rMax : rMin);
+            const glm::vec3 z{0, 0, hz};
+            appendQuad(out, {first - z, n}, {last - z, n}, {last + z, n}, {first + z, n});
+        }
+    }
+    return out;
+}
+
+TessellationOutput tessellateCutTube(const ir::semantic::CutTubeShape &s,
+                                     const TessellationParams &params) {
+    try {
+        validateShape(s);
+    } catch (const std::invalid_argument &error) {
+        TessellationOutput out;
+        out.succeeded = false;
+        out.diags.error(codes::kErrTessUnknownShape, error.what(), "cut_tube");
+        return out;
+    }
+    // All vertices of the straight tube lie on one of its two end planes.
+    // Project along Z. Axial walls keep their normals, caps take the plane normal.
+    auto out = tessellateTube(s.tube, params);
+    for (auto &v : out.vertices) {
+        const bool upper = v.position.z > 0;
+        const auto &n = upper ? s.high : s.low;
+        const double z = upper ? s.tube.dz : -s.tube.dz;
+        v.position.z = static_cast<float>(z - (n.x * v.position.x + n.y * v.position.y) / n.z);
+        if (v.normal.z != 0) {
+            v.normal = glm::vec3(glm::normalize(n));
         }
     }
     return out;
@@ -1175,7 +1167,13 @@ TessellationOutput tessellateTessellated(const ir::semantic::TessellatedShape &s
         const glm::vec3 v0 = glm::vec3(tri.vertices[0]);
         const glm::vec3 v1 = glm::vec3(tri.vertices[1]);
         const glm::vec3 v2 = glm::vec3(tri.vertices[2]);
-        const glm::vec3 n = glm::normalize(glm::cross(v1 - v0, v2 - v0));
+        // Repeated vertices collapse an edge at render precision. Three
+        // distinct collinear vertices can still bridge a split edge to its
+        // unsplit neighbour. Keep that topology for Boolean operands.
+        if (v0 == v1 || v1 == v2 || v0 == v2) {
+            continue;
+        }
+        const auto n = flatTriangleNormal(v0, v1, v2).value_or(glm::vec3{0, 0, 1});
         appendTriangle(out, {v0, n}, {v1, n}, {v2, n});
     }
     return out;
@@ -1195,6 +1193,7 @@ TessellationOutput PrimitiveTessellator::tessellate(const ir::semantic::ShapeVar
         overloaded{
             [&](const ir::semantic::BoxShape &s) { return tessellateBox(s); },
             [&](const ir::semantic::TubeShape &s) { return tessellateTube(s, params); },
+            [&](const ir::semantic::CutTubeShape &s) { return tessellateCutTube(s, params); },
             [&](const ir::semantic::ConeShape &s) { return tessellateCone(s, params); },
             [&](const ir::semantic::GenericTrapShape &s) {
                 try {

@@ -840,3 +840,28 @@ TEST_CASE("TessellationPass: merging omits hidden mothers but retains their daug
     check(scene);
     check(ir::semantic::fromExpanded(scene));
 }
+
+TEST_CASE("TessellationPass: merging a reflected slab keeps outward normals",
+          "[tessellation][reflection]") {
+    auto scene = SyntheticSceneBuilder::buildNestedBoxes();
+    const auto child = scene.nodes.at(scene.rootId).children.front();
+    scene.nodes.at(child).localTransform[2].z = -1;
+    scene.computeWorldTransforms();
+    NHConfig cfg;
+    Rule merge;
+    merge.match = PredicateExpr{NameGlobPredicate{"world"}};
+    merge.tessellation = Rule::Tessellation{};
+    merge.tessellation->mergeDescendants = true;
+    cfg.rules.push_back(merge);
+    const auto output = TessellationPass{cfg}.lower(scene);
+    const auto &root = output.scene.nodes.at(output.scene.rootId);
+    REQUIRE(root.meshBindings.size() == 1);
+    const auto &mesh = output.scene.meshAssets.at(root.meshBindings.front().meshId);
+    REQUIRE_FALSE(mesh.indices.empty());
+    for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
+        const auto &a = mesh.vertices.at(mesh.indices.at(i));
+        const auto &b = mesh.vertices.at(mesh.indices.at(i + 1));
+        const auto &c = mesh.vertices.at(mesh.indices.at(i + 2));
+        CHECK(glm::dot(glm::cross(b.position - a.position, c.position - a.position), a.normal) > 0);
+    }
+}

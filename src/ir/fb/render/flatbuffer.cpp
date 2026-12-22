@@ -1,9 +1,11 @@
 #include <ir/fb/render/flatbuffer.hpp>
+#include <ir/node_tree.hpp>
 
 #include <flatbuffers/flatbuffers.h>
 
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -378,10 +380,14 @@ render::Scene renderSceneFromFlatBuffer(const fbr::RenderScene &fb) {
                 node.wireLod = policy;
             }
             node.semanticNodeId = expanded::NodeId{n->semantic_node_id()};
-            scene.nodes.emplace(node.id, std::move(node));
+            if (node.id.value == 0 || !scene.nodes.emplace(node.id, std::move(node)).second) {
+                throw Error{codes::kFatalInvalidNodeTree,
+                            std::format("invalid or duplicate render node ID {}", n->id())};
+            }
         }
     }
 
+    validateNodeTree(scene);
     return scene;
 }
 

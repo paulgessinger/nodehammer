@@ -230,3 +230,25 @@ TEST_CASE("generic trap rejects invalid parameters", "[tessellation][parametric]
     SECTION("zero area") { shape.vertices.fill({0, 0}); }
     REQUIRE_THROWS_AS(semantic::validateShape(shape), std::invalid_argument);
 }
+
+TEST_CASE("Trap cap collapsing at float precision has finite normals", "[tessellation][cms]") {
+    semantic::GenericTrapShape trap;
+    trap.dz = 6.715;
+    trap.vertices = {{{-1, -0.04},
+                      {1, -0.04},
+                      {1, 0.04},
+                      {-1, 0.04},
+                      {0.33, -0.04},
+                      {0.33 + 1e-14, -0.04},
+                      {0.33 + 1e-14, 0.04},
+                      {0.33, 0.04}}};
+    TessellationParams params;
+    params.genericTrapTolerance = 1; // One strip so only cap and side topology matter.
+    const auto mesh = PrimitiveTessellator{}.tessellate(trap, params);
+    REQUIRE(mesh.succeeded);
+    CHECK(mesh.indices.size() == 24);
+    CHECK(hasNoDegenerateTriangles(mesh));
+    for (const auto &v : mesh.vertices) {
+        CHECK(std::abs(glm::length(v.normal) - 1.f) < 1e-5f);
+    }
+}

@@ -29,7 +29,7 @@ flatbuffers::Offset<fbs::render::RenderScene>
 renderSceneToFlatBuffer(flatbuffers::FlatBufferBuilder &builder, const render::Scene &scene);
 
 /// Reconstruct a render::Scene from a parsed FlatBuffer pointer. Rebuilds the
-/// id-keyed maps; restores children/parent as stored.
+/// id-keyed maps and verifies that parent and child links form one rooted tree.
 render::Scene renderSceneFromFlatBuffer(const fbs::render::RenderScene &fb);
 
 // ── Layer 2: Byte buffer convenience ────────────────────────────────────────

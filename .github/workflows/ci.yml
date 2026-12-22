@@ -17,7 +17,7 @@ jobs:
     # directly so a skipped dependency cannot hide a failed prerequisite.
     # Publishing and deployment only run after merge/on tags, so stay outside
     # the PR gate. Add new validation jobs to this list.
-    needs: [lint, build, wheels, sdist, web-wheel, web-pair, bench-summary, web-runtime-merge, pages, lcg]
+    needs: [lint, build, wasm, macos, wheels, sdist, web-wheel, web-pair, bench-summary, web-runtime-merge, pages, lcg]
     if: always()
     runs-on: ubuntu-slim
     permissions: {}
@@ -68,18 +68,12 @@ jobs:
             kind: native
             artifact-name: nodehammer-linux-aarch64
             python-tests: true
-          - os: macos-26
-            kind: native
-            artifact-name: nodehammer-macos-aarch64
-            python-tests: true
           - os: windows-2025
             kind: native
             artifact-name: nodehammer-windows-x86_64
-          - os: ubuntu-24.04
-            kind: wasm
-            artifact-name: nodehammer-wasm32
 
-    steps:
+    # Keep the same native and WASM checks, but schedule them independently.
+    steps: &build-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # cmake/Version.cmake derives the version from `git describe`, and the
@@ -214,6 +208,8 @@ jobs:
         uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           key: ccache-${{ matrix.artifact-name }}
+          # The macOS runner also compiles the abi3 wheel below.
+          max-size: ${{ runner.os == 'macOS' && '1GB' || '500MB' }}
           # The action appends a per-run timestamp to the key, so every save is a
           # new entry rather than a replacement. Publishing from every branch put
           # five of those into the quota on every push, and a cache written on a
@@ -352,12 +348,13 @@ jobs:
         shell: bash
         run: ci/verify-shared-install.sh stage
 
-      # A fresh configure proves ingestion works without the full build's
+      # A fresh configure proves the connector works without the full build's
       # dependency graph; it can reuse this runner's compiler and build tools.
-      - name: Verify standalone C++20 ingestion
+      - name: Verify standalone C++20 connector
         if: matrix.artifact-name == 'nodehammer-linux-x86_64'
         shell: bash
         env:
+          NH_CONNECTOR_REVISION: ${{ github.sha }}
           # Inherit the launchers in all three independent CMake builds.
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -365,7 +362,7 @@ jobs:
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: "1"
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime,pch_defines,locale,clang_index_store
-        run: bash ci/verify-ingest.sh build/ingestion-ci
+        run: bash ci/verify-connector.sh build/connector-ci
 
       - name: Package archive
         shell: bash
@@ -383,15 +380,48 @@ jobs:
           path: ${{ matrix.artifact-name }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
           if-no-files-found: error
           retention-days: ${{ startsWith(github.ref, 'refs/tags/') && 90 || 7 }}
+
+      # Keep a single macOS runner through the installed-wheel tests. Native
+      # and abi3 builds share ccache, but use different build and Conan trees.
+      - name: Build and test macOS wheel
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/wheel
+        with:
+          identifier: cp312-macosx_arm64
+          os: ${{ matrix.os }}
+
+  wasm:
+    name: ${{ matrix.artifact-name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            kind: wasm
+            artifact-name: nodehammer-wasm32
+            cmake-extra: ''
+            python-tests: false
+    steps: *build-steps
+
+  macos:
+    name: nodehammer-macos-aarch64 + wheel cp312-macosx_arm64
+    needs: web-wheel
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: macos-26
+            kind: native
+            artifact-name: nodehammer-macos-aarch64
+            cmake-extra: ''
+            python-tests: true
+    steps: *build-steps
+
   wheels:
     name: wheel ${{ matrix.identifier }}
     runs-on: ${{ matrix.os }}
-    # cibuildwheel installs the wheel it just built *with* resolution, and the
-    # wheel now requires `nodehammer-web==X.Y.*`. Resolving that from an index
-    # would deadlock the release: on a minor bump nothing on PyPI satisfies the
-    # new minor yet, and the job that would upload it (publish-pypi) sits behind
-    # this one. So the runtime comes from the same run instead -- see the
-    # find-links below. The cost is that wheels no longer start at t=0.
+    # cibuildwheel resolves nodehammer-web==X.Y.* during installation. On
+    # a minor bump only this run's web wheel can satisfy that dependency.
     needs: web-wheel
     strategy:
       fail-fast: false
@@ -401,128 +431,21 @@ jobs:
             identifier: cp312-manylinux_x86_64
           - os: ubuntu-24.04-arm
             identifier: cp312-manylinux_aarch64
-          - os: macos-26
-            identifier: cp312-macosx_arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # setuptools_scm reads tags. The default shallow, tagless clone is why
-          # every other job in this workflow builds a library reporting 0.0.0;
-          # a wheel must not inherit that.
+          # setuptools_scm needs the tags and commit count.
           fetch-depth: 0
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
 
-      - name: Derive the version outside the container
-        id: version
-        shell: bash
-        # cibuildwheel copies the project into the container without .git, so
-        # setuptools_scm cannot work it out in there. The local scheme is dropped
-        # because PyPI rejects local version identifiers on upload, and a wheel
-        # that cannot be uploaded is not worth building here.
-        run: |
-          v=$(SETUPTOOLS_SCM_OVERRIDES_FOR_NODEHAMMER='{local_scheme = "no-local-version"}' \
-              uv run --no-project --with setuptools-scm python -m setuptools_scm | tail -1)
-          echo "value=$v" >> "$GITHUB_OUTPUT"
-          echo "building $v"
-
-      - name: Point Conan and ccache at cacheable directories
-        if: runner.os == 'Linux'
-        shell: bash
-        # Linux builds inside a container. Keep Conan's package paths stable
-        # across restores for compiler-cache reuse, and persist ccache via /host.
-        # The graph archive has its own /host path on the cibuildwheel step.
-        # macOS builds on the host and uses the default home directories.
-        run: |
-          echo "CONAN_HOME=/host${HOME}/.conan2" >> "$GITHUB_ENV"
-          echo "CCACHE_DIR=/host${HOME}/.cache/ccache" >> "$GITHUB_ENV"
-
-      # Immutable dependency caches: one compact snapshot per configuration.
-      # No broad fallback: it would carry obsolete packages into new snapshots.
-      - name: Restore Conan cache
-        id: conan-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Build and test Linux wheel
+        uses: ./.github/actions/wheel
         with:
-          path: .cache/conan/dependencies.tgz
-          key: conan-v3-2.30.0-wheel-${{ matrix.identifier }}-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/cli11/**', 'ci/conan-cache.py', 'pyproject.toml', '.github/workflows/ci.yml') }}
-
-      # ccache itself, unlike the Conan cache above, grows run to run the same
-      # way the build job's does -- a run-id key plus prefix restore-keys, only
-      # saved from main, same reasoning as ci.yml's other evolving caches.
-      - name: Restore ccache
-        if: runner.os == 'Linux'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ccache
-          key: ccache-wheel-${{ matrix.identifier }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-wheel-${{ matrix.identifier }}-
-
-      # macOS builds on the host, so this is the same ccache-action the build
-      # job uses -- it installs ccache and handles the GitHub Actions cache
-      # restore/save itself. Linux instead installs ccache inside the container
-      # (pyproject.toml before-all) and manages the cache manually above/below,
-      # since the container is where the compiling happens.
-      - name: Set up ccache
-        if: runner.os == 'macOS'
-        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
-        with:
-          key: ccache-wheel-${{ matrix.identifier }}
-          save: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Download the web wheel the built wheel will require
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nodehammer-web-wheel
-          path: dist-web
-
-      - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
-        env:
-          CIBW_ONLY: ${{ matrix.identifier }}
-          NH_CONAN_CACHE_ARCHIVE: ${{ runner.os == 'Linux' && format('/host{0}/.cache/conan/dependencies.tgz', github.workspace) || format('{0}/.cache/conan/dependencies.tgz', github.workspace) }}
-          # Report this build's compiler reuse from inside the Linux container.
-          CIBW_BEFORE_BUILD_LINUX: ccache --zero-stats
-          CIBW_BEFORE_TEST_LINUX: ccache --show-stats
-          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.version.outputs.value }}
-          # find-links, not --no-index: the test environment still needs an
-          # index for `test-requires`. It only has to be *possible* to satisfy
-          # the pin without the sibling being published, which is what breaks
-          # the release deadlock. Which candidate wins is not load-bearing here
-          # -- `web-pair` is where the same-commit pair is pinned down, with
-          # --no-index. Linux runs in a container with the project at /project;
-          # macOS runs on the host, so the workspace path is the real one.
-          CIBW_TEST_ENVIRONMENT: >-
-            PIP_FIND_LINKS=${{ runner.os == 'Linux' && '/project/dist-web'
-            || format('{0}/dist-web', github.workspace) }}
-
-      # The container builds as root, so everything it wrote through the /host
-      # mount is owned by root on the runner and actions/cache cannot read it to
-      # save. Same workaround the LCG job already carries for the same reason.
-      - name: Fix cache ownership
-        if: always() && runner.os == 'Linux'
-        run: sudo chown -R "$USER" "$HOME/.conan2" "$HOME/.cache/ccache" "${{ github.workspace }}/.cache/conan" || true
-
-      - name: Save Conan cache
-        if: success() && github.ref == 'refs/heads/main' && steps.conan-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/conan/dependencies.tgz
-          key: conan-v3-2.30.0-wheel-${{ matrix.identifier }}-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/cli11/**', 'ci/conan-cache.py', 'pyproject.toml', '.github/workflows/ci.yml') }}
-
-      - name: Save ccache
-        if: always() && runner.os == 'Linux' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ccache
-          key: ccache-wheel-${{ matrix.identifier }}-${{ github.run_id }}
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wheel-${{ matrix.identifier }}
-          path: wheelhouse/*.whl
-          retention-days: ${{ startsWith(github.ref, 'refs/tags/') && 90 || 7 }}
+          identifier: ${{ matrix.identifier }}
+          os: ${{ matrix.os }}
 
   # The wheels are cp312-abi3 on three platforms; Windows, ppc64le and anything
   # else get nothing to install and no source to fall back to.
@@ -587,12 +510,11 @@ jobs:
   # would mean giving all three an emsdk they have no other use for, to emit
   # three byte-identical copies of one payload.
   #
-  # No compiler, no CMake, no emsdk in this job. It downloads what the `build`
-  # matrix's wasm leg already produced and zips it, so the payload is the same
-  # bytes the Pages site is deployed from.
+  # The WASM job already produced the runtime. Use the same archive as Pages
+  # so native build queues do not delay the web wheel or its consumers.
   web-wheel:
     name: wheel nodehammer-web
-    needs: build
+    needs: wasm
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -785,7 +707,7 @@ jobs:
     # web-pair as well as web-wheel: it is what proves the two dists actually
     # work together, and publishing a pair that cannot serve the viewer would
     # spend a version number to find out.
-    needs: [wheels, sdist, web-wheel, web-pair]
+    needs: [build, wasm, macos, wheels, sdist, web-wheel, web-pair]
     # Main only. Every commit gets a distinct dev version from the commit count,
     # so uploads do not collide, and skip-existing covers a re-run of the same
     # commit.
@@ -856,10 +778,8 @@ jobs:
     # pre-release, which only `--pre` or an exact pin resolves. Dev builds stay
     # on TestPyPI -- a PyPI version number can be yanked but never reused.
     if: startsWith(github.ref, 'refs/tags/')
-    # The whole matrix, not just the jobs it uploads. `wheels` keeps no `needs:`
-    # so PRs get wheel feedback in parallel; the gate belongs here, where the
-    # upload is irreversible.
-    needs: [build, wheels, sdist, web-wheel, web-pair]
+    # Require every native and wheel build before uploading either package.
+    needs: [build, wasm, macos, wheels, sdist, web-wheel, web-pair]
     # Not ubuntu-slim: Docker container action, no daemon there. As above.
     runs-on: ubuntu-24.04
     # Needs a `pypi` environment whose deployment rule is *protected tags* (v*),
@@ -910,7 +830,7 @@ jobs:
 
   bench-summary:
     name: Benchmark summary
-    needs: build
+    needs: [build, wasm, macos]
     runs-on: ubuntu-24.04
     if: always()
     steps:
@@ -927,7 +847,7 @@ jobs:
 
   web-runtime-merge:
     name: web runtime into ${{ matrix.artifact }}
-    needs: build
+    needs: [build, wasm, macos]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -1018,7 +938,7 @@ jobs:
               exit 1
           fi
 
-      # Same name, overwriting what `build` uploaded: the merged archive *is*
+      # Same name, overwriting the native upload: the merged archive *is*
       # the release artifact, and leaving both variants around would only invite
       # publishing the one without a runtime. The wasm artifact is untouched, so
       # the Pages job (which stages from it) is unaffected.
@@ -1033,7 +953,7 @@ jobs:
 
   pages:
     name: Build Pages site
-    needs: [build, lcg]
+    needs: [wasm, lcg]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1108,7 +1028,9 @@ jobs:
 
   deploy-pages:
     name: Deploy Pages site
-    needs: pages
+    # Assembly only consumes WASM and detector results. Keep native checks
+    # as deployment prerequisites even though web-wheel can start earlier.
+    needs: [pages, build, macos]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-slim
     permissions:
@@ -1139,7 +1061,7 @@ jobs:
     # web-runtime-merge, not just build: it replaces the four platform
     # archives in place, and without waiting for it this job races the
     # overwrite and can publish the archive that carries no web runtime.
-    needs: [build, web-runtime-merge, wheels, sdist, web-wheel]
+    needs: [build, wasm, macos, web-runtime-merge, wheels, sdist, web-wheel]
     runs-on: ubuntu-slim
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
@@ -1247,10 +1169,10 @@ jobs:
             ccache --set-config=max_size=500M
             ccache --zero-stats
             # Report the active cache even if a later build or test fails.
-            trap 'ccache --show-stats' EXIT
+            trap 'ccache -sv' EXIT
             # Conan caches compiled dependency packages. Enable ccache only
             # afterwards to avoid also caching their object files. Inherit the
-            # launchers in nodehammer and the independent SDK/ingestion builds;
+            # launchers in nodehammer and the independent SDK/connector builds;
             # flags on ci/build.sh configure alone do not reach the latter.
             export CMAKE_C_COMPILER_LAUNCHER=ccache
             export CMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -1278,17 +1200,7 @@ jobs:
             cmake --install build/Release/_deps/geomodel-build --prefix "$PWD/build/geomodel/install"
             export CMAKE_PREFIX_PATH="$PWD/build/geomodel/install:${CMAKE_PREFIX_PATH:-}"
             export LD_LIBRARY_PATH="$PWD/build/geomodel/install/lib:${LD_LIBRARY_PATH:-}"
-            # The only environment where the backends are *shared* libraries
-            # rather than absorbable static archives, so the only real test of
-            # cmake/nodehammer-config.cmake.in's "no find_dependency() needed".
-            ci/build.sh install native stage
-            ci/verify-shared-install.sh stage
-            # Separate configure: this must succeed without discovering any of
-            # the full build's processing or application dependencies.
-            bash ci/verify-ingest.sh build/ingestion-key4hep \
-              -DNODEHAMMER_WITH_TGEO=ON -DNODEHAMMER_WITH_DD4HEP=ON -DNODEHAMMER_WITH_GEOMODEL=ON -DNODEHAMMER_FETCH_GEOMODEL=OFF
-            "$NH_PYTHON" -m pytest ci -q
-            PYTHONPATH="$PWD/build/Release/python${PYTHONPATH:+:$PYTHONPATH}" "$NH_PYTHON" ci/detectors.py --jobs 4
+            bash ci/check-key4hep.sh
 
       - name: Upload detector projects
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

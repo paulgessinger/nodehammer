@@ -28,6 +28,60 @@ TEST_CASE("a publication only saves a view once its camera is framed") {
     CHECK_FALSE(canSaveViewerState(cfg, true));
 }
 
+TEST_CASE("Event input stays live while a detector is pending but captures wait for it") {
+    ViewerContent content;
+    CHECK_FALSE(content.interactive());
+    CHECK_FALSE(content.captureReady(false));
+
+    content.has_event = true;
+    CHECK(content.interactive());
+    CHECK(content.eventOnly());
+    CHECK(content.captureReady(false));
+
+    // One root selected, a failed build and a slow first build all have
+    // drawable event data and no resident detector.
+    content.has_roots = true;
+    CHECK(content.interactive());
+    CHECK_FALSE(content.eventOnly());
+    CHECK_FALSE(content.captureReady(false));
+
+    content.has_detector = true;
+    CHECK(content.interactive());
+    CHECK_FALSE(content.captureReady(false));
+    CHECK(content.captureReady(true));
+
+    content.has_event = false;
+    CHECK(content.interactive());
+    CHECK(content.captureReady(true));
+}
+
+TEST_CASE("Event sessions keep the saved detector pose and cuts while updating other settings") {
+    ViewerConfigState before;
+    before.camera.emplace();
+    before.camera->distance = 42.f;
+    before.angle_cut = true;
+    before.boolean_cut = true;
+    before.shader_angle_cut = false;
+    before.angle_cut_start_deg = 34.f;
+    before.angle_cut_end_deg = 207.f;
+    Config cfg;
+    cfg.cull = CullOverride::ForceNoCull;
+    Camera camera;
+    camera.distance = 4200.f;
+    const auto saved = viewerConfigStateFrom(cfg, camera, &before);
+    REQUIRE(saved.camera.has_value());
+    CHECK(saved.camera->distance == 42.f);
+    CHECK(saved.angle_cut);
+    CHECK(saved.boolean_cut);
+    CHECK_FALSE(saved.shader_angle_cut);
+    CHECK(saved.angle_cut_start_deg == 34.f);
+    CHECK(saved.angle_cut_end_deg == 207.f);
+    CHECK(saved.cull == cfg.cull);
+    before.camera.reset();
+    CHECK_FALSE(viewerConfigStateFrom(cfg, camera, &before).camera.has_value());
+    CHECK(viewerConfigStateFrom(cfg, camera).camera->distance == 4200.f);
+}
+
 TEST_CASE("viewer config state round-trips through TOML") {
     Config cfg;
     cfg.cull = CullOverride::ForceNoCull;

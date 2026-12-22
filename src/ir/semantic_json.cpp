@@ -1,7 +1,9 @@
 #include <ir/semantic_json.hpp>
 
 #include <ir/id_order.hpp>
+#include <ir/node_tree.hpp>
 
+#include <format>
 #include <numbers>
 
 namespace nodehammer::ir {
@@ -54,6 +56,12 @@ void to_json(nlohmann::json &j, const TubeShape &s) {
     if (s.phiDelta != 2.0 * std::numbers::pi) {
         j["phiDelta"] = s.phiDelta;
     }
+}
+void to_json(nlohmann::json &j, const CutTubeShape &s) {
+    to_json(j, s.tube);
+    j["type"] = "cut_tube";
+    j["low"] = {s.low.x, s.low.y, s.low.z};
+    j["high"] = {s.high.x, s.high.y, s.high.z};
 }
 void to_json(nlohmann::json &j, const ConeShape &s) {
     j = {{"type", "cone"}, {"rMax1", s.rMax1}, {"rMax2", s.rMax2}, {"dz", s.dz}};
@@ -189,7 +197,7 @@ ShapeVariant shapeVariantFromJson(const nlohmann::json &j) {
     if (type == "box") {
         return BoxShape{j.at("dx"), j.at("dy"), j.at("dz")};
     }
-    if (type == "tube") {
+    if (type == "tube" || type == "cut_tube") {
         TubeShape s;
         s.rMax = j.at("rMax");
         s.dz = j.at("dz");
@@ -201,6 +209,17 @@ ShapeVariant shapeVariantFromJson(const nlohmann::json &j) {
         }
         if (j.contains("phiDelta")) {
             s.phiDelta = j.at("phiDelta");
+        }
+        if (type == "cut_tube") {
+            const auto normal = [](const nlohmann::json &v) {
+                if (!v.is_array() || v.size() != 3) {
+                    throw std::invalid_argument("cut_tube requires three-component normals");
+                }
+                return glm::dvec3{v.at(0), v.at(1), v.at(2)};
+            };
+            CutTubeShape cut{s, normal(j.at("low")), normal(j.at("high"))};
+            validateShape(cut);
+            return cut;
         }
         return s;
     }
@@ -419,8 +438,13 @@ void from_json(const nlohmann::json &j, Scene &sc) {
     }
     for (const auto &jn : c.at("nodes")) {
         Node n = jn.get<Node>();
-        sc.nodes[n.id] = std::move(n);
+        const auto id = n.id;
+        if (!sc.nodes.emplace(id, std::move(n)).second) {
+            throw Error{codes::kFatalInvalidNodeTree,
+                        std::format("duplicate expanded node ID {}", id.value)};
+        }
     }
+    validateNodeTree(sc);
     for (const auto &jlv : c.at("logVols")) {
         LogicalVolume lv = jlv.get<LogicalVolume>();
         sc.logVols[lv.id] = std::move(lv);

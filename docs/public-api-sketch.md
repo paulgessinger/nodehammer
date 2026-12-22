@@ -11,6 +11,18 @@ types and opaque scene/configuration handles, not implementation dependencies.
 Handles are immutable and cheap to copy. Their members inspect validity and
 counts; conversion and file operations are free functions.
 
+## Events
+
+Use [`EventBuilder`](connector.md#events-in-memory) from `event_builder.hpp`
+to populate one event and call `finish()` for an immutable `EventScene`.
+Select scenes by `key()`, `runNumber()` or `eventNumber()`. Rows remain private.
+The connector and full SDK share the following codecs.
+
+| Header | Functions |
+| --- | --- |
+| `phoenix_json.hpp` | `fromPhoenixJson(json, units)`, `toPhoenixJson(event, units)`, `toPhoenixJson(events, units)` |
+| `edm4hep_json.hpp` | `fromEdm4hepJson(json)` |
+
 ## In-memory conversion
 
 | Header | Functions |
@@ -19,6 +31,7 @@ counts; conversion and file operations are free functions.
 | `nhr.hpp` | `fromNhr(bytes)`, `toNhr(scene)` |
 | `tgeo.hpp` | `fromTGeo(TGeoManager&)` |
 | `dd4hep.hpp` | `fromDD4hep(dd4hep::Detector&)` |
+| [`geomodel.hpp`](geomodel-import.md) | `fromGeoModel(const GeoVPhysVol&, GeoModelOptions = {})` |
 
 Backend headers always exist. When a backend is disabled, including its header
 produces an `#error` explaining which nodehammer build option and existing
@@ -38,7 +51,18 @@ auto restored = nodehammer::fromNhb(bytes);
 
 ## File I/O
 
-`io.hpp` declares:
+Both the connector and full SDK expose NHB file I/O in `nhb.hpp`.
+
+```cpp
+SemanticResult readNhb(const std::filesystem::path&);
+void writeNhb(const SemanticScene&, const std::filesystem::path&, int compressionLevel = 3);
+```
+
+These functions select NHB directly. A `.zst` suffix selects compression on
+write. The reader also recognizes zstd frames by their magic bytes. See the
+[connector guide](connector.md#saving-and-loading-geometry) for an example.
+
+The full SDK also provides the general file API in `io.hpp`.
 
 ```cpp
 SemanticResult readSemantic(const std::filesystem::path&, const SemanticReadOptions& = {});

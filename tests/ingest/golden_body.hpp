@@ -3,14 +3,13 @@
 #pragma once
 
 // Both programs compile this body against the public API, linking either the
-// minimal ingestion shared library or the full library. Compare their .nhb output;
+// connector shared library or the full library. Compare their .nhb output;
 // computed world transforms are checked separately in core.cpp.
 
 #include "geometry.hpp"
 
 #include <cstdio>
 #include <cstdlib>
-#include <vector>
 
 inline int goldenMain(int argc, char **argv) {
     if (argc != 2) {
@@ -30,25 +29,11 @@ inline int goldenMain(int argc, char **argv) {
         return EXIT_FAILURE;
     }
 
-    const std::vector<std::byte> nhb = nodehammer::toNhb(result.scene);
-    if (nhb.empty()) {
-        std::fprintf(stderr, "toNhb produced no bytes\n");
+    try {
+        nodehammer::writeNhb(result.scene, argv[1]);
+    } catch (const nodehammer::Error &error) {
+        std::fprintf(stderr, "%s\n", error.what());
         return EXIT_FAILURE;
     }
-
-    // The minimal library produces bytes; file ownership stays with the caller.
-    std::FILE *out = std::fopen(argv[1], "wb");
-    if (out == nullptr) {
-        std::fprintf(stderr, "cannot open %s\n", argv[1]);
-        return EXIT_FAILURE;
-    }
-    const std::size_t written = std::fwrite(nhb.data(), 1, nhb.size(), out);
-    const int closed = std::fclose(out);
-    if (written != nhb.size() || closed != 0) {
-        std::fprintf(stderr, "short write to %s\n", argv[1]);
-        return EXIT_FAILURE;
-    }
-
-    std::fprintf(stderr, "wrote %zu bytes to %s\n", nhb.size(), argv[1]);
     return EXIT_SUCCESS;
 }
