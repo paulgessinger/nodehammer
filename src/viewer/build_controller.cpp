@@ -21,13 +21,13 @@ void BuildController::configure(ui::Notifications *notifications, Callbacks call
 void BuildController::setRootConfigKey(std::string key) {
     root_config_key_ = std::move(key);
     session_.setRootKeys(root_config_key_, root_geometry_key_);
-    error_.clear();
+    clearError();
 }
 
 void BuildController::setRootGeometryKey(std::string key) {
     root_geometry_key_ = std::move(key);
     session_.setRootKeys(root_config_key_, root_geometry_key_);
-    error_.clear();
+    clearError();
 }
 
 void BuildController::setRootKeys(std::string config_key, std::string geometry_key) {
@@ -43,7 +43,7 @@ void BuildController::reset() {
     root_geometry_key_.clear();
     session_.setRootKeys({}, {});
     pending_cut_rebuild_ = false;
-    error_.clear();
+    clearError();
 }
 
 void BuildController::startBuild(const BaseInputs &inputs,
@@ -125,6 +125,7 @@ void BuildController::finishBuild(const AngleCut &cut, const BuildSessionInputs 
         if (built.failure && notifications_ != nullptr) {
             notifications_->diagnostic(built.failure->diagnostic());
         }
+        auto &error = building_cut_ ? cut_error_ : base_error_;
         if (!built.failure) {
             const auto build_ms = std::chrono::duration<double, std::milli>(
                                       std::chrono::steady_clock::now() - start_time_)
@@ -151,21 +152,21 @@ void BuildController::finishBuild(const AngleCut &cut, const BuildSessionInputs 
                 if (cb_.on_base_scene_ready) {
                     cb_.on_base_scene_ready(std::move(built.scene));
                 }
-                // The freshly loaded base scene needs a cut bake if the Boolean
-                // cut is already enabled (e.g. from persisted state / URL).
-                if (cut.enabled) {
-                    pending_cut_rebuild_ = true;
-                }
             }
-            error_.clear();
+            error.clear();
         } else {
             // Already surfaced as a toast above; this is the persistent
             // status-bar copy, and `what()` is the whole reason rather than the
             // first line of a list someone had to search.
             std::println(stderr, "scene_build: {} {}", built.failure->code(),
                          built.failure->what());
-            error_ = built.failure->what();
+            error = built.failure->what();
         }
+    }
+    // Starting a base build dropped the previous cut. Bake the base we
+    // actually kept, even if the replacement failed or was superseded.
+    if (!building_cut_ && resident_.scene && cut.enabled) {
+        pending_cut_rebuild_ = true;
     }
     pending_ = {};
     if (progress_handle_ != 0 && notifications_ != nullptr) {
@@ -194,7 +195,8 @@ void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_upl
 
     if (inputs) {
         if (resident_.scene && inputs->input_hash == resident_.input_hash) {
-            // Same source and config, so keep both the base and cut bake.
+            // Same source and config. Reuse the base and any surviving cut.
+            base_error_.clear();
             resident_.config_label = std::move(inputs->config_key);
             resident_.geometry_label = std::move(inputs->geometry_key);
         } else {
@@ -208,6 +210,7 @@ void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_upl
             if (cb_.on_project_build_starting) {
                 cb_.on_project_build_starting();
             }
+            cut_error_.clear();
             pending_cut_rebuild_ = false;
             startBuild(pending_, std::nullopt, cut);
         }

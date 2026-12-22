@@ -64,7 +64,10 @@ class BuildController {
     void setRootConfigKey(std::string key);
     void setRootGeometryKey(std::string key);
     void setRootKeys(std::string config_key, std::string geometry_key);
-    void clearError() { error_.clear(); }
+    void clearError() {
+        base_error_.clear();
+        cut_error_.clear();
+    }
 
     /// Drop the pristine cache, root keys, session keys, the pending-cut flag,
     /// and the error string (project close). Leaves any in-flight job to drain.
@@ -78,7 +81,7 @@ class BuildController {
     [[nodiscard]] const std::string &rootConfigKey() const { return root_config_key_; }
     [[nodiscard]] std::string &rootGeometryKey() { return root_geometry_key_; }
     [[nodiscard]] const std::string &rootGeometryKey() const { return root_geometry_key_; }
-    [[nodiscard]] std::string &error() { return error_; }
+    [[nodiscard]] std::string &error() { return base_error_.empty() ? cut_error_ : base_error_; }
     [[nodiscard]] bool inProgress() const { return in_progress_; }
     [[nodiscard]] bool pendingCutRebuild() const { return pending_cut_rebuild_; }
     [[nodiscard]] float cutBuiltStartDeg() const { return cut_built_start_deg_; }
@@ -125,7 +128,9 @@ class BuildController {
     float in_flight_cut_end_deg_{0.f};
 
     ui::Notifications::ProgressHandle progress_handle_{0};
-    std::string error_;
+    // Restoring a cut on the last good base must not mask a failed replacement.
+    std::string base_error_;
+    std::string cut_error_;
     std::string root_config_key_;
     std::string root_geometry_key_;
 };

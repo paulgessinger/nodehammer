@@ -255,12 +255,14 @@ if(NOT EMSCRIPTEN)
     target_sources(nodehammer_tests PRIVATE project/test_pack.cpp)
 endif()
 
-# WatchedFilesystemProjectFs keeps both gates: wtr.watcher is still a
-# viewer-only, native-only dependency (NH_APP_SOURCES).
+# WatchedFilesystemProjectFs and the native SceneBuildJob need the native viewer.
 if(NOT EMSCRIPTEN AND NODEHAMMER_WITH_VIEWER)
     target_sources(nodehammer_tests PRIVATE
+        viewer/test_build_controller.cpp
         viewer/test_watched_filesystem_project_fs.cpp
     )
+    # Exercise the real worker without exposing backend defines to the test suite.
+    target_link_libraries(nodehammer_tests PRIVATE $<LINK_ONLY:nodehammer_viewer>)
 endif()
 
 target_compile_definitions(nodehammer_tests PRIVATE
