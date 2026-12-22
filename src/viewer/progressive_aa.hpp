@@ -14,7 +14,7 @@ namespace nodehammer::viewer {
 class ProgressiveAa {
   public:
     struct View {
-        RenderQualitySettings quality;
+        RenderQualitySettings quality{};
         glm::uvec2 output_size{};
         std::uint64_t revision{}; // GPU uploads, event edits and lighting bakes
         CullOverride cull{};
