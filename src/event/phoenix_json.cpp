@@ -13,6 +13,7 @@
 namespace nodehammer {
 namespace {
 
+using namespace detail;
 using event_json::Json;
 
 struct Codec : event_json::Context {
@@ -107,24 +108,26 @@ struct Reader : Codec {
         if (j.contains("pos")) {
             const auto points = take(j, "pos");
             array(points);
-            track.samples.reserve(points.size());
+            track.trajectory.reserve(points.size());
             for (const auto &p : points) {
-                track.samples.push_back(coordinates<3>(p, units.lengthToMm));
+                track.trajectory.push_back(coordinates<3>(p, units.lengthToMm));
             }
         }
         if (j.contains("dparams")) {
             const auto p = coordinates<5>(take(j, "dparams"), 1);
-            track.perigee =
-                EventPerigee{finite(p[0] * units.lengthToMm), finite(p[1] * units.lengthToMm), p[2],
-                             p[3], finite(p[4] / units.energyToGeV)};
+            track.reference =
+                Perigee{finite(p[0] * units.lengthToMm), finite(p[1] * units.lengthToMm), p[2],
+                        p[3], finite(p[4] / units.energyToGeV)};
         }
-        if (track.samples.empty() && !track.perigee) {
-            fail("Track needs samples or perigee parameters");
+        if (track.trajectory.empty() && !std::holds_alternative<Perigee>(track.reference)) {
+            fail("Track needs a trajectory or perigee parameters");
         }
-        if (track.samples.size() < 2) {
+        if (track.trajectory.size() < 2) {
             diags.info(codes::kInfoTrackWithoutSegment, "Track has no sampled segment", path);
         }
         track.charge = optional(j, "charge");
+        track.chi2 = optional(j, "chi2");
+        track.ndof = optional(j, "dof");
         track.momentum = optional(j, "mom", units.energyToGeV);
         track.pt = optional(j, "pT", units.energyToGeV);
         track.d0 = optional(j, "d0", units.lengthToMm);
@@ -169,7 +172,9 @@ struct Reader : Codec {
         }
     }
 
-    void read(Json &j, EventCaloDeposit &d) const {
+    template <class T>
+        requires(std::is_same_v<T, EventCaloDeposit> || std::is_same_v<T, EventCaloCluster>)
+    void read(Json &j, T &d) const {
         d.energy = number(take(j, "energy"), units.energyToGeV);
         d.direction = direction(j);
         const auto mm = units.lengthToMm;
@@ -251,7 +256,7 @@ struct Reader : Codec {
         }
     }
 
-    template <class T> void rows(Json &items, std::vector<T> &out, const EventScene &scene) {
+    template <class T> void rows(Json &items, std::vector<T> &out, const EventData &scene) {
         array(items);
         out.reserve(items.size());
         const auto base = path;
@@ -301,7 +306,7 @@ struct Reader : Codec {
     }
 
     template <class C>
-    void collections(Json &j, EventScene &scene, const char *kind, std::vector<C> &out) {
+    void collections(Json &j, EventData &scene, const char *kind, std::vector<C> &out) {
         if (!j.contains(kind)) {
             return;
         }
@@ -396,26 +401,32 @@ struct Writer : Codec {
     }
 
     Json write(const EventTrack &t) const {
-        if (t.states || t.hits || t.segments) {
-            fail("Phoenix tracks cannot encode helix states or hit references");
+        const auto *perigee = std::get_if<Perigee>(&t.reference);
+        if (std::holds_alternative<TrackParameters>(t.reference) || (perigee && perigee->time)) {
+            fail("Phoenix dparams cannot encode a Cartesian reference or perigee time");
         }
-        if (t.samples.empty() && !t.perigee) {
-            fail("Track needs samples or perigee parameters");
+        if (t.states || t.hits || t.segments) {
+            fail("Phoenix tracks cannot encode states, hit references or segments");
+        }
+        if (t.trajectory.empty() && !perigee) {
+            fail("Track needs a trajectory or perigee parameters");
         }
         Json j = Json::object();
-        if (!t.samples.empty()) {
+        if (!t.trajectory.empty()) {
             auto points = Json::array();
-            for (const auto &point : t.samples) {
+            for (const auto &point : t.trajectory) {
                 points.push_back(coordinates(point, units.lengthToMm));
             }
             j["pos"] = std::move(points);
         }
-        if (t.perigee) {
-            const auto &p = *t.perigee;
+        if (perigee) {
+            const auto &p = *perigee;
             j["dparams"] = {finite(p.d0 / units.lengthToMm), finite(p.z0 / units.lengthToMm),
                             finite(p.phi), finite(p.theta), finite(p.qOverP * units.energyToGeV)};
         }
         put(j, "charge", t.charge);
+        put(j, "chi2", t.chi2);
+        put(j, "dof", t.ndof);
         put(j, "mom", t.momentum, units.energyToGeV);
         put(j, "pT", t.pt, units.energyToGeV);
         put(j, "d0", t.d0, units.lengthToMm);
@@ -447,9 +458,9 @@ struct Writer : Codec {
         return j;
     }
 
-    Json write(const EventCaloDeposit &d) const {
-        if (d.position || d.time || d.contributions) {
-            fail("Phoenix towers cannot encode a measured position, time or contributions");
+    template <class T> Json tower(const T &d) const {
+        if (d.position || d.time) {
+            fail("Phoenix towers cannot encode a measured position or time");
         }
         auto j = direction(d.direction);
         put(j, "energy", d.energy, units.energyToGeV);
@@ -461,11 +472,18 @@ struct Writer : Codec {
         return j;
     }
 
+    Json write(const EventCaloDeposit &cell) const {
+        if (cell.contributions) {
+            fail("Phoenix cells cannot encode contributions");
+        }
+        return tower(cell);
+    }
+
     Json write(const EventCaloCluster &cluster) const {
         if (cluster.intrinsicTheta || cluster.intrinsicPhi || cluster.hits || cluster.clusters) {
             fail("Phoenix clusters cannot encode a shower axis or constituents");
         }
-        return write(static_cast<const EventCaloDeposit &>(cluster));
+        return tower(cluster);
     }
 
     Json write(const EventPlanarCell &c) const {
@@ -550,7 +568,7 @@ struct Writer : Codec {
     }
 
     template <class C>
-    void collections(Json &j, const EventScene &scene, const char *kind,
+    void collections(Json &j, const EventData &scene, const char *kind,
                      const std::vector<C> &items) {
         if (items.empty()) {
             return;
@@ -598,7 +616,7 @@ PhoenixResult fromPhoenixJson(std::string_view json, PhoenixUnits units) {
     result.units = units;
     Reader reader{{{codes::kFatalPhoenixJson, "Phoenix JSON"}, units}, result.diags};
     reader.checkUnits();
-    event_json::readEventMap(json, reader, result.events, [&](Json &j, EventScene &scene) {
+    event_json::readEventMap(json, reader, result.events, [&](Json &j, EventData &scene) {
         scene.eventNumber =
             reader.id(j, j.contains("event number") ? "event number" : "eventNumber");
         scene.runNumber = reader.id(j, j.contains("run number") ? "run number" : "runNumber");
@@ -614,7 +632,12 @@ std::string toPhoenixJson(std::span<const EventScene> events, PhoenixUnits units
     try {
         std::string output = "{";
         std::unordered_set<std::string_view> keys;
-        for (const auto &scene : events) {
+        for (const auto &event : events) {
+            if (!event.valid()) {
+                writer.path = "Phoenix JSON";
+                writer.fail("Cannot export an empty EventScene");
+            }
+            const auto &scene = EventAccess::get(event);
             writer.path = scene.key;
             if (!scene.sourceCollections.empty() || !scene.caloContributions.empty() ||
                 scene.timeStamp || !scene.headerAttributes.empty() ||

@@ -1,0 +1,422 @@
+#pragma once
+
+#include <nodehammer/diagnostics.hpp>
+#include <nodehammer/event_scene.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace nodehammer {
+
+// All inputs use detector-world mm, GeV, GeV/c, ns and radians.
+using Vec3 = std::array<double, 3>;
+
+/// Source decorations, including nested metadata. Exact 64-bit identifiers
+/// need never pass through a floating-point number.
+struct EventValue {
+    using Array = std::vector<EventValue>;
+    using Object = std::vector<std::pair<std::string, EventValue>>;
+    std::variant<std::nullptr_t, bool, std::int64_t, std::uint64_t, double, std::string, Array,
+                 Object>
+        value;
+};
+using EventAttributes = EventValue::Object;
+
+struct EventHeader {
+    std::optional<std::string> runNumber{}, eventNumber{};
+    std::optional<std::uint64_t> timeStamp{}; ///< Raw source timestamp, no assumed epoch.
+    EventAttributes attributes{};
+};
+
+struct DetectorElementKey {
+    std::string readout;
+    std::uint64_t id{};
+};
+
+namespace detail {
+struct BuilderAccess;
+
+// References and collection handles never keep a builder alive. Indices
+// survive growth of both the collection list and its rows.
+class BuilderHandle {
+  protected:
+    BuilderHandle() = default;
+    BuilderHandle(const BuilderHandle &) = default;
+    BuilderHandle &operator=(const BuilderHandle &) = default;
+
+  private:
+    friend struct BuilderAccess;
+    std::weak_ptr<EventData> owner_;
+    std::size_t collection_{}, row_{};
+};
+
+enum class ParticleKind { Muon, Electron, Photon };
+} // namespace detail
+
+struct EventSegment {
+    Vec3 start, end;
+};
+
+struct EventBox {
+    Vec3 center, dimensions;
+};
+
+/// Supply one shape, an element alone, or a shape and an element together.
+struct HitInput {
+    std::optional<Vec3> position{};
+    std::optional<EventSegment> segment{};
+    std::optional<EventBox> box{};
+    std::optional<DetectorElementKey> element{};
+    std::optional<std::string> channelId{}, sourceId{};
+    std::optional<double> time{}, energyDeposit{};
+    bool circular{};
+    EventAttributes attributes{};
+};
+
+/// Borrowed for one extend() call. Optional columns are empty or have the
+/// same number of entries as position.
+struct HitColumns {
+    std::span<const Vec3> position{};
+    std::span<const std::uint64_t> channelId{};
+    std::span<const double> time{}, energyDeposit{};
+};
+
+class MCParticleRef;
+class HitRef final : public detail::BuilderHandle {
+  public:
+    NH_API void setParticle(const MCParticleRef &particle) const;
+};
+
+/// A global estimate. A position alone is useful when momentum is unavailable.
+struct TrackParameters {
+    Vec3 position{};
+    std::optional<Vec3> momentum{};
+    std::optional<double> time{};
+};
+
+/// Closest approach to the global z-axis through (0,0,0). Position is
+/// (-d0 sin(phi), d0 cos(phi), z0). qOverP is signed charge over momentum.
+struct Perigee {
+    double d0{}, z0{}, phi{}, theta{}, qOverP{};
+    std::optional<double> time{};
+};
+
+enum class StateType { Unspecified, Measurement, Outlier, Hole, Material };
+enum class StateLocation {
+    Unspecified,
+    Perigee,
+    InteractionPoint,
+    FirstHit,
+    LastHit,
+    Calorimeter,
+    Vertex
+};
+
+struct TrackState {
+    std::optional<TrackParameters> parameters{};
+    StateType type{StateType::Unspecified};
+    StateLocation location{StateLocation::Unspecified};
+    std::optional<HitRef> hit{};
+    std::optional<DetectorElementKey> element{};
+    EventAttributes attributes{};
+};
+
+struct TrackInput {
+    std::optional<double> charge{}, chi2{}, ndof{};
+    std::optional<double> momentum{}, pt{}, d0{}, z0{}, dca{};
+    EventAttributes attributes{};
+};
+
+class TrackRef final : public detail::BuilderHandle {
+  public:
+    /// Set the single track-level estimate. Either setter replaces the previous one.
+    NH_API void setReference(TrackParameters parameters) const;
+    NH_API void setPerigee(Perigee perigee) const;
+    /// Copy a producer-supplied trajectory, independent of the fit and measurements.
+    NH_API void setTrajectory(std::span<const Vec3> positions) const;
+    NH_API void addState(TrackState state) const;
+    NH_API void setStates(std::span<const TrackState> states) const;
+    /// Use for independent track-to-hit relations. State links need no duplicate here.
+    NH_API void addHit(const HitRef &hit) const;
+    NH_API void setHits(std::span<const HitRef> hits) const;
+    NH_API void setAttribute(std::string_view name, EventValue value) const;
+    NH_API void addSegment(const TrackRef &segment) const;
+};
+
+struct VertexInput {
+    Vec3 position{};
+    EventAttributes attributes{};
+};
+
+class ReconstructedParticleRef;
+class VertexRef final : public detail::BuilderHandle {
+  public:
+    NH_API void addTrack(const TrackRef &track) const;
+    NH_API void setTracks(std::span<const TrackRef> tracks) const;
+    NH_API void addParticle(const ReconstructedParticleRef &particle) const;
+    NH_API void setAssociatedParticle(const ReconstructedParticleRef &particle) const;
+};
+
+/// Direction from the origin. Supply eta or theta along with phi.
+struct EventDirection {
+    double phi{};
+    std::optional<double> eta{}, theta{};
+};
+
+struct CaloDisplay {
+    std::optional<double> radius{}, z{}, side{}, length{};
+};
+
+struct CaloContributionInput {
+    double energy{};
+    std::optional<double> time{}, stepLength{};
+    std::optional<Vec3> stepPosition{};
+    std::optional<std::int32_t> pdg{};
+    EventAttributes attributes{};
+};
+
+class CaloContributionRef final : public detail::BuilderHandle {
+  public:
+    NH_API void setParticle(const MCParticleRef &particle) const;
+};
+
+struct CaloCellInput {
+    double energy{};
+    EventDirection direction{};
+    CaloDisplay display{};
+    std::optional<std::string> cellId{};
+    std::optional<Vec3> position{};
+    std::optional<double> time{};
+    EventAttributes attributes{};
+};
+
+/// Borrowed for one extend() call. Energy sets the row count. Supply eta
+/// and phi together, global positions, cell IDs, or a combination.
+struct CaloCellColumns {
+    std::span<const double> energy{}, eta{}, phi{};
+    std::span<const std::uint64_t> cellId{};
+    std::span<const Vec3> position{};
+    std::span<const double> time{};
+};
+
+class CaloCellRef final : public detail::BuilderHandle {
+  public:
+    NH_API void addContribution(const CaloContributionRef &contribution) const;
+};
+
+/// Calibrated energy, centroid, direction from the origin and shower axis
+/// are independent of each other and of the constituent cells.
+struct CaloClusterInput {
+    double energy{};
+    EventDirection direction{};
+    CaloDisplay display{};
+    std::optional<std::string> cellId{};
+    std::optional<Vec3> position{};
+    std::optional<double> time{}, intrinsicTheta{}, intrinsicPhi{};
+    EventAttributes attributes{};
+};
+
+class CaloClusterRef final : public detail::BuilderHandle {
+  public:
+    NH_API void addCell(const CaloCellRef &cell, std::optional<double> weight = {}) const;
+    NH_API void setCells(std::span<const CaloCellRef> cells,
+                         std::span<const double> weights = {}) const;
+    NH_API void addCluster(const CaloClusterRef &cluster) const;
+};
+
+struct CaloPlane {
+    Vec3 normal{};
+    double distance{};
+    EventAttributes attributes{};
+};
+
+struct PlanarCellInput {
+    std::array<double, 2> position{};
+    double cellSize{}, energy{};
+    std::optional<std::string> cellId{};
+    EventAttributes attributes{};
+};
+
+struct IrregularCellInput {
+    std::array<Vec3, 8> corners{};
+    std::optional<double> energy{};
+    std::optional<std::string> cellId{};
+    EventAttributes attributes{};
+};
+
+struct JetInput {
+    EventDirection direction{};
+    std::optional<double> energy{}, et{}, pt{};
+    std::optional<double> originX{}, originY{}, originZ{};
+    EventAttributes attributes{};
+};
+
+struct MissingEnergyInput {
+    double etx{}, ety{};
+    EventAttributes attributes{};
+};
+
+struct ParticleInput {
+    std::optional<double> energy{}, eta{}, phi{}, pt{};
+    EventAttributes attributes{};
+};
+
+class ParticleRef final : public detail::BuilderHandle {
+  public:
+    NH_API void addTrack(const TrackRef &track) const;
+    NH_API void addCluster(const CaloClusterRef &cluster) const;
+
+  private:
+    friend class ParticleCollection;
+    detail::ParticleKind kind_{};
+};
+
+struct ReconstructedParticleInput {
+    std::optional<std::int32_t> pdg{};
+    std::optional<double> mass{}, charge{}, energy{};
+    std::optional<Vec3> momentum{}, referencePoint{};
+    EventAttributes attributes{};
+};
+
+class ReconstructedParticleRef final : public detail::BuilderHandle {
+  public:
+    NH_API void addTrack(const TrackRef &track) const;
+    NH_API void addCluster(const CaloClusterRef &cluster) const;
+    NH_API void addParticle(const ReconstructedParticleRef &particle) const;
+    NH_API void setStartVertex(const VertexRef &vertex) const;
+    NH_API void setDecayVertex(const VertexRef &vertex) const;
+};
+
+struct MCParticleInput {
+    std::optional<std::int32_t> pdg{};
+    std::optional<double> mass{}, charge{}, time{};
+    std::optional<Vec3> momentum{}, vertex{}, endpoint{};
+    EventAttributes attributes{};
+};
+
+class MCParticleRef final : public detail::BuilderHandle {
+  public:
+    NH_API void addParent(const MCParticleRef &parent) const;
+    NH_API void addDaughter(const MCParticleRef &daughter) const;
+};
+
+class HitCollection final : public detail::BuilderHandle {
+  public:
+    NH_API HitRef add(HitInput input) const;
+    /// Copy columns, returning the first appended index. Obtain only the
+    /// references you need with ref(first + offset).
+    NH_API std::size_t extend(HitColumns columns) const;
+    [[nodiscard]] NH_API HitRef ref(std::size_t index) const;
+};
+
+class TrackCollection final : public detail::BuilderHandle {
+  public:
+    NH_API TrackRef add(TrackInput input = {}) const;
+};
+
+class VertexCollection final : public detail::BuilderHandle {
+  public:
+    NH_API VertexRef add(VertexInput input) const;
+};
+
+class CaloCellCollection final : public detail::BuilderHandle {
+  public:
+    NH_API CaloCellRef add(CaloCellInput input) const;
+    /// Copy columns, returning the first appended index. Obtain only the
+    /// references you need with ref(first + offset).
+    NH_API std::size_t extend(CaloCellColumns columns) const;
+    [[nodiscard]] NH_API CaloCellRef ref(std::size_t index) const;
+};
+
+class CaloClusterCollection final : public detail::BuilderHandle {
+  public:
+    NH_API CaloClusterRef add(CaloClusterInput input) const;
+};
+
+class CaloContributionCollection final : public detail::BuilderHandle {
+  public:
+    NH_API CaloContributionRef add(CaloContributionInput input) const;
+};
+
+class PlanarCellCollection final : public detail::BuilderHandle {
+  public:
+    NH_API void add(PlanarCellInput input) const;
+};
+
+class IrregularCellCollection final : public detail::BuilderHandle {
+  public:
+    NH_API void add(IrregularCellInput input) const;
+};
+
+class JetCollection final : public detail::BuilderHandle {
+  public:
+    NH_API void add(JetInput input) const;
+};
+
+class MissingEnergyCollection final : public detail::BuilderHandle {
+  public:
+    NH_API void add(MissingEnergyInput input) const;
+};
+
+class ParticleCollection final : public detail::BuilderHandle {
+  public:
+    NH_API ParticleRef add(ParticleInput input = {}) const;
+
+  private:
+    friend class EventBuilder;
+    detail::ParticleKind kind_{};
+};
+
+class ReconstructedParticleCollection final : public detail::BuilderHandle {
+  public:
+    NH_API ReconstructedParticleRef add(ReconstructedParticleInput input) const;
+};
+
+class MCParticleCollection final : public detail::BuilderHandle {
+  public:
+    NH_API MCParticleRef add(MCParticleInput input) const;
+};
+
+/// Create one event. Reopening a collection by kind and name appends to it.
+/// Use a builder and its handles from one thread at a time. Bulk setters
+/// replace their relation. An empty span denotes known empty membership.
+/// Handles are valid across builder moves, until finish() or destruction.
+/// Stale handles and cross-event links throw Error (NH1406).
+class EventBuilder {
+  public:
+    NH_API explicit EventBuilder(std::string key, EventHeader header = {});
+    EventBuilder(EventBuilder &&) noexcept = default;
+    EventBuilder &operator=(EventBuilder &&) noexcept = default;
+
+    NH_API void setAttributes(EventAttributes attributes);
+    NH_API HitCollection hits(std::string_view name);
+    NH_API TrackCollection tracks(std::string_view name);
+    NH_API VertexCollection vertices(std::string_view name);
+    NH_API CaloCellCollection caloCells(std::string_view name);
+    NH_API CaloClusterCollection caloClusters(std::string_view name);
+    NH_API CaloContributionCollection caloContributions(std::string_view name);
+    NH_API PlanarCellCollection planarCaloCells(std::string_view name, CaloPlane plane);
+    NH_API IrregularCellCollection irregularCaloCells(std::string_view name);
+    NH_API JetCollection jets(std::string_view name);
+    NH_API MissingEnergyCollection missingEnergy(std::string_view name);
+    NH_API ParticleCollection muons(std::string_view name);
+    NH_API ParticleCollection electrons(std::string_view name);
+    NH_API ParticleCollection photons(std::string_view name);
+    NH_API ReconstructedParticleCollection reconstructedParticles(std::string_view name);
+    NH_API MCParticleCollection mcParticles(std::string_view name);
+
+    [[nodiscard]] NH_API EventScene finish();
+
+  private:
+    std::shared_ptr<detail::EventData> data_;
+};
+
+} // namespace nodehammer

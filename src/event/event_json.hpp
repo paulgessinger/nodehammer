@@ -1,8 +1,8 @@
 #pragma once
 
+#include "event_data.hpp"
 #include <nlohmann/json.hpp>
 #include <nodehammer/diagnostics.hpp>
-#include <nodehammer/event_scene.hpp>
 
 #include <cmath>
 #include <functional>
@@ -117,7 +117,7 @@ struct Context {
     }
 };
 
-using ReadEvent = std::function<void(Json &, EventScene &)>;
+using ReadEvent = std::function<void(Json &, detail::EventData &)>;
 void readEventMap(std::string_view input, Context &context, std::vector<EventScene> &events,
                   const ReadEvent &readEvent);
 

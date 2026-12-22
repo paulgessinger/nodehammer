@@ -73,9 +73,10 @@ class EventParser final : public nlohmann::json_sax<Json> {
         auto &[parent, name] = stack_.back();
         if (stack_.size() == 1) {
             reader_.object(j);
-            auto &scene = events_.emplace_back();
-            scene.key = std::move(name);
-            readEvent_(j, scene);
+            auto scene = std::make_shared<detail::EventData>();
+            scene->key = std::move(name);
+            readEvent_(j, *scene);
+            events_.push_back(detail::EventAccess::freeze(std::move(scene)));
             reader_.path = source_;
         } else if (parent.is_array()) {
             parent.push_back(std::move(j));

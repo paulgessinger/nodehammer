@@ -4,7 +4,8 @@ Link `nodehammer::connector` to convert geometry and exchange event data in a
 native C++20 application. The connector reads and writes raw or zstd-compressed
 [NHB geometry](#saving-and-loading-geometry) in files and memory. It can use
 the application's existing ROOT, DD4hep and GeoModel installations.
-For events it supports [Phoenix JSON import and export](#events-in-memory)
+For events it supports [building an event](#events-in-memory),
+[Phoenix JSON import and export](#phoenix-json)
 and [EDM4hep JSON import](#reading-edm4hep-json).
 The [public API guide](public-api-sketch.md) lists the available functions.
 
@@ -91,30 +92,117 @@ exchange serialized bytes between independent deployments.
 
 ## Events in memory
 
-An [`EventScene`](../include/nodehammer/event_scene.hpp) owns one event.
-Populate its typed collection vectors directly or use `append` to get a
-reference for another object. Collection names are unique within an object
-kind. References contain the collection name and zero-based row index, so
-they survive vector growth. Preserve row order and collection names when
-editing a linked event.
+Construct one event with [`EventBuilder`](../include/nodehammer/event_builder.hpp).
+Its `finish()` method returns an immutable, cheaply copyable
+[`EventScene`](../include/nodehammer/event_scene.hpp). Readers return the same
+handle type. The SDK keeps the storage private and currently exposes only
+`valid()` for inspection.
 
 ```cpp
+#include <nodehammer/event_builder.hpp>
+
+using namespace nodehammer;
+
+EventBuilder event{"run42/event17", {.runNumber = "42", .eventNumber = "17"}};
+auto hits = event.hits("PixelClusters");
+auto tracks = event.tracks("CombinedTracks");
+auto hit = hits.add({
+    .position = Vec3{32.1, 12.3, 45.6},
+    .element = DetectorElementKey{"Pixel", 12345},
+});
+
+auto track = tracks.add({.charge = 1, .chi2 = 12.4, .ndof = 18});
+track.setReference({
+    .position = {0.1, 0.2, 1.3},
+    .momentum = Vec3{2.1, 0.8, 3.4},
+    .time = 0.0,
+});
+track.addState({
+    .parameters = TrackParameters{.position = {32.1, 12.32, 45.6},
+                                  .momentum = Vec3{2.08, 0.84, 3.4},
+                                  .time = 0.2},
+    .type = StateType::Measurement,
+    .location = StateLocation::FirstHit,
+    .hit = hit,
+});
+track.addState({
+    .type = StateType::Hole,
+    .element = DetectorElementKey{"Pixel", 67890},
+});
+
+auto cell = event.caloCells("ECAL").add({.energy = 1.2, .cellId = "0007"});
+auto cluster = event.caloClusters("Showers").add({
+    .energy = 4.2, .position = Vec3{1200, 32, 140},
+});
+cluster.addCell(cell, 0.5);
+auto scene = event.finish();
+```
+
+- Use detector-world mm, GeV, GeV/c, ns and radians. A missing optional time
+  means unknown. Zero is a supplied time. The header timestamp is an opaque
+  source value independent of these times. Use `event.setAttributes(...)` for
+  event decorations. `EventHeader::attributes` holds source header fields
+  that Phoenix cannot represent.
+- Reopening a collection by kind and name returns the same collection, even
+  if empty. Handles survive appends and moves of the owning builder. Finishing
+  or destroying the builder invalidates its handles. A stale handle, a second
+  `finish()` or a link across builders throws `nodehammer::Error` with `NH1406`.
+  The builder also rejects nonfinite physical values with this code at
+  insertion time.
+- A fitted position and its measurement can differ. Use `addState` for
+  ordered states and `addHit` for independent associations. A hit can have a
+  position, segment, box or just a detector element. A hole can identify a
+  sensor without creating a hit.
+- `setReference` and `setPerigee` replace the same track-level estimate.
+  The perigee convention fixes the beam line to the global z-axis through the
+  origin. The point of closest approach is
+  `(-d0 * sin(phi), d0 * cos(phi), z0)`. For a displaced or tilted beam line,
+  supply global parameters via `setReference`. A producer can also mark a
+  state with `StateLocation::Perigee`.
+- `setTrajectory` copies a span of ordered world positions from the producer.
+  The builder never samples a fitted track or infers a path through hits.
+- `addCell` takes an optional weight. The cluster retains its calibrated
+  energy independently of its membership, weights and constituent energies.
+
+### Building from arrays
+
+`extend` copies columns for point hits and calorimeter cells. For example,
+given spans of doubles for energy, eta and phi and a span of `std::uint64_t`
+cell IDs, a connector can append a whole collection at once. This example
+links the fifth and tenth cells of the new batch to one cluster.
+
+```cpp
+nodehammer::EventBuilder event{"run42/event18"};
+auto cells = event.caloCells("AllCalo");
+auto first = cells.extend({.energy = energies, .eta = etas, .phi = phis, .cellId = ids});
+auto cluster = event.caloClusters("TopoClusters").add({.energy = 12.0});
+cluster.addCell(cells.ref(first + 4), 0.75);
+cluster.addCell(cells.ref(first + 9));
+auto scene = event.finish();
+```
+
+Every nonempty column must have the same length. A mismatch fails before
+appending any rows. The returned index accounts for any existing rows in
+the collection. `ref` checks the index and creates a typed reference on demand.
+Use `setStates`, `setHits`, `setTracks` or `setCells` to replace a whole relation
+from a span. An empty span records known empty membership. Omitting the
+relation leaves it unknown.
+
+### Phoenix JSON
+
+For Phoenix export, supply an explicit trajectory or an untimed perigee and
+limit the event to fields the format can represent.
+
+```cpp
+#include <nodehammer/event_builder.hpp>
 #include <nodehammer/phoenix_json.hpp>
 
-nodehammer::EventScene event;
-event.key = "run42/event17";
+nodehammer::EventBuilder event{"run42/event17"};
+auto track = event.tracks("Fitted").add({.charge = 1});
+track.setPerigee({.d0 = 0.1, .z0 = 1.3, .phi = 0.4, .theta = 1.2, .qOverP = 0.05});
+event.vertices("Primary").add({.position = {1, 2, 3}}).addTrack(track);
 
-nodehammer::EventCollection<nodehammer::EventTrack> tracks{"Fitted", {}};
-nodehammer::EventTrack track;
-track.samples = {{1, 2, 3}, {4, 5, 6}};
-track.attributes.emplace_back("color", nodehammer::EventValue{"red"});
-nodehammer::EventVertex vertex;
-vertex.position = {1, 2, 3};
-vertex.addTrack(tracks.append(track));
-event.tracks.push_back(std::move(tracks));
-event.vertices.push_back({"Primary", {vertex}});
-
-auto json = nodehammer::toPhoenixJson(event);
+auto json = nodehammer::toPhoenixJson(event.finish());
 auto decoded = nodehammer::fromPhoenixJson(json);
 ```
 
@@ -137,10 +225,10 @@ from channel IDs. Phoenix has no standard field for detector references,
 so exporting a hit with an element key raises an error.
 
 Malformed input throws `nodehammer::Error` with code `NH1400`. Invalid or
-unrepresentable output raises `NH1401`. A track without a sampled segment
-produces `NH1402`. A link to an omitted collection or row produces `NH1403`
-and survives re-export. Use `nodehammer::resolve(event.tracks, ref)` to
-look up a track. It returns a borrowed pointer or `nullptr`.
+unrepresentable output raises `NH1401`, including Cartesian track references,
+timed perigees, track states, track-to-hit links and cluster membership.
+A Phoenix track without a sampled segment produces `NH1402`. A link to an
+omitted collection or row produces `NH1403` and survives re-export.
 
 ## Reading EDM4hep JSON
 
@@ -155,39 +243,29 @@ the original event key, exact run and event numbers and the raw header timestamp
 #include <nodehammer/edm4hep_json.hpp>
 
 auto result = nodehammer::fromEdm4hepJson(jsonText);
-for (const auto &event : result.events) {
-    for (const auto &collection : event.caloClusters) {
-        for (const auto &cluster : collection.rows) {
-            if (!cluster.hits) {
-                continue; // This source did not supply membership.
-            }
-            for (const auto &ref : *cluster.hits) {
-                if (const auto *cell = nodehammer::resolve(event.caloCells, ref)) {
-                    // cell->energy is one deposit. cluster.energy remains calibrated.
-                }
-            }
-        }
-    }
+if (!result.events.empty()) {
+    nodehammer::EventScene first = result.events.front();
+    // The handle shares its data and can outlive the result.
 }
 ```
 
 - Collection types determine the mapping. The reader indexes each event's
   numeric collection IDs before resolving references, so forward links work.
-  `sourceCollections` retains names, types, IDs and schema versions. A subset
+  The scene retains names, types, IDs and schema versions. A subset
   contains ordered source IDs and row indices pointing into owning collections.
 - Tracker hits, track states, vertices, calorimeter hits, clusters, simulated
   energy contributions, reconstructed particles and MC particles have typed
-  rows. Track samples follow the linked hit order when every position resolves.
+  rows. Tracks keep ordered hit links separately from their local helix states.
   A helix reference point is a pivot. The reader keeps curvature and slope
   without assuming a magnetic field or extrapolating a trajectory.
 - A cluster's position is its measured centroid. Its intrinsic angles describe
   the shower axis. A cell ID stays independent of the geometry catalog.
   Simulation contributions link a deposit to individual steps and MC particles.
-- Additional row fields remain in `attributes`. Other collection types, including
-  experiment-specific associations, retain their rows in `untypedRows` with
-  diagnostic `NH1405`. Missing link targets produce `NH1403`. References to omitted
-  collections keep the numeric ID in `unresolvedCollectionId`. Malformed JSON,
-  duplicate collection IDs and invalid indices raise `Error` with `NH1404`.
+- The reader preserves additional row attributes. Other collection types,
+  including experiment-specific associations, retain their original rows with
+  diagnostic `NH1405`. Missing link targets produce `NH1403`. References to
+  omitted collections keep their numeric IDs. Malformed JSON, duplicate
+  collection IDs and invalid indices raise `Error` with `NH1404`.
 
 EDM4hep support is import-only. Phoenix export rejects events containing
 source collections or other data that it cannot represent. Build a separate

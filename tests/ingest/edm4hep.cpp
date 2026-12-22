@@ -1,3 +1,4 @@
+#include "event/event_data.hpp"
 #include <nodehammer/edm4hep_json.hpp>
 #include <nodehammer/phoenix_json.hpp>
 
@@ -6,6 +7,7 @@
 
 namespace {
 using namespace nodehammer;
+using namespace nodehammer::detail;
 
 // Deliberately put links before their targets. Source IDs are sparse, can
 // exceed INT32_MAX and have different meanings in the next event.
@@ -79,7 +81,8 @@ void check(bool condition, const char *message) {
     }
 }
 
-void verify(const EventScene &e) {
+void verify(const EventScene &scene) {
+    const auto &e = EventAccess::get(scene);
     check(e.key == "Event 12" && e.runNumber == "0" && e.eventNumber == "18446744073709551615" &&
               e.timeStamp == 9007199254740993ULL,
           "exact header");
@@ -90,15 +93,19 @@ void verify(const EventScene &e) {
               hit.time == 0 && hit.attributes.front().first == "quality",
           "tracker hit");
     const auto &track = e.tracks.front().rows.front();
-    const auto &state = track.states->front();
-    check(!track.perigee && state.d0 == 0 && state.omega == -0.01 && state.tanLambda == 1.5 &&
-              state.referencePoint->at(0) == 6 && state.attributes.front().first == "covMatrix",
+    const auto &row = track.states->front();
+    const auto &state = std::get<HelixParameters>(row.parameters);
+    check(std::holds_alternative<std::monostate>(track.reference) && track.chi2 == 1.23 &&
+              row.location == StateLocation::InteractionPoint && state.time == 0 && !row.hit &&
+              state.d0 == 0 && state.omega == -0.01 && state.tanLambda == 1.5 &&
+              state.referencePoint->at(0) == 6 && row.attributes.front().first == "covMatrix",
           "helix state");
-    check(resolve(e.hits, track.hits->front()) == &hit && track.samples.size() == 2 &&
-              track.samples.front()[0] == 25 && track.samples.back()[2] == 20,
-          "ordered hit samples");
+    check(resolve(e.hits, track.hits->front()) == &hit && track.trajectory.empty() &&
+              resolve(e.hits, track.hits->back()) == &e.hits.at(1).rows.front(),
+          "ordered measurements without fabricated trajectory");
     const auto &other = e.tracks.front().rows.back();
-    check(other.samples.empty() && !other.hits && other.states->front().omega == 0,
+    check(other.trajectory.empty() && !other.hits &&
+              std::get<HelixParameters>(other.states->front().parameters).omega == 0,
           "state only track");
     const auto &cells = e.caloCells.front().rows;
     check(cells.front().cellId == "18446744073709551615" && cells.front().time == 4 &&
@@ -143,7 +150,7 @@ void verify(const EventScene &e) {
               e.sourceCollections.back().untypedRows->size() == 2,
           "source schema and user data");
     try {
-        (void)toPhoenixJson(e);
+        (void)toPhoenixJson(scene);
     } catch (const Error &ex) {
         check(ex.code() == "NH1401", "Phoenix export error");
         return;
@@ -151,13 +158,14 @@ void verify(const EventScene &e) {
     throw std::runtime_error("lossy Phoenix export");
 }
 
-void filtered(const EventScene &e) {
+void filtered(const EventScene &scene) {
+    const auto &e = EventAccess::get(scene);
     check(e.key == "Event 3" && !e.runNumber && e.hits.back().rows.empty(), "event isolation");
     const auto &tracks = e.tracks.front().rows;
     const auto &refs = *tracks.front().hits;
     check(resolve(e.hits, refs.front()) == &e.hits.front().rows.front() &&
               refs.at(1).unresolvedCollectionId == 14U && !resolve(e.hits, refs.at(1)) &&
-              tracks.front().samples.empty(),
+              tracks.front().trajectory.empty(),
           "missing hit must not create a false segment");
     check(tracks.back().hits->front().row == 999 &&
               tracks.back().hits->front().collection == "Actual",
@@ -207,7 +215,7 @@ int main() {
                 ++untyped;
             }
         }
-        check(unsampled == 3, "tracks without a sampled segment");
+        check(unsampled == 0, "independent relations have no trajectory requirement");
         check(untyped == 1, "untyped collection diagnostic");
         check(missing == 2 && !result.diags.hasErrors(), "partial event diagnostics");
         invalid();

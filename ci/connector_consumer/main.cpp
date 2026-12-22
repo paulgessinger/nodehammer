@@ -4,6 +4,7 @@
 #endif
 #endif
 #include <nodehammer/edm4hep_json.hpp>
+#include <nodehammer/event_builder.hpp>
 #include <nodehammer/nhb.hpp>
 #include <nodehammer/phoenix_json.hpp>
 #include <nodehammer/version.hpp>
@@ -27,18 +28,20 @@ int main() {
         "collID":17,"collType":"edm4hep::CalorimeterHitCollection",
         "collection":[{"cellID":9007199254740993,"energy":1.5,"position":{"x":1,"y":2,"z":3}}]
     }}})");
-    if (edm.events.at(0).caloCells.at(0).rows.at(0).cellId != "9007199254740993") {
-        std::cerr << "EDM4hep cell ID lost precision\n";
+    if (!edm.events.at(0).valid()) {
+        std::cerr << "EDM4hep import failed\n";
         return 1;
     }
-    nodehammer::EventScene event;
-    event.key = "example";
-    event.hits.push_back({"Pixels", {}});
-    nodehammer::EventHit hit;
-    hit.shape = nodehammer::EventPoint{1, 2, 3};
-    const auto ref = event.hits.front().append(hit);
-    const auto decoded = nodehammer::fromPhoenixJson(nodehammer::toPhoenixJson(event));
-    if (decoded.events.size() != 1 || !nodehammer::resolve(decoded.events.front().hits, ref)) {
+    nodehammer::EventBuilder event{"example"};
+    event.hits("Pixels").add(
+        {.position = nodehammer::Vec3{1, 2, 3}, .channelId = "9007199254740993"});
+    auto track = event.tracks("Fitted").add({.charge = 1});
+    track.setPerigee({.d0 = 0.1, .z0 = 2, .phi = 0.3, .theta = 1.2, .qOverP = 0.05});
+    event.vertices("Primary").add({.position = {1, 2, 3}}).addTrack(track);
+    const auto json = nodehammer::toPhoenixJson(event.finish());
+    const auto decoded = nodehammer::fromPhoenixJson(json);
+    if (decoded.events.size() != 1 || json.find("9007199254740993") == std::string::npos ||
+        nodehammer::toPhoenixJson(decoded.events) != json) {
         std::cerr << "Phoenix event round trip failed\n";
         return 1;
     }

@@ -10,6 +10,7 @@
 namespace nodehammer {
 namespace {
 
+using namespace detail;
 using event_json::Json;
 
 enum class Kind {
@@ -67,7 +68,7 @@ class Reader : public event_json::Context {
     explicit Reader(DiagnosticList &diags)
         : Context{codes::kFatalEdm4hepJson, "EDM4hep JSON"}, diags_(diags) {}
 
-    void event(Json &j, EventScene &scene) {
+    void event(Json &j, EventData &scene) {
         // Collections may have arbitrary names. Index all IDs before reading
         // any relations, including forward references and empty subsets.
         targets_.clear();
@@ -173,7 +174,6 @@ class Reader : public event_json::Context {
             }
             rows = nullptr;
         }
-        sampleTracks(scene);
     }
 
   private:
@@ -334,6 +334,8 @@ class Reader : public event_json::Context {
     }
 
     void read(Json &j, EventTrack &track) const {
+        track.chi2 = optional(j, "chi2");
+        track.ndof = optional(j, "ndf");
         links(j, "trackerHits", Kind::Hit, track.hits);
         links(j, "tracks", Kind::Track, track.segments);
         if (j.contains("trackStates")) {
@@ -343,7 +345,8 @@ class Reader : public event_json::Context {
             out.reserve(states.size());
             for (auto &v : states) {
                 object(v);
-                auto &state = out.emplace_back();
+                auto &row = out.emplace_back();
+                auto &state = row.parameters.emplace<HelixParameters>();
                 state.location = optionalInt(v, "location");
                 state.referencePoint = optionalPoint(v, "referencePoint");
                 state.d0 = optional(v, "D0");
@@ -352,7 +355,26 @@ class Reader : public event_json::Context {
                 state.omega = optional(v, "omega");
                 state.tanLambda = optional(v, "tanLambda");
                 state.time = optional(v, "time");
-                state.attributes = attributes(v);
+                row.attributes = attributes(v);
+                switch (state.location.value_or(0)) {
+                case 1:
+                    row.location = StateLocation::InteractionPoint;
+                    break;
+                case 2:
+                    row.location = StateLocation::FirstHit;
+                    break;
+                case 3:
+                    row.location = StateLocation::LastHit;
+                    break;
+                case 4:
+                    row.location = StateLocation::Calorimeter;
+                    break;
+                case 5:
+                    row.location = StateLocation::Vertex;
+                    break;
+                default:
+                    break;
+                }
             }
         }
     }
@@ -418,31 +440,6 @@ class Reader : public event_json::Context {
         links(j, "parents", Kind::MC, p.parents);
         links(j, "daughters", Kind::MC, p.daughters);
     }
-
-    void sampleTracks(EventScene &scene) const {
-        for (auto &c : scene.tracks) {
-            for (std::size_t i = 0; i < c.rows.size(); ++i) {
-                auto &track = c.rows[i];
-                if (track.hits) {
-                    track.samples.reserve(track.hits->size());
-                    for (const auto &ref : *track.hits) {
-                        const auto *hit = resolve(scene.hits, ref);
-                        const auto *p = hit ? std::get_if<EventPoint>(&hit->shape) : nullptr;
-                        if (!p) {
-                            // Never draw a segment across a missing measurement.
-                            track.samples.clear();
-                            break;
-                        }
-                        track.samples.push_back(*p);
-                    }
-                }
-                if (track.samples.size() < 2) {
-                    diags_.info(codes::kInfoTrackWithoutSegment, "Track has no sampled segment",
-                                scene.key + "/" + c.name + "[" + std::to_string(i) + "]");
-                }
-            }
-        }
-    }
 };
 
 } // namespace
@@ -451,7 +448,7 @@ Edm4hepResult fromEdm4hepJson(std::string_view json) {
     Edm4hepResult result;
     Reader reader(result.diags);
     event_json::readEventMap(json, reader, result.events,
-                             [&](Json &j, EventScene &scene) { reader.event(j, scene); });
+                             [&](Json &j, EventData &scene) { reader.event(j, scene); });
     return result;
 }
 

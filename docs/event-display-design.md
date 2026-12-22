@@ -10,7 +10,7 @@ the full native library and WebAssembly.
 | Phoenix JSON | Available | Available |
 | EDM4hep JSON | Available | Deferred |
 
-The [Phoenix codec](connector.md#events-in-memory) and
+The [C++ builder](connector.md#events-in-memory), [Phoenix codec](connector.md#phoenix-json) and
 [EDM4hep importer](connector.md#reading-edm4hep-json) use the portable
 [`EventScene` model](event-data-and-outlines.md#one-event-in-memory).
 Both adapters use `nlohmann_json` privately and require no experiment

@@ -16,9 +16,10 @@ can highlight a calorimeter cell or select all hits on a picked sensor.
 Both [Phase 1 readers](event-display-design.md#phase-1-event-formats) share
 an ordered event parser. The [connector SDK](connector.md), full native library
 and WebAssembly use the same C++20 implementation with a private JSON parser.
-The [Phoenix](../tests/ingest/phoenix.cpp) and [EDM4hep](../tests/ingest/edm4hep.cpp)
-fixtures exercise both native and WASM builds. A world-space event needs no
-detector catalog, native event encoding or live transport.
+The [builder](../tests/ingest/event_builder.cpp), [Phoenix](../tests/ingest/phoenix.cpp)
+and [EDM4hep](../tests/ingest/edm4hep.cpp) fixtures exercise both native and WASM builds.
+A world-space event needs no detector catalog, native event encoding or live
+transport.
 
 Defer TrackML CSV, ATLAS JiveXML, CMS `.ig` and EDM4hep ROOT input.
 A later connector adapter could use the experiment's installed libraries
@@ -66,7 +67,7 @@ event and can replace it without rebuilding the detector.
 | Kind | Minimum useful payload | Additional data to retain |
 | --- | --- | --- |
 | Tracker hit | World point, segment endpoints, box center and dimensions, or element key alone for an outline | Time, signal, channel and element keys |
-| Track | Ordered world samples or identified track parameters | Perigee convention, reference point, charge, momentum and hit links |
+| Track | Global parameters, perigee, ordered states or an explicit trajectory | Charge, fit quality, times, hit and element links |
 | Vertex | World point | Covariance, vertex type and track links |
 | Calorimeter hit or cell | Energy and a world position, imported footprint or resolvable cell key | Time, layer and channel ID |
 | Calorimeter cluster | Energy and a centroid, pointing direction or drawable constituents | Independent shower axis, hit links, shape and uncertainties |
@@ -74,9 +75,19 @@ event and can replace it without rebuilding the detector.
 An element key alone identifies the sensor without specifying a hit position.
 Do not place a synthetic hit at its center. Likewise, keep parameter-only
 tracks even when no propagation model is configured.
-Two samples suffice for a segment. Report rows that cannot yet be drawn.
-Jets, missing momentum and composite particles can use the same collection
-and link conventions later.
+
+The [builder](connector.md#events-in-memory) keeps a track's optional reference
+estimate separate from ordered states. It accepts global positions with optional
+momentum and time, or a track-level perigee about the global z-axis through the
+origin. A perigee can also be the location of an individual state. A state can
+link to a hit and keep its own fitted position. A hole can identify a sensor
+without a hit. Independent track-to-hit links carry no implied pairing with
+states.
+
+Keep explicit source trajectories such as Phoenix `pos` separate from states
+and measurements. The viewer owns interpolation, propagation and level of
+detail. Never persist extra points generated for drawing. The EDM4hep adapter
+retains native helix parameters and pivots without assuming a field.
 
 One option for a future native `.nhe` format is a versioned FlatBuffer per
 event, with flat arrays and offsets for variable-length tracks and links,

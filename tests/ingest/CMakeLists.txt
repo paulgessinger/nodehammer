@@ -21,9 +21,11 @@ endif()
 
 set_tests_properties(ingestion_core PROPERTIES FIXTURES_SETUP ingestion_sample)
 
-foreach(format IN ITEMS phoenix edm4hep)
+foreach(format IN ITEMS phoenix edm4hep event_builder)
     set(target nodehammer_${format}_test)
     add_executable(${target} ${format}.cpp)
+    # Inspect private event data without exposing a public reader API.
+    target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src")
     set_target_properties(${target} PROPERTIES
         CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
     nh_set_compiler_options(${target})

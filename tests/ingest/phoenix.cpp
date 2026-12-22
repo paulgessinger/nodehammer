@@ -1,3 +1,4 @@
+#include "event/event_data.hpp"
 #include <nodehammer/phoenix_json.hpp>
 
 #include <iostream>
@@ -6,6 +7,7 @@
 
 namespace {
 using namespace nodehammer;
+using namespace nodehammer::detail;
 
 constexpr std::string_view fixture = R"({
   "z/event": {
@@ -61,8 +63,9 @@ template <class F> void rejects(std::string_view code, F action) {
 }
 
 void verify(const PhoenixResult &result) {
-    check(result.events.size() == 2 && result.events.back().key == "a/event", "event order");
-    const auto &e = result.events.front();
+    check(result.events.size() == 2 && EventAccess::get(result.events.back()).key == "a/event",
+          "event order");
+    const auto &e = EventAccess::get(result.events.front());
     check(e.key == "z/event" && e.eventNumber == "18446744073709551615" && e.runNumber == "00017",
           "header");
     check(e.hits.size() == 5 && e.hits.back().rows.empty(), "empty collection");
@@ -76,11 +79,11 @@ void verify(const PhoenixResult &result) {
     const auto &tracks = e.tracks.front().rows;
     check(tracks.front().dca == 20 && e.jets.front().rows.front().originX == 50,
           "track and jet length conversion");
-    check(tracks.front().samples.size() == 2 && tracks.front().pt == 8, "sampled track");
-    const auto &p = tracks.at(1).perigee.value();
-    check(tracks.at(1).samples.empty() && p.qOverP == 1 && p.z0 == -20 && p.phi == 0, "perigee");
-    check(e.tracks.back().rows.front().samples.size() == 1 &&
-              e.tracks.back().rows.front().perigee->qOverP == 0,
+    check(tracks.front().trajectory.size() == 2 && tracks.front().pt == 8, "sampled track");
+    const auto &p = std::get<Perigee>(tracks.at(1).reference);
+    check(tracks.at(1).trajectory.empty() && p.qOverP == 1 && p.z0 == -20 && p.phi == 0, "perigee");
+    check(e.tracks.back().rows.front().trajectory.size() == 1 &&
+              std::get<Perigee>(e.tracks.back().rows.front().reference).qOverP == 0,
           "both track representations");
     const auto &vertices = e.vertices.front().rows;
     check(vertices.front().position[2] == 20 && vertices.front().tracks->size() == 2 &&
@@ -127,35 +130,8 @@ void roundTrip() {
           "decorations");
     verify(fromPhoenixJson(encoded, result.units));
     verify(fromPhoenixJson(toPhoenixJson(result.events)));
-    auto &event = result.events.front();
-    event.tracks.front().rows.front().samples.front()[0] = 42;
-    auto edited = fromPhoenixJson(toPhoenixJson(event));
-    check(edited.events.front().tracks.front().rows.front().samples.front()[0] == 42,
-          "edited payload");
-}
-
-void constructEvent() {
-    EventScene event;
-    event.key = "detector/\"test\"";
-    EventCollection<EventTrack> tracks{"Fitted", {}};
-    EventTrack track;
-    track.samples = {{1, 2, 3}, {4, 5, 6}};
-    track.attributes.emplace_back("color", EventValue{"red"});
-    EventVertex vertex;
-    const auto link = tracks.append(track);
-    vertex.addTrack(link);
-    vertex.addTrack(tracks.append(track));
-    event.tracks.push_back(std::move(tracks));
-    event.vertices.push_back({"Primary", {vertex}});
-    const auto result = fromPhoenixJson(toPhoenixJson(event));
-    const auto &scene = result.events.front();
-    const auto &group = scene.vertices.front().rows.front().tracks->front();
-    check(scene.key == event.key && group.collection == "Fitted" &&
-              group.rows == std::vector<std::size_t>{0, 1},
-          "SDK construction");
-    const auto *restored = resolve(scene.tracks, link);
-    check(restored && std::get<std::string>(restored->attributes.front().second.value) == "red",
-          "typed reference after append and round trip");
+    auto copy = result.events.front();
+    check(toPhoenixJson(copy) == toPhoenixJson(result.events.front()), "shared event");
 }
 
 void invalidInputs() {
@@ -171,27 +147,23 @@ void invalidInputs() {
     }
     rejects("NH1400", [] { (void)fromPhoenixJson("{}", {0, 1, 1}); });
     auto result = fromPhoenixJson(fixture);
-    auto &e = result.events.front();
-    result.events.back().key = e.key;
+    result.events.back() = result.events.front();
     rejects("NH1401", [&] { (void)toPhoenixJson(result.events); });
-    e.hits.back().name = e.hits.front().name;
-    rejects("NH1401", [&] { (void)toPhoenixJson(e); });
-    e.hits.back().name = "empty";
-    auto &hit = e.hits.front().rows.front();
-    hit.attributes.emplace_back("pos", EventValue{nullptr});
-    rejects("NH1401", [&] { (void)toPhoenixJson(e); });
-    hit.attributes.clear();
-    hit.shape = EventPoint{0, 1, std::numeric_limits<double>::infinity()};
-    rejects("NH1401", [&] { (void)toPhoenixJson(e); });
-    hit.shape = std::monostate{};
-    hit.element = DetectorElementKey{"pixel", 0};
-    rejects("NH1401", [&] { (void)toPhoenixJson(e); });
+    rejects("NH1401", [] { (void)toPhoenixJson(EventScene{}); });
+    const auto rejectsHit = [](HitInput input) {
+        EventBuilder builder("event");
+        builder.hits("test").add(std::move(input));
+        rejects("NH1401", [&] { (void)toPhoenixJson(builder.finish()); });
+    };
+    rejectsHit({.position = Vec3{}, .attributes = {{"pos", EventValue{nullptr}}}});
+    rejectsHit({.position = Vec3{},
+                .attributes = {{"bad", EventValue{std::numeric_limits<double>::infinity()}}}});
+    rejectsHit({.element = DetectorElementKey{"pixel", 0}});
 }
 } // namespace
 
 int main() {
     try {
-        constructEvent();
         roundTrip();
         invalidInputs();
     } catch (const nodehammer::Error &e) {
