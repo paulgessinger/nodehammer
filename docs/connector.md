@@ -95,8 +95,11 @@ exchange serialized bytes between independent deployments.
 Construct one event with [`EventBuilder`](../include/nodehammer/event_builder.hpp).
 Its `finish()` method returns an immutable, cheaply copyable
 [`EventScene`](../include/nodehammer/event_scene.hpp). Readers return the same
-handle type. The SDK keeps the storage private and currently exposes only
-`valid()` for inspection.
+handle type. Select events by `key()`, `runNumber()` or `eventNumber()`.
+These return owned strings and preserve leading zeros. Missing run and event
+numbers yield `std::nullopt`. On a default or moved-from handle, `valid()`
+returns false and identity access throws `nodehammer::Error` with `NH1407`.
+Collection rows remain private.
 
 ```cpp
 #include <nodehammer/event_builder.hpp>
@@ -121,16 +124,18 @@ track.addState({
     .parameters = TrackParameters{.position = {32.1, 12.32, 45.6},
                                   .momentum = Vec3{2.08, 0.84, 3.4},
                                   .time = 0.2},
-    .type = StateType::Measurement,
+    .flags = {.measurement = true, .material = true},
     .location = StateLocation::FirstHit,
     .hit = hit,
 });
 track.addState({
-    .type = StateType::Hole,
+    .flags = {.hole = true},
     .element = DetectorElementKey{"Pixel", 67890},
 });
 
-auto cell = event.caloCells("ECAL").add({.energy = 1.2, .cellId = "0007"});
+auto cell = event.caloCells("ECAL").add({
+    .energy = 1.2, .cellId = "0007", .element = DetectorElementKey{"ECAL", 7},
+});
 auto cluster = event.caloClusters("Showers").add({
     .energy = 4.2, .position = Vec3{1200, 32, 140},
 });
@@ -151,18 +156,42 @@ auto scene = event.finish();
   insertion time.
 - A fitted position and its measurement can differ. Use `addState` for
   ordered states and `addHit` for independent associations. A hit can have a
-  position, segment, box or just a detector element. A hole can identify a
-  sensor without creating a hit.
-- `setReference` and `setPerigee` replace the same track-level estimate.
-  The perigee convention fixes the beam line to the global z-axis through the
-  origin. The point of closest approach is
-  `(-d0 * sin(phi), d0 * cos(phi), z0)`. For a displaced or tilted beam line,
-  supply global parameters via `setReference`. A producer can also mark a
-  state with `StateLocation::Perigee`.
+  position, segment, box or just a detector element. Box dimensions are full
+  extents. A hole can identify a sensor without a hit. It excludes measurement
+  and outlier flags. Any of these states can also mark a material crossing.
+- `setReference` replaces the track-level estimate. Both references and states
+  use global `TrackParameters`. Supply a position and optionally a momentum
+  vector or a direction. The builder normalizes a finite, nonzero direction
+  and leaves momentum unknown. A supplied zero momentum is a known value.
+  Time is independent of either vector.
+- The producer resolves its own reference surface and beam position. Use
+  `StateLocation::Perigee` to label a state at closest approach. Scalar
+  `TrackInput` fields such as `d0`, `z0`, `pt` and `momentum` are source
+  summaries for display and cuts. They never determine geometry.
 - `setTrajectory` copies a span of ordered world positions from the producer.
   The builder never samples a fitted track or infers a path through hits.
-- `addCell` takes an optional weight. The cluster retains its calibrated
-  energy independently of its membership, weights and constituent energies.
+- A cell or cluster can omit its direction. When present, supply `phi` and
+  either `eta` or `theta`, including explicit zeros. Jets require a direction.
+  A cell weight multiplies its signed energy. Omitting the weight leaves it
+  unspecified. A weight of zero is explicit. Membership and weights leave the
+  cluster's calibrated energy unchanged.
+- For a planar collection, let `n` be the unit vector along the plane normal.
+  Local (0, 0) is at `distance * n`. Rotate the global X and Y axes by the
+  shortest rotation from +Z to `n`. Use the identity for +Z and a half turn
+  around Y for -Z, giving axes -X and +Y on the back endcap. This follows
+  [Phoenix's plane rotation](https://github.com/HSF/phoenix/blob/3bb607063a46586d8c6b9e66cdc3eb0f7627001c/packages/phoenix-event-display/src/loaders/objects/phoenix-objects.ts#L862-L879)
+  and the [Three.js opposite-vector convention](https://github.com/mrdoob/three.js/blob/dev/src/math/Quaternion.js#L439-L475).
+
+A telescope operating without a magnetic field can supply a fitted direction
+even when it cannot measure momentum. This reference has unit direction
+(0, 0.6, 0.8) and unknown momentum and time.
+
+```cpp
+nodehammer::EventBuilder event{"telescope"};
+auto track = event.tracks("Tracks").add();
+track.setReference({.position = {0.5, -0.2, 12}, .direction = nodehammer::Vec3{0, 3, 4}});
+auto scene = event.finish();
+```
 
 ### Building from arrays
 
@@ -184,22 +213,32 @@ auto scene = event.finish();
 Every nonempty column must have the same length. A mismatch fails before
 appending any rows. The returned index accounts for any existing rows in
 the collection. `ref` checks the index and creates a typed reference on demand.
+
+For element lookup, pass `.readout = "ECAL", .elementId = ids` to `extend`.
+Hits can use just this pair. Cells also require energy. Use a separate batch
+for each readout within the same collection. Source `channelId` and `cellId`
+columns are independent. A connector can reuse the same span for both IDs
+when their meaning agrees.
+
 Use `setStates`, `setHits`, `setTracks` or `setCells` to replace a whole relation
 from a span. An empty span records known empty membership. Omitting the
 relation leaves it unknown.
 
 ### Phoenix JSON
 
-For Phoenix export, supply an explicit trajectory or an untimed perigee and
-limit the event to fields the format can represent.
+For Phoenix export, supply an explicit trajectory for each track and limit
+the event to fields the format can represent.
 
 ```cpp
 #include <nodehammer/event_builder.hpp>
 #include <nodehammer/phoenix_json.hpp>
 
+#include <array>
+
 nodehammer::EventBuilder event{"run42/event17"};
 auto track = event.tracks("Fitted").add({.charge = 1});
-track.setPerigee({.d0 = 0.1, .z0 = 1.3, .phi = 0.4, .theta = 1.2, .qOverP = 0.05});
+const std::array<nodehammer::Vec3, 2> path{{{1, 2, 3}, {4, 5, 6}}};
+track.setTrajectory(path);
 event.vertices("Primary").add({.position = {1, 2, 3}}).addTrack(track);
 
 auto json = nodehammer::toPhoenixJson(event.finish());
@@ -212,8 +251,14 @@ Use `toPhoenixJson(decoded.events, decoded.units)` to write the entire map
 in the input convention. For a source using centimetres, MeV and ns, pass
 `PhoenixUnits{10, 0.001, 1}` to the reader. Defaults are mm, GeV and ns.
 Angles are radians. The inverse momentum in `dparams` scales inversely with
-the energy unit. Decorations such as labels, cut metadata and style hints
-retain their source values.
+the energy unit. The adapter preserves imported `dparams` for re-export.
+Phoenix supplies no reference origin with those numbers. The reader never
+infers a global reference from them or from the first trajectory point.
+
+Decorations such as labels, cut metadata and style hints retain their source
+values. Phoenix reserves typed field names per object kind, even when the
+field is absent. For example, supply track `pT` through `TrackInput::pt`.
+Use a nested object for raw producer attributes with conflicting names.
 
 The codec handles [Phoenix's documented object kinds](https://github.com/HSF/phoenix/blob/main/guides/developers/event_data_format.md),
 including planar and eight-corner calorimeter cells. It preserves nested
@@ -221,14 +266,19 @@ decorations, named empty collections, parameter-only tracks and associations.
 Point arrays and vertex coordinates are written as objects with `pos`.
 Run, event, hit, channel and cell identifiers are written as strings to
 preserve large integers in JavaScript. Detector element keys are separate
-from channel IDs. Phoenix has no standard field for detector references,
-so exporting a hit with an element key raises an error.
+from channel and cell IDs. Phoenix has no standard field for detector
+references, so exporting a hit or cell with an element key raises an error.
 
 Malformed input throws `nodehammer::Error` with code `NH1400`. Invalid or
-unrepresentable output raises `NH1401`, including Cartesian track references,
-timed perigees, track states, track-to-hit links and cluster membership.
+unrepresentable output raises `NH1401`, including reserved decorations,
+global track references, track states, track-to-hit links and cluster
+membership. Adding a trajectory leaves those restrictions in place.
 A Phoenix track without a sampled segment produces `NH1402`. A link to an
 omitted collection or row produces `NH1403` and survives re-export.
+
+Both JSON readers treat `null` in optional measurements such as `time` or
+`chi2` as missing and report `NH1408`. Required numbers, individual vector
+components and identifiers still require valid values.
 
 ## Reading EDM4hep JSON
 
@@ -243,10 +293,14 @@ the original event key, exact run and event numbers and the raw header timestamp
 #include <nodehammer/edm4hep_json.hpp>
 
 auto result = nodehammer::fromEdm4hepJson(jsonText);
-if (!result.events.empty()) {
-    nodehammer::EventScene first = result.events.front();
-    // The handle shares its data and can outlive the result.
+nodehammer::EventScene selected;
+for (const auto &event : result.events) {
+    if (event.key() == "Event 12") {
+        selected = event;
+        break;
+    }
 }
+// selected.valid() tells you whether the event was found.
 ```
 
 - Collection types determine the mapping. The reader indexes each event's
@@ -263,13 +317,23 @@ if (!result.events.empty()) {
   Simulation contributions link a deposit to individual steps and MC particles.
 - The reader preserves additional row attributes. Other collection types,
   including experiment-specific associations, retain their original rows with
-  diagnostic `NH1405`. Missing link targets produce `NH1403`. References to
-  omitted collections keep their numeric IDs. Malformed JSON, duplicate
-  collection IDs and invalid indices raise `Error` with `NH1404`.
+  diagnostic `NH1405`. References to omitted collections keep their numeric
+  IDs. The reader groups missing targets (`NH1403`) by source collection,
+  relation and target within an event and reports the first example.
+- The podio markers `-1` and `-2` stand for unavailable objects. Subsets keep
+  these slots so later row numbers stay stable. Relation lists keep available
+  links in order. A list containing only unavailable objects is absent, while
+  an explicit `[]` remains a known empty list. Malformed JSON, duplicate
+  collection IDs and indices below `-2` raise `Error` with `NH1404`.
 
-EDM4hep support is import-only. Phoenix export rejects events containing
-source collections or other data that it cannot represent. Build a separate
-Phoenix-compatible event to make an explicit selection for export.
+The builder keeps general reconstructed particles separate from the named
+Phoenix muon, electron and photon collections. A PDG code alone cannot
+preserve the source collection kind, vertex links and daughter relations.
+
+EDM4hep support is import-only. Phoenix export rejects source collections
+and other data that it cannot represent. The opaque scene has no public row
+access for converting an imported event. A producer that also needs Phoenix
+output can build a compatible selection directly from its original data.
 
 ## Saving and loading geometry
 

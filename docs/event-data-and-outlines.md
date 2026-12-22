@@ -57,17 +57,17 @@ event and can replace it without rebuilding the detector.
   cluster → calorimeter hits, track → tracker hits and vertex → tracks.
   Preserve optional contribution weights when supplied. A missing relation
   means unavailable information. An empty list means a known empty membership.
-- **Detector references.** A hit can carry its original channel ID and a
+- **Detector references.** A hit or cell can carry its source ID and a
   separate element key `(readout, uint64 ID)`. Encode 64-bit IDs as strings
   in JSON to preserve them through JS. Many pixels can refer to one sensor.
   When a cell ID already identifies the drawable element, use that ID once
-  with the collection's readout. An NHE never needs a copy of the detector
+  with the corresponding readout. An NHE never needs a copy of the detector
   catalog, solid or world transform.
 
 | Kind | Minimum useful payload | Additional data to retain |
 | --- | --- | --- |
 | Tracker hit | World point, segment endpoints, box center and dimensions, or element key alone for an outline | Time, signal, channel and element keys |
-| Track | Global parameters, perigee, ordered states or an explicit trajectory | Charge, fit quality, times, hit and element links |
+| Track | Global estimate, ordered states or an explicit trajectory | Charge, fit quality, times, hit and element links |
 | Vertex | World point | Covariance, vertex type and track links |
 | Calorimeter hit or cell | Energy and a world position, imported footprint or resolvable cell key | Time, layer and channel ID |
 | Calorimeter cluster | Energy and a centroid, pointing direction or drawable constituents | Independent shower axis, hit links, shape and uncertainties |
@@ -77,17 +77,20 @@ Do not place a synthetic hit at its center. Likewise, keep parameter-only
 tracks even when no propagation model is configured.
 
 The [builder](connector.md#events-in-memory) keeps a track's optional reference
-estimate separate from ordered states. It accepts global positions with optional
-momentum and time, or a track-level perigee about the global z-axis through the
-origin. A perigee can also be the location of an individual state. A state can
-link to a hit and keep its own fitted position. A hole can identify a sensor
-without a hit. Independent track-to-hit links carry no implied pairing with
-states.
+estimate separate from ordered states. Both use a global position with optional
+time. A producer can add a momentum vector or just the direction if it lacks
+a momentum scale. A perigee is a possible state location. The connector
+provides the global coordinates using its own beam and surface conventions.
+A state can link to a hit and keep its own fitted position. A hole can identify
+a sensor without a hit. Material crossings can coincide with either. Independent
+track-to-hit links carry no implied pairing with states.
 
 Keep explicit source trajectories such as Phoenix `pos` separate from states
 and measurements. The viewer owns interpolation, propagation and level of
 detail. Never persist extra points generated for drawing. The EDM4hep adapter
-retains native helix parameters and pivots without assuming a field.
+retains native helix parameters and pivots without assuming a field. The
+Phoenix adapter preserves `dparams` privately for round trips without assuming
+a beam origin.
 
 One option for a future native `.nhe` format is a versioned FlatBuffer per
 event, with flat arrays and offsets for variable-length tracks and links,

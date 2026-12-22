@@ -4,6 +4,7 @@
 #include "event_json.hpp"
 
 #include <charconv>
+#include <map>
 #include <unordered_map>
 #include <utility>
 
@@ -63,10 +64,10 @@ Kind collectionKind(std::string_view type) {
     return Kind::Other;
 }
 
-class Reader : public event_json::Context {
+class Reader : public event_json::ReadContext {
   public:
-    explicit Reader(DiagnosticList &diags)
-        : Context{codes::kFatalEdm4hepJson, "EDM4hep JSON"}, diags_(diags) {}
+    explicit Reader(DiagnosticList &diagnostics)
+        : ReadContext{{codes::kFatalEdm4hepJson, "EDM4hep JSON"}, diagnostics} {}
 
     void event(Json &j, EventData &scene) {
         // Collections may have arbitrary names. Index all IDs before reading
@@ -116,7 +117,7 @@ class Reader : public event_json::Context {
                 for (const auto &row : rows) {
                     path = base + "[" + std::to_string(ids.size()) + "]";
                     const auto oid = objectId(row);
-                    (void)target(oid, kind);
+                    (void)target(oid, kind, "subset");
                     ids.push_back(oid);
                 }
             } else {
@@ -131,7 +132,7 @@ class Reader : public event_json::Context {
                         object(h);
                         scene.runNumber = identifier(h, "runNumber");
                         scene.eventNumber = identifier(h, "eventNumber");
-                        if (h.contains("timeStamp")) {
+                        if (hasValue(h, "timeStamp")) {
                             scene.timeStamp = integer<std::uint64_t>(take(h, "timeStamp"));
                         }
                         scene.headerAttributes = attributes(h);
@@ -162,8 +163,8 @@ class Reader : public event_json::Context {
                     collection(source, rows, scene.mcParticles);
                     break;
                 case Kind::Other:
-                    diags_.info(codes::kInfoUntypedEventCollection,
-                                "Retained untyped collection " + source.type, path);
+                    diags.info(codes::kInfoUntypedEventCollection,
+                               "Retained untyped collection " + source.type, path);
                     auto &extra = source.untypedRows.emplace();
                     extra.reserve(rows.size());
                     for (const auto &row : rows) {
@@ -172,6 +173,7 @@ class Reader : public event_json::Context {
                     break;
                 }
             }
+            reportMissingLinks();
             rows = nullptr;
         }
     }
@@ -183,8 +185,30 @@ class Reader : public event_json::Context {
         std::size_t count;
         bool subset;
     };
-    DiagnosticList &diags_;
     std::unordered_map<std::uint32_t, Target> targets_;
+
+    // A filtered calorimeter can have millions of links to one dropped
+    // collection. Keep a count and one example per relation and target ID
+    // while reading a source collection. Relation names are string literals.
+    struct MissingLinks {
+        std::size_t count{};
+        std::int32_t firstIndex{};
+        std::string firstPath;
+    };
+    std::map<std::pair<std::string_view, std::uint32_t>, MissingLinks> missing_;
+
+    void reportMissingLinks() {
+        for (const auto &[key, missing] : missing_) {
+            const auto &[relation, id] = key;
+            diags.warn(codes::kWarnMissingEventTarget,
+                       std::to_string(missing.count) + " unresolved " +
+                           (missing.count == 1 ? "link" : "links") + " in " +
+                           std::string(relation) + ", first target " + std::to_string(id) + ":" +
+                           std::to_string(missing.firstIndex),
+                       missing.firstPath);
+        }
+        missing_.clear();
+    }
 
     template <class T> T integer(const Json &v) const {
         // In particular, never route a large cell ID through a double or
@@ -226,7 +250,7 @@ class Reader : public event_json::Context {
     }
 
     std::optional<std::int32_t> optionalInt(Json &j, const char *key) const {
-        if (!j.contains(key)) {
+        if (!hasValue(j, key)) {
             return {};
         }
         return integer<std::int32_t>(take(j, key));
@@ -238,7 +262,7 @@ class Reader : public event_json::Context {
     }
 
     std::optional<EventPoint> optionalPoint(Json &j, const char *key) const {
-        if (!j.contains(key)) {
+        if (!hasValue(j, key)) {
             return {};
         }
         return point(take(j, key));
@@ -247,50 +271,65 @@ class Reader : public event_json::Context {
     EventObjectId objectId(const Json &j) const {
         object(j);
         const auto index = integer<std::int32_t>(j.at("index"));
-        if (index < 0) {
-            fail("Negative index in a collection relation");
+        if (index < -2) {
+            fail("Invalid index in a collection relation");
         }
-        return {integer<std::uint32_t>(j.at("collectionID")), static_cast<std::uint32_t>(index)};
+        return {integer<std::uint32_t>(j.at("collectionID")), index};
     }
 
-    const Target *target(EventObjectId oid, Kind expected) const {
+    const Target *target(EventObjectId oid, Kind expected, std::string_view relation) {
         const auto it = targets_.find(oid.collectionId);
-        const bool known =
-            it != targets_.end() && !it->second.subset && it->second.kind == expected;
-        if (!known || oid.index >= it->second.count) {
-            diags_.warn(codes::kWarnMissingEventTarget,
-                        "Unresolved link to " + std::to_string(oid.collectionId) + ":" +
-                            std::to_string(oid.index),
-                        path);
+        const bool known = oid.index >= 0 && it != targets_.end() && !it->second.subset &&
+                           it->second.kind == expected;
+        if (!known || std::cmp_greater_equal(oid.index, it->second.count)) {
+            auto &missing = missing_[{relation, oid.collectionId}];
+            if (missing.count == 0) {
+                missing.firstPath = path;
+                missing.firstIndex = oid.index;
+            }
+            ++missing.count;
         }
         return known ? &it->second : nullptr;
     }
 
-    template <class T> EventRef<T> ref(const Json &j, Kind expected) const {
-        auto oid = objectId(j);
-        if (const auto *coll = target(oid, expected)) {
-            return {coll->name, oid.index};
+    template <class T>
+    std::optional<EventRef<T>> ref(EventObjectId oid, Kind expected, std::string_view relation) {
+        const auto *coll = target(oid, expected, relation);
+        if (oid.index < 0) {
+            return {};
         }
-        return {{}, oid.index, oid.collectionId};
+        const auto index = static_cast<std::size_t>(oid.index);
+        if (coll) {
+            return EventRef<T>{coll->name, index};
+        }
+        return EventRef<T>{{}, index, oid.collectionId};
     }
 
     template <class T>
     void links(Json &j, const char *key, Kind expected,
-               std::optional<std::vector<EventRef<T>>> &out) const {
+               std::optional<std::vector<EventRef<T>>> &out) {
         if (!j.contains(key)) {
             return;
         }
         const auto values = take(j, key);
         array(values);
-        auto &refs = out.emplace();
-        refs.reserve(values.size());
+        // [] is known empty. A nonempty list of unavailable podio objects
+        // conveys no membership information, so leave the optional absent.
+        if (values.empty()) {
+            out.emplace();
+        }
         for (const auto &item : values) {
-            refs.push_back(ref<T>(item, expected));
+            if (auto reference = ref<T>(objectId(item), expected, key)) {
+                if (!out) {
+                    out.emplace().reserve(values.size());
+                }
+                out->push_back(std::move(*reference));
+            }
         }
     }
 
     template <class T>
-    void link(Json &j, const char *key, Kind expected, std::optional<EventRef<T>> &out) const {
+    void link(Json &j, const char *key, Kind expected, std::optional<EventRef<T>> &out) {
         if (!j.contains(key)) {
             return;
         }
@@ -299,13 +338,11 @@ class Reader : public event_json::Context {
         if (value.is_array() && value.size() != 1) {
             fail("Expected a single object reference");
         }
-        const auto &item = value.is_array() ? value.front() : value;
-        object(item);
-        const auto index = integer<std::int32_t>(item.at("index"));
-        if (index == -1 || index == -2) {
-            return; // podio untracked / unavailable
+        const auto oid = objectId(value.is_array() ? value.front() : value);
+        // An unavailable optional single relation is normal.
+        if (oid.index >= 0) {
+            out = ref<T>(oid, expected, key);
         }
-        out = ref<T>(item, expected);
     }
 
     template <class T>
@@ -325,7 +362,7 @@ class Reader : public event_json::Context {
         }
     }
 
-    void read(Json &j, EventHit &hit) const {
+    void read(Json &j, EventHit &hit) {
         hit.channelId = identifier(j, "cellID");
         hit.shape = point(take(j, "position"));
         hit.time = optional(j, "time");
@@ -333,7 +370,7 @@ class Reader : public event_json::Context {
         link(j, "particle", Kind::MC, hit.particle);
     }
 
-    void read(Json &j, EventTrack &track) const {
+    void read(Json &j, EventTrack &track) {
         track.chi2 = optional(j, "chi2");
         track.ndof = optional(j, "ndf");
         links(j, "trackerHits", Kind::Hit, track.hits);
@@ -379,13 +416,13 @@ class Reader : public event_json::Context {
         }
     }
 
-    void read(Json &j, EventVertex &v) const {
+    void read(Json &j, EventVertex &v) {
         v.position = point(take(j, "position"));
         links(j, "particles", Kind::Reconstructed, v.particles);
         link(j, "associatedParticle", Kind::Reconstructed, v.associatedParticle);
     }
 
-    void read(Json &j, EventCaloDeposit &cell) const {
+    void read(Json &j, EventCaloDeposit &cell) {
         cell.energy = number(take(j, "energy"));
         cell.cellId = identifier(j, "cellID");
         cell.time = optional(j, "time");
@@ -396,7 +433,7 @@ class Reader : public event_json::Context {
         }
     }
 
-    void read(Json &j, EventCaloContribution &c) const {
+    void read(Json &j, EventCaloContribution &c) {
         c.energy = number(take(j, "energy"));
         c.pdg = optionalInt(j, "PDG");
         c.time = optional(j, "time");
@@ -405,7 +442,7 @@ class Reader : public event_json::Context {
         link(j, "particle", Kind::MC, c.particle);
     }
 
-    void read(Json &j, EventCaloCluster &cluster) const {
+    void read(Json &j, EventCaloCluster &cluster) {
         cluster.energy = number(take(j, "energy"));
         cluster.position = optionalPoint(j, "position");
         cluster.intrinsicTheta = optional(j, "iTheta");
@@ -415,7 +452,7 @@ class Reader : public event_json::Context {
         links(j, "clusters", Kind::Cluster, cluster.clusters);
     }
 
-    void read(Json &j, EventReconstructedParticle &p) const {
+    void read(Json &j, EventReconstructedParticle &p) {
         p.pdg = optionalInt(j, "PDG");
         p.charge = optional(j, "charge");
         p.mass = optional(j, "mass");
@@ -429,7 +466,7 @@ class Reader : public event_json::Context {
         link(j, "decayVertex", Kind::Vertex, p.decayVertex);
     }
 
-    void read(Json &j, EventMCParticle &p) const {
+    void read(Json &j, EventMCParticle &p) {
         p.pdg = optionalInt(j, "PDG");
         p.charge = optional(j, "charge");
         p.mass = optional(j, "mass");

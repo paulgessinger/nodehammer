@@ -66,7 +66,7 @@ struct EventSegment {
 };
 
 struct EventBox {
-    Vec3 center, dimensions;
+    Vec3 center, dimensions; ///< Full extents along the global axes.
 };
 
 /// Supply one shape, an element alone, or a shape and an element together.
@@ -81,12 +81,15 @@ struct HitInput {
     EventAttributes attributes{};
 };
 
-/// Borrowed for one extend() call. Optional columns are empty or have the
-/// same number of entries as position.
+/// Borrowed for one extend() call. Supply positions, element IDs or both.
+/// All non-empty columns have the same length. Pair elementId with one
+/// readout per batch, independently of channelId.
 struct HitColumns {
     std::span<const Vec3> position{};
     std::span<const std::uint64_t> channelId{};
     std::span<const double> time{}, energyDeposit{};
+    std::string_view readout{};
+    std::span<const std::uint64_t> elementId{};
 };
 
 class MCParticleRef;
@@ -95,21 +98,19 @@ class HitRef final : public detail::BuilderHandle {
     NH_API void setParticle(const MCParticleRef &particle) const;
 };
 
-/// A global estimate. A position alone is useful when momentum is unavailable.
+/// A global estimate. Supply a momentum vector in GeV/c, a nonzero direction
+/// when the magnitude is unknown, or neither. The builder normalizes direction.
 struct TrackParameters {
     Vec3 position{};
-    std::optional<Vec3> momentum{};
+    std::optional<Vec3> momentum{}, direction{};
     std::optional<double> time{};
 };
 
-/// Closest approach to the global z-axis through (0,0,0). Position is
-/// (-d0 sin(phi), d0 cos(phi), z0). qOverP is signed charge over momentum.
-struct Perigee {
-    double d0{}, z0{}, phi{}, theta{}, qOverP{};
-    std::optional<double> time{};
+/// A measurement or a hole can also be a material crossing.
+struct StateFlags {
+    bool measurement{}, outlier{}, hole{}, material{};
 };
 
-enum class StateType { Unspecified, Measurement, Outlier, Hole, Material };
 enum class StateLocation {
     Unspecified,
     Perigee,
@@ -122,13 +123,15 @@ enum class StateLocation {
 
 struct TrackState {
     std::optional<TrackParameters> parameters{};
-    StateType type{StateType::Unspecified};
+    StateFlags flags{};
     StateLocation location{StateLocation::Unspecified};
     std::optional<HitRef> hit{};
     std::optional<DetectorElementKey> element{};
     EventAttributes attributes{};
 };
 
+/// Source-defined scalar summaries for inspection and cuts. These do not
+/// define a position, direction or trajectory.
 struct TrackInput {
     std::optional<double> charge{}, chi2{}, ndof{};
     std::optional<double> momentum{}, pt{}, d0{}, z0{}, dca{};
@@ -137,9 +140,8 @@ struct TrackInput {
 
 class TrackRef final : public detail::BuilderHandle {
   public:
-    /// Set the single track-level estimate. Either setter replaces the previous one.
+    /// Replace the single track-level estimate in global coordinates.
     NH_API void setReference(TrackParameters parameters) const;
-    NH_API void setPerigee(Perigee perigee) const;
     /// Copy a producer-supplied trajectory, independent of the fit and measurements.
     NH_API void setTrajectory(std::span<const Vec3> positions) const;
     NH_API void addState(TrackState state) const;
@@ -167,8 +169,7 @@ class VertexRef final : public detail::BuilderHandle {
 
 /// Direction from the origin. Supply eta or theta along with phi.
 struct EventDirection {
-    double phi{};
-    std::optional<double> eta{}, theta{};
+    std::optional<double> phi{}, eta{}, theta{};
 };
 
 struct CaloDisplay {
@@ -195,16 +196,20 @@ struct CaloCellInput {
     std::optional<std::string> cellId{};
     std::optional<Vec3> position{};
     std::optional<double> time{};
+    std::optional<DetectorElementKey> element{};
     EventAttributes attributes{};
 };
 
 /// Borrowed for one extend() call. Energy sets the row count. Supply eta
-/// and phi together, global positions, cell IDs, or a combination.
+/// and phi together, global positions, cell IDs, element keys or a combination.
+/// Pair elementId with one readout per batch, independently of cellId.
 struct CaloCellColumns {
     std::span<const double> energy{}, eta{}, phi{};
     std::span<const std::uint64_t> cellId{};
     std::span<const Vec3> position{};
     std::span<const double> time{};
+    std::string_view readout{};
+    std::span<const std::uint64_t> elementId{};
 };
 
 class CaloCellRef final : public detail::BuilderHandle {
@@ -226,12 +231,17 @@ struct CaloClusterInput {
 
 class CaloClusterRef final : public detail::BuilderHandle {
   public:
+    /// Weight multiplies the signed cell energy. Omitted means unspecified.
+    /// Membership never changes the calibrated cluster energy.
     NH_API void addCell(const CaloCellRef &cell, std::optional<double> weight = {}) const;
     NH_API void setCells(std::span<const CaloCellRef> cells,
                          std::span<const double> weights = {}) const;
     NH_API void addCluster(const CaloClusterRef &cluster) const;
 };
 
+/// Let n be the unit vector along the nonzero normal. The plane origin is
+/// distance * n. Rotate global X/Y by the shortest rotation from +Z to n.
+/// For -Z use a half turn about Y, giving local axes -X and +Y.
 struct CaloPlane {
     Vec3 normal{};
     double distance{};

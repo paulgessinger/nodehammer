@@ -4,8 +4,10 @@
 
 #include "event_json.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <type_traits>
 #include <unordered_set>
@@ -16,50 +18,16 @@ namespace {
 using namespace detail;
 using event_json::Json;
 
-struct Codec : event_json::Context {
+void checkUnits(const event_json::Context &context, PhoenixUnits units) {
+    for (const double scale : {units.lengthToMm, units.energyToGeV, units.timeToNs}) {
+        if (!(scale > 0) || !std::isfinite(scale)) {
+            context.fail("Phoenix unit scales must be finite and positive");
+        }
+    }
+}
+
+struct Reader : event_json::ReadContext {
     PhoenixUnits units;
-
-    void checkUnits() const {
-        for (const double scale : {units.lengthToMm, units.energyToGeV, units.timeToNs}) {
-            if (!(scale > 0) || !std::isfinite(scale)) {
-                fail("Phoenix unit scales must be finite and positive");
-            }
-        }
-    }
-
-    Json encodeAttribute(const EventValue &value) const {
-        return std::visit(
-            [&](const auto &v) -> Json {
-                using T = std::decay_t<decltype(v)>;
-                if constexpr (std::is_same_v<T, EventValue::Object>) {
-                    return decorated(Json::object(), v);
-                } else if constexpr (std::is_same_v<T, EventValue::Array>) {
-                    auto result = Json::array();
-                    for (const auto &item : v) {
-                        result.push_back(encodeAttribute(item));
-                    }
-                    return result;
-                } else if constexpr (std::is_same_v<T, double>) {
-                    return finite(v);
-                } else {
-                    return v;
-                }
-            },
-            value.value);
-    }
-
-    Json decorated(Json j, const EventAttributes &attrs) const {
-        for (const auto &[key, value] : attrs) {
-            if (!j.emplace(key, encodeAttribute(value)).second) {
-                fail("Duplicate attribute '" + key + "'");
-            }
-        }
-        return j;
-    }
-};
-
-struct Reader : Codec {
-    DiagnosticList &diags;
 
     template <std::size_t N> std::array<double, N> coordinates(const Json &a, double scale) const {
         if (!a.is_array() || a.size() != N) {
@@ -115,12 +83,13 @@ struct Reader : Codec {
         }
         if (j.contains("dparams")) {
             const auto p = coordinates<5>(take(j, "dparams"), 1);
-            track.reference =
-                Perigee{finite(p[0] * units.lengthToMm), finite(p[1] * units.lengthToMm), p[2],
-                        p[3], finite(p[4] / units.energyToGeV)};
+            track.reference = PhoenixTrackParameters{finite(p[0] * units.lengthToMm),
+                                                     finite(p[1] * units.lengthToMm), p[2], p[3],
+                                                     finite(p[4] / units.energyToGeV)};
         }
-        if (track.trajectory.empty() && !std::holds_alternative<Perigee>(track.reference)) {
-            fail("Track needs a trajectory or perigee parameters");
+        if (track.trajectory.empty() &&
+            !std::holds_alternative<PhoenixTrackParameters>(track.reference)) {
+            fail("Track needs a trajectory or Phoenix dparams");
         }
         if (track.trajectory.size() < 2) {
             diags.info(codes::kInfoTrackWithoutSegment, "Track has no sampled segment", path);
@@ -138,6 +107,9 @@ struct Reader : Codec {
     void read(Json &j, EventVertex &v) const {
         const auto mm = units.lengthToMm;
         if (j.contains("pos")) {
+            if (j.contains("x") || j.contains("y") || j.contains("z")) {
+                fail("Ambiguous vertex position");
+            }
             v.position = coordinates<3>(take(j, "pos"), mm);
         } else {
             v.position = {number(take(j, "x"), mm), number(take(j, "y"), mm),
@@ -321,6 +293,9 @@ struct Reader : Codec {
                 object(data);
                 const auto p = coordinates<4>(take(data, "plane"), 1);
                 collection.normal = {p[0], p[1], p[2]};
+                if (collection.normal == Vec3{}) {
+                    fail("A plane normal must be nonzero");
+                }
                 collection.distance = finite(p[3] * units.lengthToMm);
                 auto cells = take(data, "cells");
                 collection.attributes = attributes(data);
@@ -332,7 +307,45 @@ struct Reader : Codec {
     }
 };
 
-struct Writer : Codec {
+struct Writer : event_json::Context {
+    PhoenixUnits units;
+
+    Json encodeAttribute(const EventValue &value) const {
+        return std::visit(
+            [&](const auto &v) -> Json {
+                using T = std::decay_t<decltype(v)>;
+                if constexpr (std::is_same_v<T, EventValue::Object>) {
+                    return decorated(Json::object(), v);
+                } else if constexpr (std::is_same_v<T, EventValue::Array>) {
+                    auto result = Json::array();
+                    for (const auto &item : v) {
+                        result.push_back(encodeAttribute(item));
+                    }
+                    return result;
+                } else if constexpr (std::is_same_v<T, double>) {
+                    return finite(v);
+                } else {
+                    return v;
+                }
+            },
+            value.value);
+    }
+
+    // A decoration must not acquire units or semantics on re-import.
+    // emplace catches emitted fields. Reserve optional keys and aliases too.
+    Json decorated(Json j, const EventAttributes &attrs,
+                   std::initializer_list<std::string_view> reserved = {}) const {
+        for (const auto &[key, value] : attrs) {
+            if (std::find(reserved.begin(), reserved.end(), key) != reserved.end()) {
+                fail("Reserved Phoenix attribute '" + key + "'");
+            }
+            if (!j.emplace(key, encodeAttribute(value)).second) {
+                fail("Duplicate attribute '" + key + "'");
+            }
+        }
+        return j;
+    }
+
     template <std::size_t N> Json coordinates(const std::array<double, N> &p, double scale) const {
         auto result = Json::array();
         for (const auto value : p) {
@@ -354,10 +367,10 @@ struct Writer : Codec {
     }
 
     Json direction(const EventDirection &d) const {
-        if (!d.eta && !d.theta) {
-            fail("Expected eta or theta");
+        if (!d.phi || (!d.eta && !d.theta)) {
+            fail("Expected phi and either eta or theta");
         }
-        Json j{{"phi", finite(d.phi)}};
+        Json j{{"phi", finite(*d.phi)}};
         put(j, "eta", d.eta);
         put(j, "theta", d.theta);
         return j;
@@ -397,19 +410,19 @@ struct Writer : Codec {
         put(j, "channelID", hit.channelId);
         put(j, "id", hit.sourceId);
         put(j, "time", hit.time, units.timeToNs);
-        return j;
+        return decorated(std::move(j), hit.attributes, {"type", "channelID", "id", "time"});
     }
 
     Json write(const EventTrack &t) const {
-        const auto *perigee = std::get_if<Perigee>(&t.reference);
-        if (std::holds_alternative<TrackParameters>(t.reference) || (perigee && perigee->time)) {
-            fail("Phoenix dparams cannot encode a Cartesian reference or perigee time");
+        const auto *params = std::get_if<PhoenixTrackParameters>(&t.reference);
+        if (std::holds_alternative<TrackParameters>(t.reference)) {
+            fail("Phoenix dparams cannot encode a global track reference");
         }
         if (t.states || t.hits || t.segments) {
             fail("Phoenix tracks cannot encode states, hit references or segments");
         }
-        if (t.trajectory.empty() && !perigee) {
-            fail("Track needs a trajectory or perigee parameters");
+        if (t.trajectory.empty() && !params) {
+            fail("Track needs a trajectory or Phoenix dparams");
         }
         Json j = Json::object();
         if (!t.trajectory.empty()) {
@@ -419,8 +432,8 @@ struct Writer : Codec {
             }
             j["pos"] = std::move(points);
         }
-        if (perigee) {
-            const auto &p = *perigee;
+        if (params) {
+            const auto &p = *params;
             j["dparams"] = {finite(p.d0 / units.lengthToMm), finite(p.z0 / units.lengthToMm),
                             finite(p.phi), finite(p.theta), finite(p.qOverP * units.energyToGeV)};
         }
@@ -432,7 +445,9 @@ struct Writer : Codec {
         put(j, "d0", t.d0, units.lengthToMm);
         put(j, "z0", t.z0, units.lengthToMm);
         put(j, "dca", t.dca, units.lengthToMm);
-        return j;
+        return decorated(
+            std::move(j), t.attributes,
+            {"pos", "dparams", "charge", "chi2", "dof", "mom", "pT", "d0", "z0", "dca"});
     }
 
     Json write(const EventVertex &v) const {
@@ -455,7 +470,8 @@ struct Writer : Codec {
                 j["linkedTracks"] = std::move(indices);
             }
         }
-        return j;
+        return decorated(std::move(j), v.attributes,
+                         {"x", "y", "z", "linkedTrackCollection", "linkedTracks"});
     }
 
     template <class T> Json tower(const T &d) const {
@@ -469,12 +485,13 @@ struct Writer : Codec {
         put(j, "side", d.display.side, units.lengthToMm);
         put(j, "length", d.display.length, units.lengthToMm);
         put(j, "cellID", d.cellId);
-        return j;
+        return decorated(std::move(j), d.attributes,
+                         {"eta", "theta", "radius", "z", "side", "length", "cellID"});
     }
 
     Json write(const EventCaloDeposit &cell) const {
-        if (cell.contributions) {
-            fail("Phoenix cells cannot encode contributions");
+        if (cell.element || cell.contributions) {
+            fail("Phoenix cells cannot encode detector element references or contributions");
         }
         return tower(cell);
     }
@@ -491,7 +508,7 @@ struct Writer : Codec {
                {"cellSize", finite(c.cellSize / units.lengthToMm)},
                {"energy", finite(c.energy / units.energyToGeV)}};
         put(j, "cellID", c.cellId);
-        return j;
+        return decorated(std::move(j), c.attributes, {"energy", "cellID"});
     }
 
     Json write(const EventIrregularCell &c) const {
@@ -505,7 +522,7 @@ struct Writer : Codec {
         j["vtx"] = std::move(corners);
         put(j, "energy", c.energy, units.energyToGeV);
         put(j, "cellID", c.cellId);
-        return j;
+        return decorated(std::move(j), c.attributes, {"energy", "cellID"});
     }
 
     Json write(const EventJet &jet) const {
@@ -516,12 +533,15 @@ struct Writer : Codec {
         put(j, "origin_X", jet.originX, units.lengthToMm);
         put(j, "origin_Y", jet.originY, units.lengthToMm);
         put(j, "origin_Z", jet.originZ, units.lengthToMm);
-        return j;
+        return decorated(
+            std::move(j), jet.attributes,
+            {"eta", "theta", "energy", "et", "pt", "origin_X", "origin_Y", "origin_Z"});
     }
 
     Json write(const EventMissingEnergy &m) const {
-        return {{"etx", finite(m.etx / units.energyToGeV)},
-                {"ety", finite(m.ety / units.energyToGeV)}};
+        return decorated({{"etx", finite(m.etx / units.energyToGeV)},
+                          {"ety", finite(m.ety / units.energyToGeV)}},
+                         m.attributes);
     }
 
     template <class T>
@@ -547,7 +567,8 @@ struct Writer : Codec {
         put(j, "pt", p.pt, units.energyToGeV);
         links(j, "LinkedTracks", p.tracks);
         links(j, "LinkedClusters", p.clusters);
-        return j;
+        return decorated(std::move(j), p.attributes,
+                         {"energy", "eta", "phi", "pt", "LinkedTracks", "LinkedClusters"});
     }
 
     template <class T> Json rows(const std::vector<T> &items) {
@@ -562,7 +583,7 @@ struct Writer : Codec {
                     fail("Inconsistent hit types in one collection");
                 }
             }
-            result.push_back(decorated(write(row), row.attributes));
+            result.push_back(write(row));
         }
         return result;
     }
@@ -570,6 +591,10 @@ struct Writer : Codec {
     template <class C>
     void collections(Json &j, const EventData &scene, const char *kind,
                      const std::vector<C> &items) {
+        if (j.contains(kind)) {
+            path = scene.key;
+            fail("Reserved Phoenix collection name '" + std::string(kind) + "'");
+        }
         if (items.empty()) {
             return;
         }
@@ -614,9 +639,13 @@ template <class IO, class Scene> void transferCollections(IO &io, Json &j, Scene
 PhoenixResult fromPhoenixJson(std::string_view json, PhoenixUnits units) {
     PhoenixResult result;
     result.units = units;
-    Reader reader{{{codes::kFatalPhoenixJson, "Phoenix JSON"}, units}, result.diags};
-    reader.checkUnits();
+    Reader reader{{{codes::kFatalPhoenixJson, "Phoenix JSON"}, result.diags}, units};
+    checkUnits(reader, units);
     event_json::readEventMap(json, reader, result.events, [&](Json &j, EventData &scene) {
+        if ((j.contains("event number") && j.contains("eventNumber")) ||
+            (j.contains("run number") && j.contains("runNumber"))) {
+            reader.fail("Ambiguous event or run number");
+        }
         scene.eventNumber =
             reader.id(j, j.contains("event number") ? "event number" : "eventNumber");
         scene.runNumber = reader.id(j, j.contains("run number") ? "run number" : "runNumber");
@@ -627,8 +656,8 @@ PhoenixResult fromPhoenixJson(std::string_view json, PhoenixUnits units) {
 }
 
 std::string toPhoenixJson(std::span<const EventScene> events, PhoenixUnits units) {
-    Writer writer{{{codes::kFatalPhoenixExport, "Phoenix JSON"}, units}};
-    writer.checkUnits();
+    Writer writer{{codes::kFatalPhoenixExport, "Phoenix JSON"}, units};
+    checkUnits(writer, units);
     try {
         std::string output = "{";
         std::unordered_set<std::string_view> keys;
@@ -651,6 +680,8 @@ std::string toPhoenixJson(std::span<const EventScene> events, PhoenixUnits units
             auto j = Json::object();
             writer.put(j, "event number", scene.eventNumber);
             writer.put(j, "run number", scene.runNumber);
+            j = writer.decorated(std::move(j), scene.attributes,
+                                 {"event number", "run number", "eventNumber", "runNumber"});
             transferCollections(writer, j, scene);
             writer.path = scene.key;
             if (keys.size() > 1) {
@@ -658,7 +689,7 @@ std::string toPhoenixJson(std::span<const EventScene> events, PhoenixUnits units
             }
             output += Json(scene.key).dump();
             output += ':';
-            output += writer.decorated(std::move(j), scene.attributes).dump();
+            output += j.dump();
         }
         output += '}';
         return output;

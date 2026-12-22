@@ -35,6 +35,31 @@ template <class... Columns> void checkLengths(std::size_t count, const Columns &
     }
 }
 
+// Geometric growth keeps even small repeated batches amortized linear.
+template <class T> void reserveForAppend(std::vector<T> &rows, std::size_t count) {
+    if (count > rows.max_size() - rows.size()) {
+        invalid("Collection size exceeds the supported limit");
+    }
+    const auto required = rows.size() + count;
+    const auto capacity = rows.capacity();
+    if (required > capacity) {
+        const auto growth = std::min(capacity / 2, rows.max_size() - capacity);
+        rows.reserve(std::max(required, capacity + growth));
+    }
+}
+
+void checkElement(const std::optional<DetectorElementKey> &element) {
+    if (element && element->readout.empty()) {
+        invalid("A detector element needs a readout name");
+    }
+}
+
+template <class Columns> void checkElements(const Columns &columns, std::size_t count) {
+    if (count != 0 && columns.readout.empty() != columns.elementId.empty()) {
+        invalid("Supply a readout name and element IDs together");
+    }
+}
+
 bool finiteValue(double value) { return std::isfinite(value); }
 
 template <class T, std::size_t N> bool finiteValue(const std::array<T, N> &values) {
@@ -55,15 +80,41 @@ template <class... T> void checkNumbers(const T &...values) {
     }
 }
 
-void checkParameters(const TrackParameters &parameters) {
-    checkNumbers(parameters.position, parameters.momentum, parameters.time);
+void prepareParameters(TrackParameters &parameters) {
+    checkNumbers(parameters.position, parameters.momentum, parameters.direction, parameters.time);
+    if (!parameters.direction) {
+        return;
+    }
+    if (parameters.momentum) {
+        invalid("Supply either a momentum vector or a direction");
+    }
+    auto &d = *parameters.direction;
+    // Scale first so even very small or large finite inputs have a usable norm.
+    const double scale = std::max({std::abs(d[0]), std::abs(d[1]), std::abs(d[2])});
+    if (scale == 0) {
+        invalid("A track direction must be nonzero");
+    }
+    for (auto &v : d) {
+        v /= scale;
+    }
+    const double norm = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    for (auto &v : d) {
+        v /= norm;
+    }
+}
+
+void checkDirection(const EventDirection &d) {
+    checkNumbers(d.phi, d.eta, d.theta);
+    if (d.phi.has_value() != (d.eta || d.theta)) {
+        invalid("A direction requires phi and either eta or theta");
+    }
 }
 
 template <class T> void checkTower(const T &input) {
-    const auto &d = input.direction;
+    checkDirection(input.direction);
     const auto &display = input.display;
-    checkNumbers(input.energy, input.position, input.time, d.phi, d.eta, d.theta, display.radius,
-                 display.z, display.side, display.length);
+    checkNumbers(input.energy, input.position, input.time, display.radius, display.z, display.side,
+                 display.length);
 }
 
 auto particles(ParticleKind kind) {
@@ -144,6 +195,19 @@ struct BuilderAccess {
 
 using namespace detail;
 
+namespace {
+const EventData &sceneData(const EventScene &scene) {
+    if (!scene.valid()) {
+        throw Error(codes::kFatalEmptyEventScene, "Cannot read an empty EventScene", "EventScene");
+    }
+    return EventAccess::get(scene);
+}
+} // namespace
+
+std::string EventScene::key() const { return sceneData(*this).key; }
+std::optional<std::string> EventScene::runNumber() const { return sceneData(*this).runNumber; }
+std::optional<std::string> EventScene::eventNumber() const { return sceneData(*this).eventNumber; }
+
 EventBuilder::EventBuilder(std::string key, EventHeader header)
     : data_(std::make_shared<EventData>()) {
     data_->key = std::move(key);
@@ -171,6 +235,7 @@ HitCollection EventBuilder::hits(std::string_view name) {
 
 HitRef HitCollection::add(HitInput input) const {
     checkNumbers(input.position, input.time, input.energyDeposit);
+    checkElement(input.element);
     const auto shapes =
         input.position.has_value() + input.segment.has_value() + input.box.has_value();
     if (shapes > 1 || (shapes == 0 && !input.element) || (input.circular && !input.position)) {
@@ -198,14 +263,21 @@ HitRef HitCollection::add(HitInput input) const {
 
 std::size_t HitCollection::extend(HitColumns columns) const {
     auto &rows = BuilderAccess::collection(*this, &EventData::hits).rows;
-    const auto count = columns.position.size();
-    checkLengths(count, columns.channelId, columns.time, columns.energyDeposit);
+    const auto count =
+        columns.position.empty() ? columns.elementId.size() : columns.position.size();
+    checkLengths(count, columns.channelId, columns.time, columns.energyDeposit, columns.elementId);
+    checkElements(columns, count);
     checkNumbers(columns.position, columns.time, columns.energyDeposit);
     const auto first = rows.size();
-    rows.reserve(first + count);
+    reserveForAppend(rows, count);
     for (std::size_t i = 0; i < count; ++i) {
         auto &hit = rows.emplace_back();
-        hit.shape = columns.position[i];
+        if (!columns.position.empty()) {
+            hit.shape = columns.position[i];
+        }
+        if (!columns.elementId.empty()) {
+            hit.element.emplace(std::string(columns.readout), columns.elementId[i]);
+        }
         if (!columns.channelId.empty()) {
             hit.channelId = std::to_string(columns.channelId[i]);
         }
@@ -249,8 +321,9 @@ CaloCellCollection EventBuilder::caloCells(std::string_view name) {
 
 CaloCellRef CaloCellCollection::add(CaloCellInput input) const {
     checkTower(input);
-    if (!input.position && !input.cellId && !input.direction.eta && !input.direction.theta) {
-        invalid("Calorimeter cells need a direction, ID or position");
+    checkElement(input.element);
+    if (!input.position && !input.cellId && !input.direction.phi && !input.element) {
+        invalid("Calorimeter cells need a direction, ID, position or element");
     }
     return BuilderAccess::add<CaloCellRef>(*this, &EventData::caloCells, std::move(input));
 }
@@ -258,19 +331,25 @@ CaloCellRef CaloCellCollection::add(CaloCellInput input) const {
 std::size_t CaloCellCollection::extend(CaloCellColumns columns) const {
     auto &rows = BuilderAccess::collection(*this, &EventData::caloCells).rows;
     const auto count = columns.energy.size();
-    checkLengths(count, columns.eta, columns.phi, columns.cellId, columns.position, columns.time);
+    checkLengths(count, columns.eta, columns.phi, columns.cellId, columns.position, columns.time,
+                 columns.elementId);
+    checkElements(columns, count);
     if (columns.eta.empty() != columns.phi.empty()) {
         invalid("Calorimeter directions require both eta and phi");
     }
-    if (count && columns.eta.empty() && columns.cellId.empty() && columns.position.empty()) {
-        invalid("Calorimeter cells need directions, IDs or positions");
+    if (count && columns.eta.empty() && columns.cellId.empty() && columns.position.empty() &&
+        columns.elementId.empty()) {
+        invalid("Calorimeter cells need directions, IDs, positions or elements");
     }
     checkNumbers(columns.energy, columns.eta, columns.phi, columns.position, columns.time);
     const auto first = rows.size();
-    rows.reserve(first + count);
+    reserveForAppend(rows, count);
     for (std::size_t i = 0; i < count; ++i) {
         auto &cell = rows.emplace_back();
         cell.energy = columns.energy[i];
+        if (!columns.elementId.empty()) {
+            cell.element.emplace(std::string(columns.readout), columns.elementId[i]);
+        }
         if (!columns.eta.empty()) {
             cell.direction = {.phi = columns.phi[i], .eta = columns.eta[i]};
         }
@@ -315,6 +394,9 @@ CaloContributionRef CaloContributionCollection::add(CaloContributionInput input)
 
 PlanarCellCollection EventBuilder::planarCaloCells(std::string_view name, CaloPlane plane) {
     checkNumbers(plane.normal, plane.distance);
+    if (plane.normal == Vec3{}) {
+        invalid("A plane normal must be nonzero");
+    }
     const auto previous = active(data_).planarCaloCells.size();
     auto result =
         BuilderAccess::open<PlanarCellCollection>(data_, &EventData::planarCaloCells, name);
@@ -351,8 +433,11 @@ JetCollection EventBuilder::jets(std::string_view name) {
 }
 
 void JetCollection::add(JetInput input) const {
-    checkNumbers(input.direction.phi, input.direction.eta, input.direction.theta, input.energy,
-                 input.pt, input.et, input.originX, input.originY, input.originZ);
+    checkDirection(input.direction);
+    if (!input.direction.phi) {
+        invalid("A jet needs a direction");
+    }
+    checkNumbers(input.energy, input.pt, input.et, input.originX, input.originY, input.originZ);
     BuilderAccess::collection(*this, &EventData::jets).rows.push_back(std::move(input));
 }
 
@@ -413,13 +498,8 @@ MCParticleRef MCParticleCollection::add(MCParticleInput input) const {
 }
 
 void TrackRef::setReference(TrackParameters parameters) const {
-    checkParameters(parameters);
+    prepareParameters(parameters);
     BuilderAccess::row(*this, &EventData::tracks).reference = parameters;
-}
-
-void TrackRef::setPerigee(Perigee perigee) const {
-    checkNumbers(perigee.d0, perigee.z0, perigee.phi, perigee.theta, perigee.qOverP, perigee.time);
-    BuilderAccess::row(*this, &EventData::tracks).reference = perigee;
 }
 
 void TrackRef::setTrajectory(std::span<const Vec3> positions) const {
@@ -430,12 +510,16 @@ void TrackRef::setTrajectory(std::span<const Vec3> positions) const {
 
 namespace {
 EventTrackState makeState(const TrackRef &track, TrackState state) {
+    checkElement(state.element);
+    if (state.flags.hole && (state.hit || state.flags.measurement || state.flags.outlier)) {
+        invalid("A hole cannot carry a hit, measurement or outlier");
+    }
     EventTrackState row;
     if (state.parameters) {
-        checkParameters(*state.parameters);
+        prepareParameters(*state.parameters);
         row.parameters = *state.parameters;
     }
-    row.type = state.type;
+    row.flags = state.flags;
     row.location = state.location;
     if (state.hit) {
         row.hit = BuilderAccess::link(track, *state.hit, &EventData::hits);

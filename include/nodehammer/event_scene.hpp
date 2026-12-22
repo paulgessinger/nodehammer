@@ -1,6 +1,10 @@
 #pragma once
 
+#include <nodehammer/visibility.hpp>
+
 #include <memory>
+#include <optional>
+#include <string>
 
 namespace nodehammer {
 
@@ -15,6 +19,12 @@ struct EventAccess;
 class EventScene {
   public:
     [[nodiscard]] bool valid() const noexcept { return static_cast<bool>(data_); }
+
+    /// Owned identity values preserve the source spelling. Empty handles
+    /// throw Error (NH1407). A missing header number yields std::nullopt.
+    [[nodiscard]] NH_API std::string key() const;
+    [[nodiscard]] NH_API std::optional<std::string> runNumber() const;
+    [[nodiscard]] NH_API std::optional<std::string> eventNumber() const;
 
   private:
     friend struct detail::EventAccess;

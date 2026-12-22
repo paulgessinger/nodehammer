@@ -9,6 +9,7 @@
 #include <nodehammer/phoenix_json.hpp>
 #include <nodehammer/version.hpp>
 
+#include <array>
 #include <iostream>
 
 #ifdef CONSUMER_WITH_TGEO
@@ -28,19 +29,21 @@ int main() {
         "collID":17,"collType":"edm4hep::CalorimeterHitCollection",
         "collection":[{"cellID":9007199254740993,"energy":1.5,"position":{"x":1,"y":2,"z":3}}]
     }}})");
-    if (!edm.events.at(0).valid()) {
+    if (edm.events.at(0).key() != "Event 0" || edm.events.at(0).runNumber()) {
         std::cerr << "EDM4hep import failed\n";
         return 1;
     }
-    nodehammer::EventBuilder event{"example"};
+    nodehammer::EventBuilder event{"example", {.eventNumber = "007"}};
     event.hits("Pixels").add(
         {.position = nodehammer::Vec3{1, 2, 3}, .channelId = "9007199254740993"});
     auto track = event.tracks("Fitted").add({.charge = 1});
-    track.setPerigee({.d0 = 0.1, .z0 = 2, .phi = 0.3, .theta = 1.2, .qOverP = 0.05});
+    const std::array<nodehammer::Vec3, 2> path{{{1, 2, 3}, {4, 5, 6}}};
+    track.setTrajectory(path);
     event.vertices("Primary").add({.position = {1, 2, 3}}).addTrack(track);
     const auto json = nodehammer::toPhoenixJson(event.finish());
     const auto decoded = nodehammer::fromPhoenixJson(json);
-    if (decoded.events.size() != 1 || json.find("9007199254740993") == std::string::npos ||
+    if (decoded.events.size() != 1 || decoded.events.front().eventNumber() != "007" ||
+        json.find("9007199254740993") == std::string::npos ||
         nodehammer::toPhoenixJson(decoded.events) != json) {
         std::cerr << "Phoenix event round trip failed\n";
         return 1;

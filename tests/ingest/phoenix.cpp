@@ -63,10 +63,11 @@ template <class F> void rejects(std::string_view code, F action) {
 }
 
 void verify(const PhoenixResult &result) {
-    check(result.events.size() == 2 && EventAccess::get(result.events.back()).key == "a/event",
-          "event order");
+    check(result.events.size() == 2 && result.events.back().key() == "a/event", "event order");
     const auto &e = EventAccess::get(result.events.front());
-    check(e.key == "z/event" && e.eventNumber == "18446744073709551615" && e.runNumber == "00017",
+    check(result.events.front().key() == "z/event" &&
+              result.events.front().eventNumber() == "18446744073709551615" &&
+              result.events.front().runNumber() == "00017",
           "header");
     check(e.hits.size() == 5 && e.hits.back().rows.empty(), "empty collection");
     check(std::get<EventPoint>(e.hits.front().rows.at(1).shape)[0] == 40, "point order");
@@ -80,10 +81,11 @@ void verify(const PhoenixResult &result) {
     check(tracks.front().dca == 20 && e.jets.front().rows.front().originX == 50,
           "track and jet length conversion");
     check(tracks.front().trajectory.size() == 2 && tracks.front().pt == 8, "sampled track");
-    const auto &p = std::get<Perigee>(tracks.at(1).reference);
-    check(tracks.at(1).trajectory.empty() && p.qOverP == 1 && p.z0 == -20 && p.phi == 0, "perigee");
+    const auto &p = std::get<PhoenixTrackParameters>(tracks.at(1).reference);
+    check(tracks.at(1).trajectory.empty() && p.qOverP == 1 && p.z0 == -20 && p.phi == 0,
+          "source dparams");
     check(e.tracks.back().rows.front().trajectory.size() == 1 &&
-              std::get<Perigee>(e.tracks.back().rows.front().reference).qOverP == 0,
+              std::get<PhoenixTrackParameters>(e.tracks.back().rows.front().reference).qOverP == 0,
           "both track representations");
     const auto &vertices = e.vertices.front().rows;
     check(vertices.front().position[2] == 20 && vertices.front().tracks->size() == 2 &&
@@ -134,13 +136,60 @@ void roundTrip() {
     check(toPhoenixJson(copy) == toPhoenixJson(result.events.front()), "shared event");
 }
 
+void decorations() {
+    const auto collision = [](auto populate) {
+        EventBuilder event{"event"};
+        populate(event);
+        rejects("NH1401", [&] { (void)toPhoenixJson(event.finish(), {1, 0.001, 1}); });
+    };
+    collision([](auto &event) {
+        auto track = event.tracks("T").add();
+        track.setTrajectory(std::array<Vec3, 2>{});
+        track.setAttribute("pT", EventValue{2500.});
+    });
+    collision(
+        [](auto &event) { event.vertices("V").add({.attributes = {{"x", EventValue{2.}}}}); });
+    collision([](auto &event) {
+        event.caloCells("C").add(
+            {.direction = {.phi = 0, .eta = 0}, .attributes = {{"theta", EventValue{1.}}}});
+    });
+    collision([](auto &event) {
+        event.muons("M").add({.attributes = {{"LinkedTracks", EventValue{EventValue::Array{}}}}});
+    });
+    for (const auto *key : {"Tracks", "runNumber", "event number"}) {
+        collision([&](auto &event) { event.setAttributes({{key, EventValue{1.}}}); });
+    }
+    EventBuilder event{"allowed"};
+    auto track = event.tracks("T").add();
+    track.setTrajectory(std::array<Vec3, 2>{});
+    track.setAttribute("type", EventValue{"Muon"});
+    track.setAttribute("vendor", EventValue{EventAttributes{{"pT", EventValue{2500.}}}});
+    const auto json = toPhoenixJson(event.finish());
+    check(toPhoenixJson(fromPhoenixJson(json).events) == json, "nested and unrelated keys");
+}
+
+void nullMeasurements() {
+    const auto result = fromPhoenixJson(R"({
+        "e":{"Tracks":{"T":[{"pos":[[1,2,3],[4,5,6]],"chi2":null,"d0":0}]}},
+        "next":{}
+    })");
+    const auto &track = EventAccess::get(result.events.front()).tracks.front().rows.front();
+    check(result.events.size() == 2 && !track.chi2 && track.d0 == 0 && track.attributes.empty() &&
+              result.diags.size() == 1 && result.diags.begin()->code == "NH1408" &&
+              toPhoenixJson(result.events).find("chi2") == std::string::npos,
+          "null optional number");
+}
+
 void invalidInputs() {
     for (
         const auto *text :
         {"{", "[]", "false", R"({"e":{},"e":{}})", R"({"e":{"Hits":{"h":[[1,2]]}}})",
          R"({"e":{"Tracks":{"x":[],"x":[]}}})", R"({"e":{"run number":18446744073709551616}})",
-         R"({"e":{"Tracks":{"t":[{}]}}})", R"({"e":{"eventNumber":1.25}})",
-         R"({"e":{"Hits":{"h":[{"type":"Line","pos":[1,2,3]}]}}})",
+         R"({"e":{"event number":0,"eventNumber":1}})",
+         R"({"e":{"Vertices":{"V":[{"pos":[1,2,3],"x":0}]}}})",
+         R"({"e":{"PlanarCaloCells":{"P":{"plane":[0,0,0,1],"cells":[]}}}})",
+         R"({"e":{"Jets":{"J":[{"phi":null,"eta":0}]}}})", R"({"e":{"Tracks":{"t":[{}]}}})",
+         R"({"e":{"eventNumber":1.25}})", R"({"e":{"Hits":{"h":[{"type":"Line","pos":[1,2,3]}]}}})",
          R"({"e":{"Vertices":{"v":[{"pos":[0,1,2],"linkedTrackCollection":"A","linkedTracks":[-1]}]}}})",
          R"({"e":{"Muons":{"m":[{"LinkedTracks":["bad:1.5"]}]}}})"}) {
         rejects("NH1400", [&] { (void)fromPhoenixJson(text); });
@@ -158,6 +207,8 @@ void invalidInputs() {
     rejectsHit({.position = Vec3{}, .attributes = {{"pos", EventValue{nullptr}}}});
     rejectsHit({.position = Vec3{},
                 .attributes = {{"bad", EventValue{std::numeric_limits<double>::infinity()}}}});
+    rejectsHit({.position = Vec3{}, .attributes = {{"type", EventValue{"Pixel"}}}});
+    rejectsHit({.position = Vec3{}, .attributes = {{"type", EventValue{"CircularPoint"}}}});
     rejectsHit({.element = DetectorElementKey{"pixel", 0}});
 }
 } // namespace
@@ -165,6 +216,8 @@ void invalidInputs() {
 int main() {
     try {
         roundTrip();
+        decorations();
+        nullMeasurements();
         invalidInputs();
     } catch (const nodehammer::Error &e) {
         std::cerr << e.code() << " at " << e.context() << ": " << e.what() << '\n';

@@ -83,8 +83,8 @@ void check(bool condition, const char *message) {
 
 void verify(const EventScene &scene) {
     const auto &e = EventAccess::get(scene);
-    check(e.key == "Event 12" && e.runNumber == "0" && e.eventNumber == "18446744073709551615" &&
-              e.timeStamp == 9007199254740993ULL,
+    check(scene.key() == "Event 12" && scene.runNumber() == "0" &&
+              scene.eventNumber() == "18446744073709551615" && e.timeStamp == 9007199254740993ULL,
           "exact header");
     check(e.attributes.size() == 2 && e.headerAttributes.front().first == "weight",
           "event metadata");
@@ -172,6 +172,77 @@ void filtered(const EventScene &scene) {
           "missing row");
 }
 
+void unavailableRelations() {
+    // A slimmed podio file can supply makeEmpty() entries even in a
+    // one-to-many relation or a subset of the omitted collection.
+    const auto result = fromEdm4hepJson(R"({
+      "Event 0": {
+        "C":{"collID":1,"collType":"edm4hep::SimCalorimeterHitCollection","collection":[
+          {"energy":1,"cellID":10,"contributions":[{"collectionID":4294967295,"index":-1}]},
+          {"energy":2,"cellID":11,"contributions":[]},
+          {"energy":3,"cellID":12,"contributions":[{"collectionID":2,"index":1},
+            {"collectionID":4294967295,"index":-2},{"collectionID":2,"index":0}]}
+        ]},
+        "Steps":{"collID":2,"collType":"edm4hep::CaloHitContributionCollection","collection":[
+          {"energy":4,"particle":{"collectionID":4294967295,"index":-2}},{"energy":5}
+        ]},
+        "Filtered":{"collID":3,"collType":"edm4hep::SimCalorimeterHitCollection",
+          "isSubsetColl":true,"collection":[{"collectionID":4294967295,"index":-1},
+            {"collectionID":4294967295,"index":-2},{"collectionID":1,"index":2}]}
+      },
+      "Event 1": {}
+    })");
+    check(result.events.size() == 2, "a dropped target must not discard later events");
+    const auto &event = EventAccess::get(result.events.front());
+    const auto &cells = event.caloCells.front().rows;
+    check(!cells.front().contributions && cells.at(1).contributions &&
+              cells.at(1).contributions->empty(),
+          "unavailable versus known empty relations");
+    const auto &steps = event.caloContributions.front().rows;
+    const auto &mixed = cells.back().contributions;
+    check(mixed && mixed->size() == 2 &&
+              resolve(event.caloContributions, mixed->front()) == &steps.at(1) &&
+              resolve(event.caloContributions, mixed->back()) == &steps.front() &&
+              !steps.front().particle,
+          "skip unavailable objects without reordering remaining links");
+    const auto &subset = event.sourceCollections.back().subset;
+    check(subset && subset->size() == 3 && subset->front().index == -1 &&
+              subset->at(1).index == -2 && subset->at(2).index == 2 &&
+              subset->at(2).collectionId == 1,
+          "subset preserves row identity across missing targets");
+    check(result.diags.size() == 2, "one warning per affected collection and relation");
+    for (const auto &d : result.diags) {
+        check(d.code == "NH1403" && d.message.starts_with("2 ") &&
+                  d.message.find("4294967295:-1") != std::string::npos,
+              "count and first missing object ID");
+    }
+}
+
+void repeatedMissingLinks() {
+    const auto result = fromEdm4hepJson(R"({
+      "e":{"Truth":{"collID":1,"collType":"edm4hep::MCParticleCollection","collection":[
+        {"parents":[{"collectionID":9,"index":12},{"collectionID":9,"index":13}]},
+        {"parents":[{"collectionID":9,"index":14},{"collectionID":10,"index":12}],
+         "daughters":[{"collectionID":9,"index":12}]}
+      ]}}
+    })");
+    check(result.diags.size() == 3, "group by relation and target collection");
+    bool sawRepeated = false;
+    for (const auto &d : result.diags) {
+        check(d.code == "NH1403", "unresolved link warning");
+        if (d.message.starts_with("3 ")) {
+            sawRepeated = d.context == "e/Truth[0]" &&
+                          d.message.find("parents") != std::string::npos &&
+                          d.message.find("9:12") != std::string::npos;
+        }
+    }
+    check(sawRepeated, "aggregate repeated filtered links across source rows");
+    const auto &rows = EventAccess::get(result.events.front()).mcParticles.front().rows;
+    check(rows.front().parents->size() == 2 && rows.back().parents->front().row == 14 &&
+              rows.back().parents->back().unresolvedCollectionId == 10U,
+          "aggregation keeps every numeric reference");
+}
+
 void rejects(std::string_view text) {
     try {
         (void)fromEdm4hepJson(text);
@@ -182,7 +253,25 @@ void rejects(std::string_view text) {
     throw std::runtime_error("invalid input accepted");
 }
 
+void nullMeasurements() {
+    const auto result = fromEdm4hepJson(R"({
+        "e":{"T":{"collID":1,"collType":"edm4hep::TrackCollection",
+              "collection":[{"chi2":null,"trackStates":[{"time":null,"location":null,"omega":0}]}]}},
+        "next":{}
+    })");
+    const auto &track = EventAccess::get(result.events.front()).tracks.front().rows.front();
+    const auto &state = std::get<HelixParameters>(track.states->front().parameters);
+    check(result.events.size() == 2 && !track.chi2 && !state.time && !state.location &&
+              state.omega == 0 && result.diags.size() == 3,
+          "missing optional values");
+    for (const auto &diag : result.diags) {
+        check(diag.code == "NH1408" && !diag.context.empty(), "null value diagnostic");
+    }
+}
+
 void invalid() {
+    rejects(
+        R"({"e":{"A":{"collID":1,"collType":"edm4hep::CalorimeterHitCollection","collection":[{"energy":null}]}}})");
     rejects("[]");
     rejects("{");
     rejects(R"({"e":{},"e":{}})");
@@ -195,7 +284,11 @@ void invalid() {
     rejects(
         R"({"e":{"A":{"collID":1,"collType":"edm4hep::CalorimeterHitCollection","collection":[{"energy":1,"cellID":18446744073709551616}]}}})");
     rejects(
-        R"({"e":{"A":{"collID":1,"collType":"edm4hep::ClusterCollection","collection":[{"energy":1,"hits":[{"index":-1,"collectionID":2}]}]}}})");
+        R"({"e":{"A":{"collID":1,"collType":"edm4hep::ClusterCollection","collection":[{"energy":1,"hits":[{"index":-3,"collectionID":2}]}]}}})");
+    rejects(
+        R"({"e":{"A":{"collID":1,"collType":"T","isSubsetColl":true,"collection":[{"index":-3,"collectionID":2}]}}})");
+    rejects(
+        R"({"e":{"A":{"collID":1,"collType":"edm4hep::TrackCollection","collection":[{"trackerHits":[{"index":-1}]}]}}})");
 }
 } // namespace
 
@@ -218,6 +311,9 @@ int main() {
         check(unsampled == 0, "independent relations have no trajectory requirement");
         check(untyped == 1, "untyped collection diagnostic");
         check(missing == 2 && !result.diags.hasErrors(), "partial event diagnostics");
+        unavailableRelations();
+        repeatedMissingLinks();
+        nullMeasurements();
         invalid();
     } catch (const nodehammer::Error &e) {
         std::cerr << e.code() << " at " << e.context() << ": " << e.what() << '\n';

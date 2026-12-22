@@ -15,6 +15,7 @@ counts; conversion and file operations are free functions.
 
 Use [`EventBuilder`](connector.md#events-in-memory) from `event_builder.hpp`
 to populate one event and call `finish()` for an immutable `EventScene`.
+Select scenes by `key()`, `runNumber()` or `eventNumber()`. Rows remain private.
 The connector and full SDK share the following codecs.
 
 | Header | Functions |

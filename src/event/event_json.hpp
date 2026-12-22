@@ -1,5 +1,6 @@
 #pragma once
 
+#include "diagnostic_codes.hpp"
 #include "event_data.hpp"
 #include <nlohmann/json.hpp>
 #include <nodehammer/diagnostics.hpp>
@@ -36,6 +37,10 @@ struct Context {
             fail("Expected an array");
         }
     }
+};
+
+struct ReadContext : Context {
+    DiagnosticList &diags;
 
     // Decorations use the SDK's own values, including exact signed and unsigned
     // integers. They never contain a second copy of the typed payload.
@@ -95,8 +100,23 @@ struct Context {
         return finite(v.get<double>() * scale);
     }
 
+    // Some JSON producers encode non-finite measurements as null. Keep
+    // required fields, individual coordinates and identifiers strict.
+    bool hasValue(Json &j, const char *key) const {
+        auto it = j.find(key);
+        if (it == j.end()) {
+            return false;
+        }
+        if (!it->is_null()) {
+            return true;
+        }
+        j.erase(it);
+        diags.warn(codes::kWarnNullEventValue, std::string("Ignoring null '") + key + "'", path);
+        return false;
+    }
+
     std::optional<double> optional(Json &j, const char *key, double scale = 1) const {
-        if (!j.contains(key)) {
+        if (!hasValue(j, key)) {
             return {};
         }
         return number(take(j, key), scale);

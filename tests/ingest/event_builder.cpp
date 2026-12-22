@@ -50,7 +50,7 @@ void tracksAndLifetime() {
     rejects([&] { other.vertices("v").add({}).addTrack(track); });
     rejects([&] { hits.add({}); });
     rejects([&] { hits.add({.position = Vec3{0, 1, std::numeric_limits<double>::infinity()}}); });
-    rejects([&] { track.setPerigee({.time = std::numeric_limits<double>::quiet_NaN()}); });
+    rejects([&] { track.setReference({.time = std::numeric_limits<double>::quiet_NaN()}); });
     rejects([&] { hits.add({.position = Vec3{}, .box = EventBox{}}); });
     rejects([&] { hits.add({.segment = EventSegment{}, .circular = true}); });
 
@@ -63,25 +63,25 @@ void tracksAndLifetime() {
     auto event = std::move(builder);
     rejects([&] { builder.tracks("Fitted"); });
     event.tracks("Fitted").add();
-    track.setPerigee({.qOverP = 0.5});
+    track.setReference({.direction = Vec3{1, 2, 3}});
     track.setReference({.position = {0.1, 0.2, 0.3}, .momentum = Vec3{1, 2, 3}, .time = 0});
     track.addState(
         {.parameters =
              TrackParameters{.position = {32, 12.02, 45}, .momentum = Vec3{1.1, 2, 3}, .time = 0.2},
-         .type = StateType::Measurement,
+         .flags = {.measurement = true, .material = true},
          .location = StateLocation::FirstHit,
          .hit = hit});
     track.addState({.parameters = TrackParameters{.position = {45, 17, 62}},
-                    .type = StateType::Hole,
+                    .flags = {.hole = true},
                     .element = DetectorElementKey{"Pixel", 234}});
     track.addState({.location = StateLocation::Perigee});
     track.addHit(strip);
     track.addSegment(segment);
-    segment.setPerigee({.d0 = 1, .z0 = 2, .phi = 0.3, .theta = 0.8, .qOverP = -0.01, .time = 0});
+    segment.setReference({.position = {1, 2, 3}, .direction = Vec3{0, -3, 4}, .time = 0});
     auto scene = event.finish();
     rejects([&] { (void)event.finish(); });
     rejects([&] { tracks.add(); });
-    rejects([&] { track.setPerigee({}); });
+    rejects([&] { track.setReference({}); });
     rejects([&] { other.tracks("Fitted").add().addHit(hit); });
     auto expired = [] {
         EventBuilder temporary{"transient"};
@@ -93,6 +93,11 @@ void tracksAndLifetime() {
     auto moved = std::move(scene);
     check(!scene.valid() && copy.valid() && &EventAccess::get(moved) == &EventAccess::get(copy),
           "immutable scene copies");
+    check(copy.key() == "same" && copy.runNumber() == "00017" && moved.eventNumber() == "42",
+          "scene identity");
+    rejects([&] { (void)scene.key(); }, "NH1407");
+    rejects([] { (void)EventScene{}.runNumber(); }, "NH1407");
+    rejects([] { (void)EventScene{}.eventNumber(); }, "NH1407");
     const auto &e = EventAccess::get(copy);
     check(e.tracks.size() == 65 && e.tracks.front().rows.size() == 67, "named collection reuse");
     const auto &t = e.tracks.front().rows.front();
@@ -102,21 +107,68 @@ void tracksAndLifetime() {
     const auto &state = t.states->front();
     const auto &params = std::get<TrackParameters>(state.parameters);
     const auto *measured = resolve(e.hits, *state.hit);
-    check(state.location == StateLocation::FirstHit && state.type == StateType::Measurement &&
-              measured && measured->element->id == 9007199254740993ULL &&
+    check(state.location == StateLocation::FirstHit && state.flags.measurement &&
+              state.flags.material && measured && measured->element->id == 9007199254740993ULL &&
               std::get<Vec3>(measured->shape).at(1) == 12 && params.position.at(1) == 12.02 &&
               params.momentum->at(0) == 1.1 && params.time == 0.2,
           "measurement and fit");
     const auto &hole = t.states->at(1);
-    check(hole.type == StateType::Hole && !hole.hit && hole.element->id == 234 &&
+    check(hole.flags.hole && !hole.hit && hole.element->id == 234 &&
               !std::get<TrackParameters>(hole.parameters).momentum &&
               t.states->back().location == StateLocation::Perigee,
           "unmeasured states");
     check(t.hits->size() == 1 &&
               std::holds_alternative<std::monostate>(resolve(e.hits, t.hits->front())->shape),
           "independent element-only hit");
-    const auto &p = std::get<Perigee>(resolve(e.tracks, t.segments->front())->reference);
-    check(p.d0 == 1 && p.time == 0 && p.qOverP == -0.01, "timed perigee");
+    const auto &p = std::get<TrackParameters>(resolve(e.tracks, t.segments->front())->reference);
+    check(p.position[0] == 1 && p.time == 0 && !p.momentum && p.direction == Vec3{0, -0.6, 0.8},
+          "timed global reference with unknown momentum");
+}
+
+void globalParameters() {
+    EventBuilder event{"cosmics"};
+    auto tracks = event.tracks("T");
+    const auto track = tracks.add({.d0 = 13, .z0 = -7});
+    track.setReference({.position = {1, 2, 3}});
+    const auto hit = event.hits("H").add({.position = Vec3{}});
+    rejects([&] { track.setReference({.direction = Vec3{}}); });
+    rejects([&] { track.setReference({.momentum = Vec3{1, 0, 0}, .direction = Vec3{1, 0, 0}}); });
+    rejects([&] { track.addState({.flags = {.hole = true}, .hit = hit}); });
+    rejects([&] { track.addState({.flags = {.measurement = true, .hole = true}}); });
+    rejects([&] { track.addState({.element = DetectorElementKey{"", 1}}); });
+    const auto inf = std::numeric_limits<double>::infinity();
+    rejects([&] { track.addState({.parameters = TrackParameters{.direction = Vec3{0, inf, 0}}}); });
+
+    const auto large = std::numeric_limits<double>::max();
+    const auto small = std::numeric_limits<double>::min();
+    const std::array states{
+        TrackState{.parameters =
+                       TrackParameters{.position = {4, 5, 6}, .direction = Vec3{large, 0, 0}},
+                   .flags = {.outlier = true, .material = true},
+                   .hit = hit},
+        TrackState{.parameters = TrackParameters{.direction = Vec3{0, -small, 0}}},
+    };
+    track.setStates(states);
+    rejects([&] {
+        track.setStates(std::array{states.front(),
+                                   TrackState{.parameters = TrackParameters{.direction = Vec3{}}}});
+    });
+    tracks.add().setReference({.momentum = Vec3{}});
+    const auto scene = event.finish();
+    check(!scene.runNumber() && !scene.eventNumber(), "missing header numbers");
+    const auto &rows = EventAccess::get(scene).tracks.front().rows;
+    const auto &p = std::get<TrackParameters>(rows.front().reference);
+    check(p.position == Vec3{1, 2, 3} && !p.momentum && !p.direction && !p.time,
+          "position alone and unchanged on invalid update");
+    check(std::get<TrackParameters>(rows.back().reference).momentum == Vec3{},
+          "known zero momentum");
+    const auto &saved = *rows.front().states;
+    const auto &first = std::get<TrackParameters>(saved.front().parameters);
+    check(saved.size() == 2 && saved.front().flags.material && saved.front().flags.outlier &&
+              !first.momentum && first.direction == Vec3{1, 0, 0} &&
+              std::get<TrackParameters>(saved.back().parameters).direction == Vec3{0, -1, 0} &&
+              states.front().parameters->direction->at(0) == large,
+          "normalized direction-only states and unchanged input");
 }
 
 void caloAndParticles() {
@@ -247,6 +299,75 @@ void columns() {
           "bulk calorimeter data");
 }
 
+void elementBatches() {
+    EventBuilder event{"chunks"};
+    auto hits = event.hits("Tracker");
+    auto cells = event.caloCells("AllCalo");
+    constexpr std::array<std::uint64_t, 2> ids{0, 18446744073709551615ULL};
+    constexpr std::array<std::uint64_t, 2> source{13, 17};
+    constexpr std::array energies{-1.5, 2.0};
+    constexpr std::array<Vec3, 2> positions{};
+    check(hits.extend({.readout = "Pixel"}) == 0 && cells.extend({.readout = "LAr"}) == 0,
+          "empty readout batches");
+    rejects([&] { hits.add({.element = DetectorElementKey{"", 1}}); });
+    rejects([&] { hits.extend({.elementId = ids}); });
+    rejects([&] {
+        hits.extend(
+            {.position = positions, .readout = "Pixel", .elementId = std::span(ids).first(1)});
+    });
+    rejects([&] { cells.extend({.energy = energies, .cellId = source, .readout = "LAr"}); });
+    rejects([&] { cells.extend({.energy = energies, .elementId = ids}); });
+    rejects([&] {
+        cells.extend({.energy = energies, .readout = "LAr", .elementId = std::span(ids).first(1)});
+    });
+    hits.extend({.channelId = source, .readout = "Pixel", .elementId = ids});
+    cells.extend({.energy = energies, .readout = "LAr", .elementId = ids});
+    const auto firstHit = hits.ref(1);
+    const auto firstCell = cells.ref(0);
+    for (std::size_t i = 1; i <= 256; ++i) {
+        check(hits.extend({.position = positions, .readout = "Strip", .elementId = ids}) == 2 * i,
+              "hit batch offset");
+        check(cells.extend(
+                  {.energy = energies, .cellId = source, .readout = "Tile", .elementId = ids}) ==
+                  2 * i,
+              "cell batch offset");
+    }
+    event.tracks("T").add().addHit(firstHit);
+    event.caloClusters("C").add({}).addCell(firstCell);
+    const auto scene = event.finish();
+    const auto &e = EventAccess::get(scene);
+    const auto *hit = resolve(e.hits, e.tracks.front().rows.front().hits->front());
+    const auto *cell = resolve(e.caloCells, e.caloClusters.front().rows.front().hits->front());
+    check(hit && hit->element->readout == "Pixel" && hit->element->id == ids[1] &&
+              hit->channelId == "17" && std::holds_alternative<std::monostate>(hit->shape) &&
+              e.hits.front().rows.back().element->readout == "Strip",
+          "stable hit keys");
+    const auto &last = e.caloCells.front().rows.back();
+    check(cell && cell->element->readout == "LAr" && cell->element->id == 0 && !cell->cellId &&
+              !cell->direction.phi && last.element->readout == "Tile" &&
+              last.element->id == ids[1] && last.cellId == "17",
+          "stable cell keys");
+}
+
+void directions() {
+    EventBuilder event{"directions"};
+    auto jets = event.jets("J");
+    rejects([&] { jets.add({}); });
+    rejects([&] { jets.add({.direction = {.eta = 1}}); });
+    rejects([&] { jets.add({.direction = {.phi = 0}}); });
+    rejects([&] { event.caloCells("C").add({.direction = {.phi = 0}, .position = Vec3{}}); });
+    rejects([&] { event.caloClusters("C").add({.direction = {.theta = 0}}); });
+    rejects([&] { event.planarCaloCells("P", {}); });
+    event.caloCells("C").add({.energy = -1,
+                              .direction = {.phi = 0, .theta = 0},
+                              .element = DetectorElementKey{"Tile", 0}});
+    const auto scene = event.finish();
+    const auto &cell = EventAccess::get(scene).caloCells.front().rows.front();
+    check(cell.direction.phi == 0 && cell.element->readout == "Tile",
+          "explicit zero phi and element");
+    rejects([&] { (void)toPhoenixJson(scene); }, "NH1401");
+}
+
 void interchange() {
     EventBuilder event{"run/\"17\"", {.eventNumber = "00017"}};
     event.setAttributes({{"test", EventValue{true}}});
@@ -259,19 +380,18 @@ void interchange() {
     track.setTrajectory(path);
     path.front().at(0) = 99;
     auto second = tracks.add();
-    second.setReference({});
-    second.setPerigee({.d0 = 2, .qOverP = 0.5});
+    second.setTrajectory(path);
     auto vertex = event.vertices("Primary").add({.position = {1, 2, 3}});
     vertex.addTrack(track);
     vertex.addTrack(second);
     auto cluster =
         event.caloClusters("Towers").add({.energy = 4.5, .direction = {.phi = 1, .eta = 2}});
-    event.caloCells("ECAL").add({.energy = -0.1, .direction = {.theta = 0}});
+    event.caloCells("ECAL").add({.energy = -0.1, .direction = {.phi = 0, .theta = 0}});
     auto plane = event.planarCaloCells("Plane", {.normal = {0, 0, 1}, .distance = 32});
     plane.add({.position = {1, 2}, .cellSize = 0.5, .energy = 2});
     rejects([&] { event.planarCaloCells("Plane", {.normal = {0, 0, 1}, .distance = 42}); });
     event.irregularCaloCells("Corners").add({.energy = 3});
-    event.jets("J").add({.direction = {.eta = 1}, .pt = 1});
+    event.jets("J").add({.direction = {.phi = 0, .eta = 1}, .pt = 1});
     event.missingEnergy("MET").add({.etx = 2, .ety = 3});
     event.muons("L").add().addTrack(second);
     event.electrons("L").add().addTrack(track);
@@ -298,20 +418,23 @@ void unsupported() {
     auto rejectTrack = [](auto set) {
         EventBuilder event{"test"};
         auto track = event.tracks("T").add();
-        track.setPerigee({});
+        track.setTrajectory(std::array<Vec3, 2>{});
         set(track);
         rejects([&] { (void)toPhoenixJson(event.finish()); }, "NH1401");
     };
-    rejectTrack([](auto track) { track.setPerigee({.time = 0}); });
+    rejectTrack([](auto track) { track.setReference({.direction = Vec3{0, 0, 1}}); });
     rejectTrack([](auto track) { track.setReference({.position = {1, 2, 3}}); });
-    rejectTrack([](auto track) { track.addState({.type = StateType::Hole}); });
+    rejectTrack([](auto track) { track.addState({.flags = {.hole = true}}); });
 }
 } // namespace
 
 int main() {
     try {
         tracksAndLifetime();
+        globalParameters();
         caloAndParticles();
+        elementBatches();
+        directions();
         columns();
         interchange();
         unsupported();

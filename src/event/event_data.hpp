@@ -59,16 +59,22 @@ struct HelixParameters {
 
 struct EventTrackState {
     std::variant<std::monostate, TrackParameters, HelixParameters> parameters;
-    StateType type{StateType::Unspecified};
+    StateFlags flags{};
     StateLocation location{StateLocation::Unspecified};
     std::optional<EventRef<EventHit>> hit;
     std::optional<DetectorElementKey> element;
     EventAttributes attributes;
 };
 
+/// Source dparams have no declared origin. Preserve them for interchange
+/// without inferring a global position or using a trajectory point as a pivot.
+struct PhoenixTrackParameters {
+    double d0{}, z0{}, phi{}, theta{}, qOverP{};
+};
+
 struct EventTrack : TrackInput {
     std::vector<EventPoint> trajectory;
-    std::variant<std::monostate, TrackParameters, Perigee> reference;
+    std::variant<std::monostate, TrackParameters, PhoenixTrackParameters> reference;
     std::optional<std::vector<EventTrackState>> states;
     std::optional<std::vector<EventRef<EventHit>>> hits;
     std::optional<std::vector<EventRef<EventTrack>>> segments;
@@ -140,7 +146,9 @@ struct EventMCParticle : MCParticleInput {
 /// Source collection IDs are local to one event. A subset is an ordered
 /// list of references to owning collections and has no duplicate object rows.
 struct EventObjectId {
-    std::uint32_t collectionId{}, index{};
+    std::uint32_t collectionId{};
+    // Preserve podio's -1/-2 markers in subset rows so later rows keep their indices.
+    std::int32_t index{};
 };
 
 struct EventSourceCollection {
