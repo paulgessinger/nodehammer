@@ -217,6 +217,22 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     if (scale != 1.f && scale != 0.1f) {
         ImGui::TextDisabled("%.6g world units per mm", static_cast<double>(scale));
     }
+    if (view.current.has_elements) {
+        if (ImGui::Checkbox("Sensor outlines", &view.show_outlines)) {
+            actions.event_changed();
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!view.show_outlines);
+        if (ImGui::Checkbox("X-ray", &ctx.cfg.event_outline_xray)) {
+            actions.event_changed();
+        }
+        ImGui::EndDisabled();
+        if (!view.outline_note.empty()) {
+            ImGui::TextWrapped("%s", view.outline_note.c_str());
+        } else if (view.show_outlines) {
+            ImGui::TextDisabled("%zu visible outlines", view.visible_outlines);
+        }
+    }
     if (view.source.diags.size() &&
         ImGui::TreeNode("notes", "Import notes (%zu)", view.source.diags.size())) {
         // Wrapped notes have variable heights. Bound the work per frame
@@ -236,7 +252,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     ImGui::TextDisabled("%u draws   %u instances", ctx.event_draws, ctx.event_instances);
     selectionDetails(view, actions);
     ImGui::SeparatorText("Collections");
-    if (!view.current.instance_count) {
+    if (!view.current.instance_count && !view.visible_outlines) {
         ImGui::TextWrapped("No drawable positions or directions in this event.");
     }
     for (std::size_t i = 0; i < view.current.layers.size(); ++i) {

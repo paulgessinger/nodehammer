@@ -67,6 +67,7 @@ struct EventRenderData {
     std::optional<EventSelection> selection;
     glm::vec3 min{}, max{};
     std::size_t instance_count{};
+    bool has_elements{};
 };
 
 // Display policy only. Distances in detector-world mm, energies in GeV.

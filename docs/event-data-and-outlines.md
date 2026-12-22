@@ -4,8 +4,9 @@
 [event display design](event-display-design.md). The connector supports
 [`EventScene` and Phoenix JSON](connector.md#events-in-memory) and
 [EDM4hep JSON import](connector.md#reading-edm4hep-json). The [event viewer](event-viewer.md)
-draws world-space and angular data. Detector catalogs and sensor outlines
-remain proposed work.
+draws world-space and angular data. The [ODD sensor example](event-viewer.md#inspect-the-sensors-on-a-track)
+uses an in-memory detector catalog. Persisting annotations in NHB and
+binding external events to a geometry revision remain proposed work.
 
 An event should be useful with only world coordinates. A hit can also identify
 the sensor that recorded it. The viewer can then draw the sensor boundary even
@@ -325,6 +326,16 @@ references and adding pixel channels alone adds no sensor entries. Verify
 that decoding stays within FlatBuffers and wasm32 size limits.
 
 ## Sharing the outline with picking
+
+The [current implementation](../src/viewer/event_outlines.cpp) groups hit,
+cell and track-state keys by physical placement. A selected track or cluster
+can also highlight visible elements through its explicit links. The
+[renderer](../src/viewer/outline_renderer.cpp) instances local solid edges.
+The [shader](../shaders/outline.glsl) tests the two adjacent face normals
+against the camera and expands silhouette edges to screen-width strokes.
+This works in the existing scene pass. It clips strokes at a wedge without
+adding new edges along the cut. A mask pass remains an option for more
+complex silhouettes and reverse picking.
 
 [Mesh merging](../src/tessellation/tessellation_pass.cpp#L1108-L1113)
 consumes child nodes. A draw ID identifies at most the rendered batch or

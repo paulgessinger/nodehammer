@@ -192,6 +192,11 @@ struct Inspector {
                 if (state.hit) {
                     fields.emplace_back(prefix + "hit", target(*state.hit));
                 }
+                if (state.element) {
+                    fields.emplace_back(
+                        prefix + "element",
+                        std::format("{}[{}]", state.element->readout, state.element->id));
+                }
                 if (const auto *p = std::get_if<TrackParameters>(&state.parameters)) {
                     parameters(prefix, *p);
                 }

@@ -49,9 +49,6 @@ void fnv1a(std::uint64_t &h, std::span<const std::byte> bytes) {
     }
 }
 
-/// Order-independent, content-addressed hash of the resolved input byte set.
-/// Sorting the keys makes it stable regardless of resolve order, and folding the
-/// key in (with its length) keeps two files from aliasing across a boundary.
 /// The one thing that talks to the project during a refresh.
 ///
 /// It exists so that "what could not be supplied" is *recorded* rather than
@@ -122,7 +119,10 @@ std::string_view asText(std::span<const std::byte> bytes) {
     return std::string_view{reinterpret_cast<const char *>(bytes.data()), bytes.size()};
 }
 
-std::uint64_t hashInputs(const std::unordered_map<std::string, ByteBuffer> &bytes_by_key) {
+// Hash the geometry first. Continue from that state over the sorted keys
+// and remaining files so even a large detector is scanned just once.
+void hashInputs(const std::unordered_map<std::string, ByteBuffer> &bytes_by_key,
+                BuildSessionInputs &inputs) {
     std::vector<const std::string *> keys;
     keys.reserve(bytes_by_key.size());
     for (const auto &[k, _] : bytes_by_key) {
@@ -132,13 +132,17 @@ std::uint64_t hashInputs(const std::unordered_map<std::string, ByteBuffer> &byte
               [](const std::string *a, const std::string *b) { return *a < *b; });
 
     std::uint64_t h = 0xcbf29ce484222325ULL; // FNV offset basis
+    fnv1a(h, bytes_by_key.at(inputs.geometry_key).span());
+    inputs.geometry_hash = h;
     for (const std::string *k : keys) {
         const auto klen = static_cast<std::uint64_t>(k->size());
         fnv1a(h, std::as_bytes(std::span{&klen, 1}));
         fnv1a(h, std::as_bytes(std::span{k->data(), k->size()}));
-        fnv1a(h, bytes_by_key.at(*k).span());
+        if (*k != inputs.geometry_key) {
+            fnv1a(h, bytes_by_key.at(*k).span());
+        }
     }
-    return h;
+    inputs.input_hash = h;
 }
 
 } // namespace
@@ -315,7 +319,7 @@ void BuildSession::refresh(ProjectFs &project) {
     inputs->geometry_key = impl_->geometry_key;
     // Everything the refresh read, which is exactly the roots plus the include
     // closure the config actually reached for.
-    inputs->input_hash = hashInputs(fetch.pulled);
+    hashInputs(fetch.pulled, *inputs);
     impl_->inputs = std::move(inputs);
     impl_->phase = BuildPhase::ResolvedReady;
 }

@@ -83,12 +83,25 @@ class BuildController {
     [[nodiscard]] bool pendingCutRebuild() const { return pending_cut_rebuild_; }
     [[nodiscard]] float cutBuiltStartDeg() const { return cut_built_start_deg_; }
     [[nodiscard]] float cutBuiltEndDeg() const { return cut_built_end_deg_; }
+    /// Uncut source for the last successful base build, also during a rebuild.
+    [[nodiscard]] std::shared_ptr<const ir::semantic::Scene> sourceScene() const {
+        return resident_.scene;
+    }
+    [[nodiscard]] std::uint64_t geometryHash() const { return resident_.geometry_hash; }
 
   private:
-    void startBuild(std::shared_ptr<const config::NHConfig> config,
-                    std::shared_ptr<const ir::semantic::Scene> scene, std::string config_label,
-                    std::string geometry_label, std::optional<tessellation::WedgeCutParams> wedge,
+    struct BaseInputs {
+        std::shared_ptr<const config::NHConfig> config;
+        std::shared_ptr<const ir::semantic::Scene> scene;
+        std::string config_label;
+        std::string geometry_label;
+        std::uint64_t input_hash{};
+        std::uint64_t geometry_hash{};
+    };
+
+    void startBuild(const BaseInputs &inputs, std::optional<tessellation::WedgeCutParams> wedge,
                     const AngleCut &cut);
+    void finishBuild(const AngleCut &cut, const BuildSessionInputs *replacement);
     void updateProgress();
 
     ui::Notifications *notifications_{nullptr};
@@ -99,22 +112,10 @@ class BuildController {
     bool in_progress_{false};
     std::chrono::steady_clock::time_point start_time_{};
 
-    // Pristine (pre-cut) build inputs, cached on each fresh session build so
-    // toggling / re-aiming the cut re-derives from uncut geometry without
-    // re-walking the project.
-    std::shared_ptr<const config::NHConfig> pristine_config_;
-    std::shared_ptr<const ir::semantic::Scene> pristine_scene_;
-    std::string pristine_config_label_;
-    std::string pristine_geometry_label_;
-    /// Input hash of the last base scene we successfully tessellated. When a
-    /// fresh walk resolves byte-identical inputs (e.g. after promoting a project
-    /// to an archive, which re-seeds the same keys against a new backend), the
-    /// build is skipped and the live scene + cut bake are kept. 0 until the first
-    /// successful build. `in_flight_input_hash_` holds the hash of the build
-    /// currently tessellating; it is promoted to `last_built_` only once that
-    /// base build lands, so a failed tessellation doesn't suppress a retry.
-    std::uint64_t last_built_input_hash_{0};
-    std::uint64_t in_flight_input_hash_{0};
+    // Only publish a source and its hashes together with its render scene.
+    // Cut bakes and detector lookups always use the resident uncut inputs.
+    BaseInputs resident_;
+    BaseInputs pending_;
 
     bool building_cut_{false};        ///< the in-flight build is a cut (vs base) build
     bool pending_cut_rebuild_{false}; ///< a cut (re)build was requested

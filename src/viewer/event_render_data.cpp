@@ -118,6 +118,7 @@ struct Builder {
     }
 
     void draw(const EventHit &hit) {
+        data.has_elements |= hit.element.has_value();
         if (const auto *p = std::get_if<Vec3>(&hit.shape)) {
             add(EventShape::Sphere, point(*p), Point{opt.hit_diameter});
         } else if (const auto *line = std::get_if<EventSegment>(&hit.shape)) {
@@ -132,6 +133,10 @@ struct Builder {
     }
 
     void draw(const EventTrack &track) {
+        if (!data.has_elements && track.states) {
+            data.has_elements = std::ranges::any_of(
+                *track.states, [](const auto &state) { return state.element.has_value(); });
+        }
         const auto &path = track.trajectory;
         if (path.size() >= 2) {
             for (std::size_t i = 1; i < path.size(); ++i) {
@@ -175,7 +180,10 @@ struct Builder {
         add(EventShape::Box, anchor, {side, side, length}, basis(axis), t.energy);
     }
 
-    void draw(const EventCaloDeposit &t) { tower(t, opt.cell_side); }
+    void draw(const EventCaloDeposit &t) {
+        data.has_elements |= t.element.has_value();
+        tower(t, opt.cell_side);
+    }
     void draw(const EventCaloCluster &t) { tower(t, opt.cluster_side); }
 
     void draw(const EventIrregularCell &cell) {

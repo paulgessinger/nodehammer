@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <span>
 
 using namespace nodehammer;
 using namespace nodehammer::viewer;
@@ -51,10 +52,11 @@ TEST_CASE("Event source rejects unusable maps and incompatible options") {
 
 TEST_CASE("Event source demo carries distinct drawable events and linked measurements") {
     const auto source = demoEvents();
-    REQUIRE(source.events.size() == 2);
+    REQUIRE(source.events.size() == 3);
     CHECK(source.events.front().key() == "demo/1");
-    CHECK(source.events.back().key() == "demo/2");
-    for (const auto &scene : source.events) {
+    CHECK(source.events.at(1).key() == "demo/2");
+    CHECK(source.events.back().key() == "demo/sensors");
+    for (const auto &scene : std::span{source.events}.first(2)) {
         const auto data = prepareEvent(scene, {.world_scale = 0.1f});
         REQUIRE_FALSE(data.layers.empty());
         for (const auto &layer : data.layers) {

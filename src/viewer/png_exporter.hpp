@@ -77,6 +77,7 @@ class PngExporter {
     [[nodiscard]] bool capture() const { return capture_; }
     [[nodiscard]] const RenderQualitySettings &quality() const { return quality_; }
     [[nodiscard]] std::uint32_t internalWidth() const { return internal_w_; }
+    [[nodiscard]] std::uint32_t supersample() const { return settings_.supersample; }
     [[nodiscard]] std::uint32_t internalHeight() const { return internal_h_; }
     [[nodiscard]] SceneRenderTarget &outTarget() { return out_rt_; }
 
