@@ -23,9 +23,8 @@ only ever touch axis 1. Axis 2 needs supersampling or geometric LOD.
 
 - MSAA / render-scale SSAA only **relocate** the moiré ("it dances") because a
   fixed sample grid can't reach Nyquist on sub-pixel geometry. Confirmed live.
-- Jittered **temporal accumulation** is the general coverage fix: averaging the
-  "dance" over static frames converges to the true footprint value. Fits
-  `pause_when_static`, no reprojection needed (no motion). NOT YET BUILT.
+- **Progressive AA** improves geometric coverage by averaging subpixel
+  samples of a still view. The viewer resets the average on motion.
 - The thin bright "white slice" layers are **albedo**, not specular — so
   albedo averaging is the right tool for that part.
 - Overdraw was already removed by `drop_coincident_faces` on the interior
@@ -132,12 +131,11 @@ non-issue on a fresh checkout).
    (currently `skip_geometry` on `ECalBarrel` etc.), or `Hull(allStaves) -
    beamCylinder`, painted `C_avg`. Handles extreme zoom where ~16 wedges/ring
    still leaves inter-wedge gaps.
-5. **Temporal accumulation** (the axis-2 general fix, still unbuilt): jittered
-   projection + running average of static frames, reset on any change (camera,
-   resize, render-scale step, config, quality, build). Slots into the
-   `pause_when_static` settle window. Fixes coverage everywhere (tracker, gaps,
-   edges) regardless of LOD. This is the higher-ROI general fix and complements
-   LOD.
+5. **Temporal accumulation** is available under
+   [View > Render Quality > progressive AA](../README.md#progressive-antialiasing).
+   The viewer jitters the projection and averages 2–32 samples in a single
+   window-sized target. The UI stays outside the average. This complements
+   geometric LOD and also covers tracker edges and gaps.
 6. Optional: a dedicated `lod_hull` config flag if we want the hull independent
    of the shading prefilter (currently the hull reuses the
    `average_material_stack` tag as its "this is a stack" marker). The
@@ -197,6 +195,3 @@ branch here). The reliable incantation that worked this session:
   `Hull() - beamCylinder` is the fix if not.
 - Inter-wedge gaps remain at the per-stave hull level; only the subdetector
   shell closes those (step 4).
-- Whether hull LOD or temporal accumulation should land first: temporal is the
-  general coverage fix and helps at all zooms; hull LOD also buys back the
-  D3D11 geometry-density perf ceiling at zoom-out. Not mutually exclusive.

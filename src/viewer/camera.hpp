@@ -50,9 +50,10 @@ struct Camera {
     /// else uses [0, 1]). When `reversed_z` is true, near maps to the FAR
     /// depth value and far maps to the NEAR — this dramatically improves
     /// depth precision when paired with `GREATER_EQUAL` compare and a depth
-    /// clear of 0.0.
-    [[nodiscard]] glm::mat4 proj(float aspect, bool homogeneous_depth,
-                                 bool reversed_z = false) const;
+    /// clear of 0.0. The optional subpixel shift is in normalized device
+    /// coordinates and only affects this draw, leaving picking unchanged.
+    [[nodiscard]] glm::mat4 proj(float aspect, bool homogeneous_depth, bool reversed_z = false,
+                                 glm::vec2 offset_ndc = {}) const;
 
     /// Mouse-driven orbit. Inputs are screen-space deltas in pixels; the
     /// caller's sensitivity multiplier is baked in.

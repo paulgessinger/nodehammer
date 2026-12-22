@@ -83,7 +83,7 @@ layout(binding=1) uniform fs_params {
     vec4 cut_params;
     vec4 cut_start;    // xy = unit vector at start phi
     vec4 cut_end;      // xy = unit vector at end phi
-    vec4 material_mr;  // x = metallic, y = roughness, z/w = unused
+    vec4 material_mr;  // x = metallic, y = roughness, z = stack metallic filter strength
     // x = pbr_enable, y = prefilter_max_lod,
     // z = overdraw_increment (0 = off; >0 = emit this constant per fragment
     //     for the overdraw debug view, which runs this shader under an
@@ -277,6 +277,9 @@ void main() {
     //     (prefilter_t -> 1), roughen toward matte so the highlight broadens
     //     and stops glinting. The footprint-average of a micro-structured
     //     glossy stack is duller, not just color-averaged.
+    // Alternating metal and dielectric slabs still shimmer at equal roughness.
+    // At full strength, unresolved stacks match their nonmetallic hull proxy.
+    metallic *= 1.0 - material_mr.z * prefilter_t;
     roughness = mix(roughness, 1.0, prefilter_t);
     // (2) Geometric specular AA (Kaplanyan/Karis): where the surface normal
     //     varies fast across the pixel (fine facets, edges), widen roughness

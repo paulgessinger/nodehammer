@@ -75,6 +75,18 @@ TEST_CASE("DynamicRenderScale: memory budget caps the scale", "[dynamic_render_s
     // cap = sqrt(budget_bytes / (base_px * bytes_per_px))
     //     = sqrt(16*1024*1024 / (1024*1024 * 16)) = sqrt(1) = 1.0
     REQUIRE_THAT(d.update(q, cam, in), WithinAbs(1.0f, 1e-4f));
+
+    // Reserve the AA image in window pixels, independent of the render scale.
+    in.bytes_per_history_px = 8.f;
+    REQUIRE_THAT(d.update(q, cam, in), WithinAbs(0.707107f, 1e-4f));
+    CHECK(d.historyFits());
+    // If the image alone would use the budget, preserve the scene resolution.
+    q.render_scale_memory_budget_mb = 8.f;
+    REQUIRE_THAT(d.update(q, cam, in), WithinAbs(0.707107f, 1e-4f));
+    CHECK_FALSE(d.historyFits());
+    q.render_scale_memory_budget_mb = 0.f;
+    REQUIRE_THAT(d.update(q, cam, in), WithinAbs(4.f, 1e-4f));
+    CHECK(d.historyFits());
 }
 
 TEST_CASE("DynamicRenderScale: max-texture-size caps the scale", "[dynamic_render_scale]") {

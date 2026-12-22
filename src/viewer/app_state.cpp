@@ -3,6 +3,7 @@
 #include <glm/gtc/constants.hpp>
 #include <toml++/toml.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -435,10 +436,12 @@ std::string renderQualityStateToToml(const RenderQualitySettings &quality) {
         {"enable_material_prefilter", quality.enable_material_prefilter},
         {"material_prefilter_scale", quality.material_prefilter_scale},
         {"material_prefilter_band", quality.material_prefilter_band},
+        {"material_prefilter_metallic", quality.material_prefilter_metallic},
         {"lod_hull_enable", quality.lod_hull_enable},
         {"lod_hull_force", quality.lod_hull_force},
         {"lod_hull_screen_px", quality.lod_hull_screen_px},
         {"lod_hull_band_px", quality.lod_hull_band_px},
+        {"progressive_aa_samples", quality.progressive_aa_samples},
         {"enable_fxaa", quality.enable_fxaa},
         {"fxaa_subpix", quality.fxaa_subpix},
         {"fxaa_edge_threshold", quality.fxaa_edge_threshold},
@@ -493,10 +496,17 @@ std::optional<RenderQualitySettings> renderQualityStateFromToml(std::string_view
     readBool(*render, "enable_material_prefilter", quality.enable_material_prefilter);
     readFloat(*render, "material_prefilter_scale", quality.material_prefilter_scale);
     readFloat(*render, "material_prefilter_band", quality.material_prefilter_band);
+    if (auto strength = finiteFloat(*render, "material_prefilter_metallic")) {
+        quality.material_prefilter_metallic = std::clamp(*strength, 0.0f, 1.0f);
+    }
     readBool(*render, "lod_hull_enable", quality.lod_hull_enable);
     readBool(*render, "lod_hull_force", quality.lod_hull_force);
     readFloat(*render, "lod_hull_screen_px", quality.lod_hull_screen_px);
     readFloat(*render, "lod_hull_band_px", quality.lod_hull_band_px);
+    if (auto samples = (*render)["progressive_aa_samples"].value_exact<int64_t>()) {
+        quality.progressive_aa_samples = static_cast<int>(
+            std::clamp<int64_t>(*samples, 1, RenderQualitySettings::kMaxProgressiveSamples));
+    }
     readBool(*render, "enable_fxaa", quality.enable_fxaa);
     readFloat(*render, "fxaa_subpix", quality.fxaa_subpix);
     readFloat(*render, "fxaa_edge_threshold", quality.fxaa_edge_threshold);
