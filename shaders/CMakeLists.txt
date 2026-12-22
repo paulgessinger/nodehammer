@@ -39,6 +39,12 @@ nh_compile_shader(event.glsl
     DEPENDS_TARGET   nodehammer_shaders
 )
 
+nh_compile_shader(outline.glsl
+    OUT_HEADER       NH_SHADER_OUTLINE_HEADER
+    SLANGS           ${NH_SCENE_SLANGS}
+    DEPENDS_TARGET   nodehammer_shaders
+)
+
 nh_compile_shader(ibl_bake.glsl
     OUT_HEADER       NH_SHADER_IBL_BAKE_HEADER
     SLANGS           ${NH_SCENE_SLANGS}
