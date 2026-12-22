@@ -61,6 +61,7 @@ function(nh_add_viewer_lib name sokol_lib backend)
         ${_dir}/bench_runner.cpp
         ${_dir}/build_controller.cpp
         ${_dir}/scene_renderer.cpp
+        ${_dir}/event_renderer.cpp
         ${_dir}/scene_render_target.cpp
         ${_dir}/ao_render_target.cpp
         ${_dir}/ao_pass.cpp
