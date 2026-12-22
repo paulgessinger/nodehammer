@@ -76,9 +76,12 @@ std::string summary(const EventTrack &track) {
         return std::format("pT {:.4g} GeV/c", *track.pt);
     }
     if (track.states) {
-        return std::format("{} states", track.states->size());
+        return track.states->size() == 1 ? "1 state"
+                                         : std::format("{} states", track.states->size());
     }
-    return std::format("{} trajectory points", track.trajectory.size());
+    return track.trajectory.size() == 1
+               ? "1 trajectory point"
+               : std::format("{} trajectory points", track.trajectory.size());
 }
 
 std::string summary(const EventVertex &vertex) { return xyz(vertex.position); }

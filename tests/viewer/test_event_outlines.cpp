@@ -45,6 +45,7 @@ TEST_CASE("Event outlines share ODD sensor meshes across hits, placements and ev
     CHECK(data.layers.at(0).rows == 3);
     CHECK(data.layers.at(0).drawable_rows == 2);
     CHECK(data.layers.at(1).drawable_rows == 2);
+    CHECK(eventRowLabel(data, {2, 0}) == "[0]  1 state");
     outlines.prepare(data);
     REQUIRE(outlines.unresolved() == 0);
     REQUIRE(outlines.size() == 5);

@@ -107,22 +107,26 @@ void collectionRows(const EventRenderData &data, std::size_t index, int reveal,
 
 void layerControls(EventRenderData &data, std::size_t index, const UiActions &actions) {
     auto &layer = data.layers.at(index);
-    bool changed = false;
+    bool visibility_changed = false;
     if (!layer.inspect_only) {
-        changed |= ImGui::Checkbox("##visible", &layer.visible);
+        visibility_changed = ImGui::Checkbox("##visible", &layer.visible);
         ImGui::SameLine();
-        changed |= ImGui::ColorEdit3("##color", glm::value_ptr(layer.color),
-                                     ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
+        if (ImGui::ColorEdit3("##color", glm::value_ptr(layer.color),
+                              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) {
+            actions.event_style_changed();
+        }
         ImGui::SameLine();
     }
     // Reveal a scene pick once. Keep manual scrolling and collapsing
     // available while the selection is unchanged.
-    const auto selected = data.selection;
-    const int row = selected && selected->layer == index ? static_cast<int>(selected->row) : -1;
+    const auto selectedRow = [&]() {
+        const auto selected = data.selection;
+        return selected && selected->layer == index ? static_cast<int>(selected->row) : -1;
+    };
+    const int row = selectedRow();
     const auto key = ImGui::GetID("##last_row");
     auto *storage = ImGui::GetStateStorage();
     const bool reveal = row != storage->GetInt(key, -1) && row >= 0;
-    storage->SetInt(key, row);
     if (reveal) {
         ImGui::SetNextItemOpen(true);
     }
@@ -151,16 +155,19 @@ void layerControls(EventRenderData &data, std::size_t index, const UiActions &ac
                              ImGuiSliderFlags_AlwaysClamp) &&
             std::isfinite(cut)) {
             layer.energy_cut = std::max(cut, 0.f);
-            changed = true;
+            visibility_changed = true;
         }
     }
-    if (changed) {
-        actions.event_changed();
+    if (visibility_changed) {
+        actions.event_visibility_changed();
     }
     if (open) {
         collectionRows(data, index, reveal ? row : -1, actions);
         ImGui::TreePop();
     }
+    // A row clicked here is already in view. Remember it after the click
+    // so the next frame won't scroll it away from the pointer.
+    storage->SetInt(key, selectedRow());
 }
 
 } // namespace
@@ -195,14 +202,14 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     if (ctx.has_detector) {
         ImGui::SameLine();
         if (ImGui::Checkbox("Detector", &view.show_detector)) {
-            actions.event_changed();
+            actions.event_style_changed();
         }
     }
     if (ImGui::Checkbox("Ignore detector cut", &ctx.cfg.event_full_azimuth)) {
-        actions.event_changed();
+        actions.event_style_changed();
     }
     if (ImGui::Checkbox("Dark background", &view.dark_background)) {
-        actions.event_changed();
+        actions.event_style_changed();
     }
     ImGui::TextDisabled("Detector units");
     ImGui::SameLine();
@@ -219,12 +226,12 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     }
     if (view.current.has_elements) {
         if (ImGui::Checkbox("Sensor outlines", &view.show_outlines)) {
-            actions.event_changed();
+            actions.event_visibility_changed();
         }
         ImGui::SameLine();
         ImGui::BeginDisabled(!view.show_outlines);
         if (ImGui::Checkbox("X-ray", &ctx.cfg.event_outline_xray)) {
-            actions.event_changed();
+            actions.event_style_changed();
         }
         ImGui::EndDisabled();
         if (!view.outline_note.empty()) {

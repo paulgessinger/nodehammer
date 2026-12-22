@@ -1433,7 +1433,7 @@ void App::Impl::updateCameraInput() {
     // Both ends of the click must belong to the scene. Do not pick on
     // release after an orbit, even if the mouse returned to the press point.
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        event_click_armed = !io.WantCaptureMouse && events.current.instance_count != 0;
+        event_click_armed = !io.WantCaptureMouse && content().has_event;
     }
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         if (event_click_armed && !io.WantCaptureMouse &&
@@ -1815,11 +1815,12 @@ void App::Impl::render() {
             camera.includeBounds(outlines->min(), outlines->max());
         }
         if (events.current.instance_count) {
-            // Framing chooses a target and zoom. Both layers still need to
-            // fit in the same depth interval, also after an orbit or dolly.
             camera.includeBounds(events.current.min, events.current.max);
+        }
+        // Framing even an ID-only event must leave the detector in range.
+        if (content().has_event && scene_uploaded && events.show_detector) {
             glm::vec3 bmin{}, bmax{};
-            if (scene_uploaded && events.show_detector && scene_renderer.worldBounds(bmin, bmax)) {
+            if (scene_renderer.worldBounds(bmin, bmax)) {
                 camera.includeBounds(bmin, bmax);
             }
         }
@@ -3117,7 +3118,8 @@ void App::Impl::onFrame() {
     ui_actions.demo_events = [this]() { openEvents(demoEvents()); };
     ui_actions.clear_events = [this]() { clearEvents(); };
     ui_actions.frame_event = [this]() { frameEvent(); };
-    ui_actions.event_changed = [this]() {
+    ui_actions.event_style_changed = [this]() { last_scene_change = stm_now(); };
+    ui_actions.event_visibility_changed = [this]() {
         events.clearHiddenSelection();
         outlines_dirty = true;
         last_scene_change = stm_now();
