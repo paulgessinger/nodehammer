@@ -1,11 +1,13 @@
 #pragma once
 
+#include <viewer/event_inspector.hpp>
 #include <viewer/event_render_data.hpp>
 
 #include <nodehammer/diagnostics.hpp>
 #include <nodehammer/event_scene.hpp>
 
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -26,6 +28,11 @@ struct EventView {
     std::size_t index{};
     bool show_detector{true};
     bool dark_background{true};
+    EventFields fields;
+
+    /// Format metadata only when the selection changes.
+    void select(std::optional<EventSelection> picked);
+    void clearHiddenSelection();
 
     [[nodiscard]] EventRenderData prepare(std::size_t next, const EventDisplayOptions &options);
 

@@ -47,6 +47,8 @@ add_executable(nodehammer_tests
     viewer/test_app_state.cpp
     viewer/test_event_render_data.cpp
     viewer/test_event_source.cpp
+    viewer/test_event_pick.cpp
+    viewer/test_event_inspector.cpp
     viewer/test_wire_lod.cpp
     viewer/test_mesh_buffer_batch.cpp
     viewer/test_camera.cpp

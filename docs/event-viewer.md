@@ -62,6 +62,24 @@ initializes the cell thresholds. The counts show how many source rows have
 display geometry before filtering. Changing events preserves controls for
 collections with the same kind and name.
 
+## Inspect an event object
+
+Click a track, hit, vertex, cell, cluster or jet. The viewer highlights the
+whole source row in white, including every segment of a selected track.
+**Events** shows the collection name, zero-based row and original values in
+event units. It also previews attributes, track states and linked cells with
+weights when available. A missing momentum stays absent.
+
+Picking uses the nearest event surface along the camera ray. It respects
+collection visibility, energy cuts and event clipping. You can pick through
+detector material. Hide the detector or use a cutaway to see an obscured
+highlight. Curved shapes use analytic intersections, so clicks next to a
+faceted edge can differ slightly from the rendered silhouette.
+
+Click empty space or **Clear selection** to deselect. Hiding the selected
+collection, filtering out the row or changing events also clears selection.
+Dragging to orbit keeps the selection.
+
 ## What the display represents
 
 - Tracks follow supplied trajectory points. Without a path the viewer marks

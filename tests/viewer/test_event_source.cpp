@@ -84,6 +84,31 @@ TEST_CASE("Event source demo carries distinct drawable events and linked measure
     }
 }
 
+TEST_CASE("Event source retains a signed cell until its layer or energy is filtered out") {
+    EventView view;
+    view.source = loadEvents(R"({"evt":{"CaloCells":{"C":[{"energy":-2500,"phi":0,"eta":1}]}}})",
+                             "phoenix", 0.001);
+    view.current = view.prepare(0, {});
+    auto &cells = view.current.layers.at(0);
+    view.select(EventSelection{0, 0});
+    cells.energy_cut = 2.5f;
+    view.clearHiddenSelection();
+    REQUIRE(view.current.selection);
+    REQUIRE_FALSE(view.fields.empty());
+    CHECK(view.fields.front().second == "-2.5 GeV");
+    cells.energy_cut = 2.6f;
+    view.clearHiddenSelection();
+    CHECK_FALSE(view.current.selection);
+    CHECK(view.fields.empty());
+
+    cells.energy_cut = 0.f;
+    view.select(EventSelection{0, 0});
+    cells.visible = false;
+    view.clearHiddenSelection();
+    CHECK_FALSE(view.current.selection);
+    CHECK(view.fields.empty());
+}
+
 TEST_CASE("Event source keeps layer settings across gaps without mixing collection kinds") {
     EventView view;
     view.source = loadEvents(R"({
@@ -113,7 +138,8 @@ TEST_CASE("Event source switches retain layer preferences but clear selection") 
     cells.visible = false;
     cells.color = {1.f, 0.f, 0.f};
     cells.energy_cut = 0.5f;
-    view.current.selection = EventSelection{1, 0};
+    view.select(EventSelection{1, 0});
+    REQUIRE_FALSE(view.fields.empty());
     const auto next = view.prepare(1, {.world_scale = 0.1f});
     REQUIRE(next.layers.size() == 1);
     CHECK_FALSE(next.selection.has_value());
@@ -123,4 +149,7 @@ TEST_CASE("Event source switches retain layer preferences but clear selection") 
     CHECK(next.layers.front().batches.at(0).instances.at(0).transform[3].x == Approx(180.));
     CHECK(view.current.selection.has_value());
     CHECK(view.current.source.key() == "one");
+    view.select(std::nullopt);
+    CHECK_FALSE(view.current.selection.has_value());
+    CHECK(view.fields.empty());
 }
