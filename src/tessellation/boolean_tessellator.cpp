@@ -1,12 +1,15 @@
 #include <diagnostic_codes.hpp>
 #include <tessellation/boolean_tessellator.hpp>
+#include <tessellation/flat_triangle.hpp>
 
 #include <manifold/manifold.h>
 
 #include <detail/overloaded.hpp>
 
+#include <algorithm>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <optional>
@@ -116,12 +119,15 @@ TessellationOutput manifoldToMesh(const manifold::Manifold &m) {
                            mgl.vertProperties[i2 * mgl.numProp + 1],
                            mgl.vertProperties[i2 * mgl.numProp + 2]};
 
-        const glm::vec3 normal = glm::normalize(glm::cross(p1 - p0, p2 - p0));
+        const auto normal = flatTriangleNormal(p0, p1, p2);
+        if (!normal) {
+            continue;
+        }
 
         const auto base = static_cast<uint32_t>(out.vertices.size());
-        out.vertices.push_back({p0, normal});
-        out.vertices.push_back({p1, normal});
-        out.vertices.push_back({p2, normal});
+        out.vertices.push_back({p0, *normal});
+        out.vertices.push_back({p1, *normal});
+        out.vertices.push_back({p2, *normal});
         out.indices.push_back(base);
         out.indices.push_back(base + 1);
         out.indices.push_back(base + 2);
@@ -258,6 +264,52 @@ std::optional<manifold::Manifold> shapeToManifoldBuiltin(const ir::semantic::Sha
 
 // ── Operand resolution ──────────────────────────────────────────────────────
 
+// Unit conversion can separate contacting faces by a few double ULPs. Manifold
+// then keeps two interior faces which coincide in the final float mesh. Close
+// only positive roundoff gaps, and only for a face contact (not edges/corners).
+manifold::Manifold unite(const manifold::Manifold &left, const manifold::Manifold &right) {
+    const auto a = left.BoundingBox(), b = right.BoundingBox();
+    manifold::vec3 shift{0.0};
+    int separated = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (a.max[i] > b.min[i] && b.max[i] > a.min[i]) {
+            continue;
+        }
+        ++separated;
+        const double delta = a.max[i] <= b.min[i] ? a.max[i] - b.min[i] : a.min[i] - b.max[i];
+        const double scale = std::max(
+            {std::abs(a.min[i]), std::abs(a.max[i]), std::abs(b.min[i]), std::abs(b.max[i])});
+        if (delta == 0 || !std::isfinite(delta) ||
+            std::abs(delta) > 4 * std::numeric_limits<double>::epsilon() * scale) {
+            return left + right;
+        }
+        shift[i] = delta;
+    }
+    return separated == 1 ? left + right.Translate(shift) : left + right;
+}
+
+// A cutter intended to be flush with an outside face can similarly stop a
+// few ULPs short of it. Only adjust a one-sided near miss on each axis.
+manifold::Manifold subtract(const manifold::Manifold &left, const manifold::Manifold &right) {
+    const auto a = left.BoundingBox(), b = right.BoundingBox();
+    manifold::vec3 shift{0.0};
+    bool adjust = false;
+    for (int i = 0; i < 3; ++i) {
+        const double scale = std::max(
+            {std::abs(a.min[i]), std::abs(a.max[i]), std::abs(b.min[i]), std::abs(b.max[i])});
+        const double tol = 4 * std::numeric_limits<double>::epsilon() * scale;
+        const double lo = b.min[i] - a.min[i], hi = a.max[i] - b.max[i];
+        if (lo > 0 && lo <= tol && hi > tol) {
+            shift[i] = -lo;
+            adjust = true;
+        } else if (hi > 0 && hi <= tol && lo > tol) {
+            shift[i] = hi;
+            adjust = true;
+        }
+    }
+    return adjust ? left - right.Translate(shift) : left - right;
+}
+
 /// Evaluate the operand graph in postorder without limiting valid tree depth.
 /// Cache shared operands and reject cycles before invoking Manifold.
 std::optional<manifold::Manifold> resolveAndTessellate(ir::semantic::ShapeId shapeId,
@@ -316,9 +368,9 @@ std::optional<manifold::Manifold> resolveAndTessellate(ir::semantic::ShapeId sha
                 }
                 using T = std::decay_t<decltype(s)>;
                 if constexpr (std::is_same_v<T, ir::semantic::BooleanUnion>) {
-                    return left + right;
+                    return unite(left, right);
                 } else if constexpr (std::is_same_v<T, ir::semantic::BooleanSubtraction>) {
-                    return left - right;
+                    return subtract(left, right);
                 } else {
                     return left ^ right;
                 }
@@ -409,9 +461,9 @@ TessellationOutput tessellateBooleanShape(const ir::semantic::ShapeVariant &shap
             manifold::Manifold combined;
             using T = std::decay_t<decltype(boolShape)>;
             if constexpr (std::is_same_v<T, ir::semantic::BooleanUnion>) {
-                combined = *left + *right;
+                combined = unite(*left, *right);
             } else if constexpr (std::is_same_v<T, ir::semantic::BooleanSubtraction>) {
-                combined = *left - *right;
+                combined = subtract(*left, *right);
             } else if constexpr (std::is_same_v<T, ir::semantic::BooleanIntersection>) {
                 combined = *left ^ *right;
             }

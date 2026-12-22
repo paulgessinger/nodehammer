@@ -17,6 +17,31 @@ bool finitePoint(glm::dvec2 v) { return std::isfinite(v.x) && std::isfinite(v.y)
 double cross2(glm::dvec2 a, glm::dvec2 b) { return a.x * b.y - a.y * b.x; }
 } // namespace
 
+void validateShape(const CutTubeShape &s) {
+    const auto &t = s.tube;
+    const auto finite = [](glm::dvec3 v) {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+    constexpr double turn = 2 * std::numbers::pi;
+    if (!(0 <= t.rMin && t.rMin < t.rMax && std::isfinite(t.rMax) && t.dz > 0 &&
+          std::isfinite(t.dz) && std::isfinite(t.phiStart) && t.phiDelta > 0 &&
+          t.phiDelta <= turn + 1e-10 && finite(s.low) && finite(s.high) && s.low.z < 0 &&
+          s.high.z > 0)) {
+        throw std::invalid_argument("invalid cut tube dimensions or outward normals");
+    }
+    // The minimum axial gap is on an end ray or opposite the gap gradient.
+    const glm::dvec2 slope = glm::dvec2(s.low) / s.low.z - glm::dvec2(s.high) / s.high.z;
+    const auto gap = [&](double angle) {
+        return 2 * t.dz + t.rMax * glm::dot(slope, glm::dvec2(std::cos(angle), std::sin(angle)));
+    };
+    const double offset = std::remainder(std::atan2(-slope.y, -slope.x) - t.phiStart, turn);
+    if (!(gap(t.phiStart) > 0 && gap(t.phiStart + t.phiDelta) > 0) ||
+        ((offset < 0 ? offset + turn : offset) <= t.phiDelta &&
+         t.rMax * glm::length(slope) >= 2 * t.dz)) {
+        throw std::invalid_argument("cut tube end planes intersect inside the sector");
+    }
+}
+
 void validateShape(const ExtrudedShape &s) {
     auto fail = [] {
         throw std::invalid_argument("invalid extruded shape: expected a simple polygon and "
@@ -155,6 +180,14 @@ std::size_t ShapeHash::operator()(const ShapeVariant &v) const {
                        hh = hashCombine(hh, hashDouble(s.phiStart));
                        return hashCombine(hh, hashDouble(s.phiDelta));
                    },
+                   [](const CutTubeShape &s) {
+                       auto hash = ShapeHash{}(s.tube);
+                       for (double component :
+                            {s.low.x, s.low.y, s.low.z, s.high.x, s.high.y, s.high.z}) {
+                           hash = hashCombine(hash, hashDouble(component));
+                       }
+                       return hash;
+                   },
                    [](const ConeShape &s) {
                        std::size_t hh = hashCombine(hashDouble(s.rMin1), hashDouble(s.rMax1));
                        hh = hashCombine(hh, hashDouble(s.rMin2));
@@ -256,6 +289,13 @@ bool ShapeEqual::operator()(const ShapeVariant &a, const ShapeVariant &b) const 
             [](const TubeShape &sa, const TubeShape &sb) {
                 return deq(sa.rMin, sb.rMin) && deq(sa.rMax, sb.rMax) && deq(sa.dz, sb.dz) &&
                        deq(sa.phiStart, sb.phiStart) && deq(sa.phiDelta, sb.phiDelta);
+            },
+            [](const CutTubeShape &sa, const CutTubeShape &sb) {
+                const auto same = [](glm::dvec3 x, glm::dvec3 y) {
+                    return deq(x.x, y.x) && deq(x.y, y.y) && deq(x.z, y.z);
+                };
+                return ShapeEqual{}(sa.tube, sb.tube) && same(sa.low, sb.low) &&
+                       same(sa.high, sb.high);
             },
             [](const ConeShape &sa, const ConeShape &sb) {
                 return deq(sa.rMin1, sb.rMin1) && deq(sa.rMax1, sb.rMax1) &&

@@ -53,7 +53,8 @@ versus what's on the roadmap.
 - **Importers**: ROOT/TGeo, DD4hep, and GDML through Geant4, switchable at
   build time (`NODEHAMMER_WITH_TGEO`, `NODEHAMMER_WITH_DD4HEP`,
   `NODEHAMMER_WITH_GEANT4`). See [GDML import](docs/gdml-import.md) for coverage
-  and Homebrew build instructions.
+  and Homebrew build instructions. The [CMS benchmark](docs/cms.md) compares
+  the TGeo and GDML importers on the same detector.
 - **Exporters**: glTF/GLB and OBJ (render IR), plus the native `.nhb`/`.nhb.zst`
   FlatBuffers semantic-scene container — a documented, zstd-compressible
   [on-disk format](docs/nhb-format.txt).

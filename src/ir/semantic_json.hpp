@@ -41,6 +41,7 @@ namespace nodehammer::ir::semantic {
 
 void to_json(nlohmann::json &j, const BoxShape &s);
 void to_json(nlohmann::json &j, const TubeShape &s);
+void to_json(nlohmann::json &j, const CutTubeShape &s);
 void to_json(nlohmann::json &j, const ConeShape &s);
 void to_json(nlohmann::json &j, const TrdShape &s);
 void to_json(nlohmann::json &j, const ParaShape &s);

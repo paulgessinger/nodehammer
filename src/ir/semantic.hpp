@@ -87,6 +87,13 @@ struct TubeShape {
     double phiDelta{2.0 * std::numbers::pi};
 };
 
+/// End planes pass through (0, 0, +/-dz). Normals point out of the solid.
+struct CutTubeShape {
+    TubeShape tube;
+    glm::dvec3 low{0, 0, -1};
+    glm::dvec3 high{0, 0, 1};
+};
+
 struct ConeShape {
     double rMin1{0};
     double rMax1{0};
@@ -164,6 +171,7 @@ struct GenericTrapShape {
 };
 
 // Throw invalid_argument for malformed parametric geometry.
+void validateShape(const CutTubeShape &shape);
 void validateShape(const ExtrudedShape &shape);
 void validateShape(const GenericTrapShape &shape);
 
@@ -200,7 +208,7 @@ struct BooleanSubtraction {
 using ShapeVariant =
     std::variant<BoxShape, TubeShape, ConeShape, TrdShape, ParaShape, PconShape, PgonShape,
                  TorusShape, TessellatedShape, BooleanUnion, BooleanIntersection,
-                 BooleanSubtraction, UnknownShape, ExtrudedShape, GenericTrapShape>;
+                 BooleanSubtraction, UnknownShape, ExtrudedShape, GenericTrapShape, CutTubeShape>;
 
 /// The boolean/CSG shape variants. These reference other shapes and must be
 /// routed to the boolean tessellator; the primitive tessellator rejects them.

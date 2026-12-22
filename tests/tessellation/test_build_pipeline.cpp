@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
 using namespace nodehammer;
@@ -307,4 +308,48 @@ TEST_CASE("BuildPipeline: preparation stages yield before expensive job initiali
     while (!pipe.advance(kSpin)) {
     }
     REQUIRE(pipe.take().scene != nullptr);
+}
+
+TEST_CASE("BuildPipeline: reflected frames preserve positions and outward winding",
+          "[build_pipeline][reflection]") {
+    auto input = SyntheticSceneBuilder::buildNestedBoxes();
+    auto &root = input.nodes.at(input.rootId);
+    auto &child = input.nodes.at(root.children.front());
+    root.localTransform[2].z = -1;
+    child.localTransform[2].z = -1;
+    SECTION("only the mirrored instance uses the parent mesh") {}
+    SECTION("the unreflected child also uses the original mesh") {
+        input.logVols.at(child.logVolId).shapeId = input.logVols.at(root.logVolId).shapeId;
+    }
+    input.computeWorldTransforms();
+    const auto built = drivePipeline(input, std::nullopt, kSpin);
+    REQUIRE(built.scene);
+    const auto &scene = *built.scene;
+    const auto &parent = scene.nodes.at(scene.rootId);
+    const auto &inner = scene.nodes.at(parent.children.front());
+    std::set<render::MeshAssetId> used;
+    for (const auto &[id, node] : scene.nodes) {
+        for (const auto &binding : node.meshBindings) {
+            used.insert(binding.meshId);
+        }
+        for (const auto &binding : node.lodProxyBindings) {
+            used.insert(binding.meshId);
+        }
+    }
+    CHECK(used.size() == 2);
+    CHECK(used.size() == scene.meshAssets.size());
+    CHECK(inner.worldTransform[3].z == -100.f);
+    CHECK(parent.worldTransform * inner.localTransform == inner.worldTransform);
+    for (const auto &[id, node] : scene.nodes) {
+        CHECK(glm::determinant(glm::mat3(node.worldTransform)) > 0);
+        REQUIRE_FALSE(node.meshBindings.empty());
+        const auto &mesh = scene.meshAssets.at(node.meshBindings.front().meshId);
+        for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
+            const auto &a = mesh.vertices.at(mesh.indices.at(i));
+            const auto &b = mesh.vertices.at(mesh.indices.at(i + 1));
+            const auto &c = mesh.vertices.at(mesh.indices.at(i + 2));
+            CHECK(glm::dot(glm::cross(b.position - a.position, c.position - a.position), a.normal) >
+                  0);
+        }
+    }
 }

@@ -4,7 +4,7 @@
 
 namespace nodehammer::tessellation {
 
-/// Tessellates primitive shapes (Box, Tube, Cone, Trd, Para, Torus, Pcon, Pgon,
+/// Tessellates primitive shapes (Box, Tube, CutTube, Cone, Trd, Para, Torus, Pcon, Pgon,
 /// ExtrudedShape, GenericTrapShape, TessellatedShape). Returns false from canTessellate() for
 /// Boolean variants. UnknownShape produces an empty mesh and an NH0500 error diagnostic.
 class PrimitiveTessellator final : public ITessellator {
