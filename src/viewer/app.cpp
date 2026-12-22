@@ -8,6 +8,7 @@
 #include "build_controller.hpp"
 #include "composite_pass.hpp"
 #include "diagnostic_codes.hpp"
+#include "event_pick.hpp"
 #include "event_renderer.hpp"
 #include "event_source.hpp"
 #include "gpu_pass_timer.hpp"
@@ -211,6 +212,7 @@ struct App::Impl {
     // Keep the detector view through event changes and unloads until a
     // detector is actually ready. Web build-root selections still persist.
     std::optional<ViewerConfigState> detector_view_before_events;
+    bool event_click_armed{};
     SceneRenderer scene_renderer;     ///< draws the uncut base scene
     SceneRenderer cut_renderer;       ///< draws the Boolean-cut scene
     SceneRenderer *active_renderer{}; ///< last renderer drawn; for UI stats
@@ -917,6 +919,7 @@ void App::Impl::frameEvent() {
 
 void App::Impl::clearEvents() {
     event_renderer.clear();
+    event_click_armed = false;
     events = {};
     last_scene_change = stm_now();
     if (!scene) {
@@ -961,6 +964,7 @@ void App::Impl::selectEvent(std::size_t index, float scale) {
         event_renderer.upload(next);
         events.current = std::move(next);
         events.index = index;
+        events.select(std::nullopt);
         if (!scene_uploaded && (!camera_framed || cfg.event_world_scale != scale)) {
             frameEvent();
         }
@@ -1347,10 +1351,30 @@ void App::Impl::updateCameraInput() {
         return;
     }
     ImGuiIO &io = ImGui::GetIO();
+    // Both ends of the click must belong to the scene. Do not pick on
+    // release after an orbit, even if the mouse returned to the press point.
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        event_click_armed = !io.WantCaptureMouse && events.current.instance_count != 0;
+    }
+    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        if (event_click_armed && !io.WantCaptureMouse &&
+            io.MouseDragMaxDistanceSqr[0] < io.MouseDragThreshold * io.MouseDragThreshold &&
+            quality.debug_view != DebugView::Overdraw) {
+            events.select(pickEvent(events.current, camera, cfg, {io.MousePos.x, io.MousePos.y},
+                                    {io.DisplaySize.x, io.DisplaySize.y}));
+            if (events.current.selection) {
+                ui_state.show_events = ui_state.focus_events = true;
+            }
+            last_scene_change = stm_now();
+        }
+        event_click_armed = false;
+    }
     if (!io.WantCaptureMouse) {
         const ImVec2 d = io.MouseDelta;
-        // Left-drag: orbit. ~0.005 rad/px feels right at typical 1k-1.5k px windows.
-        if (io.MouseDown[0]) {
+        // While a click can still select an event object, keep the camera
+        // stationary. The press frame's delta can include pre-click motion.
+        if (io.MouseDown[0] &&
+            (!event_click_armed || ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
             camera.orbit(d.x * 0.005f, d.y * 0.005f);
         }
         // Middle-drag: pan. Pixel→world scale tracks zoom distance so motion
@@ -2984,7 +3008,11 @@ void App::Impl::onFrame() {
     ui_actions.clear_events = [this]() { clearEvents(); };
     ui_actions.frame_event = [this]() { frameEvent(); };
     ui_actions.event_changed = [this]() {
-        events.current.selection.reset();
+        events.clearHiddenSelection();
+        last_scene_change = stm_now();
+    };
+    ui_actions.clear_event_selection = [this]() {
+        events.select(std::nullopt);
         last_scene_change = stm_now();
     };
     ui_actions.select_event = [this](std::size_t index, float scale) { selectEvent(index, scale); };

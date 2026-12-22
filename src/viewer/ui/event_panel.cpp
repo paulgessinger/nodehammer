@@ -46,6 +46,27 @@ void eventSelector(const EventView &view, float scale, const UiActions &actions)
                         scene.eventNumber().value_or("-").c_str());
 }
 
+void selectionDetails(const EventView &view, const UiActions &actions) {
+    if (!view.current.selection) {
+        ImGui::TextDisabled("Click an event object to inspect it.");
+        return;
+    }
+    const auto selected = *view.current.selection;
+    const auto &layer = view.current.layers.at(selected.layer);
+    ImGui::SeparatorText("Selection");
+    ImGui::TextWrapped("%s  %s[%zu]", eventKindName(layer.kind), layer.name.c_str(), selected.row);
+    if (ImGui::SmallButton("Clear selection")) {
+        actions.clear_event_selection();
+        return;
+    }
+    if (ImGui::BeginChild("##fields", {0.f, ImGui::GetTextLineHeightWithSpacing() * 8.f})) {
+        for (const auto &[key, value] : view.fields) {
+            ImGui::TextWrapped("%s  %s", key.c_str(), value.c_str());
+        }
+    }
+    ImGui::EndChild();
+}
+
 void layerControls(EventLayer &layer, const UiActions &actions) {
     bool changed = ImGui::Checkbox("##visible", &layer.visible);
     ImGui::SameLine();
@@ -145,6 +166,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
         ImGui::TreePop();
     }
     ImGui::TextDisabled("%u draws   %u instances", ctx.event_draws, ctx.event_instances);
+    selectionDetails(view, actions);
     ImGui::SeparatorText("Collections");
     if (!view.current.instance_count) {
         ImGui::TextWrapped("No drawable positions or directions in this event.");

@@ -62,6 +62,7 @@ struct UiActions {
     std::function<void()> publish_package;
     std::function<void()> frame_scene;
     std::function<void()> demo_events, clear_events, frame_event, event_changed;
+    std::function<void()> clear_event_selection;
     std::function<void(std::string_view, std::string_view, double)> open_events;
     std::function<void(std::size_t, float)> select_event;
     std::function<void()> close_project;

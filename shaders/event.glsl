@@ -51,7 +51,8 @@ void main() {
         v_color = vec3(0.045, 0.30, 1.0);
     }
     if (all(equal(vec3(inst0.w, inst1.w, inst2.w), selection.xyz))) {
-        v_color = vec3(2.0, 1.65, 0.24);
+        // White stays distinct from both yellow tracks and signed deposits.
+        v_color = vec3(2.0);
     }
 }
 @end
