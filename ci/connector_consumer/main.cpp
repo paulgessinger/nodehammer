@@ -3,9 +3,13 @@
 #error "The connector source target exposed full-library headers"
 #endif
 #endif
+#include <nodehammer/edm4hep_json.hpp>
+#include <nodehammer/event_builder.hpp>
 #include <nodehammer/nhb.hpp>
+#include <nodehammer/phoenix_json.hpp>
 #include <nodehammer/version.hpp>
 
+#include <array>
 #include <iostream>
 
 #ifdef CONSUMER_WITH_TGEO
@@ -21,6 +25,29 @@ bool checkGeoModel();
 #endif
 
 int main() {
+    const auto edm = nodehammer::fromEdm4hepJson(R"({"Event 0":{"ECAL":{
+        "collID":17,"collType":"edm4hep::CalorimeterHitCollection",
+        "collection":[{"cellID":9007199254740993,"energy":1.5,"position":{"x":1,"y":2,"z":3}}]
+    }}})");
+    if (edm.events.at(0).key() != "Event 0" || edm.events.at(0).runNumber()) {
+        std::cerr << "EDM4hep import failed\n";
+        return 1;
+    }
+    nodehammer::EventBuilder event{"example", {.eventNumber = "007"}};
+    event.hits("Pixels").add(
+        {.position = nodehammer::Vec3{1, 2, 3}, .channelId = "9007199254740993"});
+    auto track = event.tracks("Fitted").add({.charge = 1});
+    const std::array<nodehammer::Vec3, 2> path{{{1, 2, 3}, {4, 5, 6}}};
+    track.setTrajectory(path);
+    event.vertices("Primary").add({.position = {1, 2, 3}}).addTrack(track);
+    const auto json = nodehammer::toPhoenixJson(event.finish());
+    const auto decoded = nodehammer::fromPhoenixJson(json);
+    if (decoded.events.size() != 1 || decoded.events.front().eventNumber() != "007" ||
+        json.find("9007199254740993") == std::string::npos ||
+        nodehammer::toPhoenixJson(decoded.events) != json) {
+        std::cerr << "Phoenix event round trip failed\n";
+        return 1;
+    }
     if (nodehammer::version() != nodehammer::VERSION) {
         std::cerr << "version mismatch: headers=" << nodehammer::VERSION
                   << ", library=" << nodehammer::version() << '\n';

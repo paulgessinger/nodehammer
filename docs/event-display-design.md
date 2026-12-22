@@ -2,19 +2,22 @@
 
 ## Phase 1 event formats
 
-Phase 1 covers two external event formats. Both adapters are planned for
-the [C++20 connector](connector.md), the full native library and WebAssembly.
+Phase 1 covers two external event formats for the [C++20 connector](connector.md),
+the full native library and WebAssembly.
 
 | Format | Import | Export |
 | --- | --- | --- |
-| Phoenix JSON | Yes | Yes |
-| EDM4hep JSON | Yes | Deferred |
+| Phoenix JSON | Available | Available |
+| EDM4hep JSON | Available | Deferred |
 
-Start with the portable [`EventScene` model](event-data-and-outlines.md#one-event-in-memory)
-and Phoenix JSON import and export. Follow with EDM4hep JSON import.
-Both adapters can use `nlohmann_json` privately and require no experiment
+The [C++ builder](connector.md#events-in-memory), [Phoenix codec](connector.md#phoenix-json) and
+[EDM4hep importer](connector.md#reading-edm4hep-json) use the portable
+[`EventScene` model](event-data-and-outlines.md#one-event-in-memory).
+Both adapters use `nlohmann_json` privately and require no experiment
 software. World-space hits work without detector annotations. The native
-event encoding and live transport protocol remain open.
+event encoding and live transport protocol remain open. Use the pinned
+[ATLAS AllCalo event](event-data-and-outlines.md#rendering-stress-test-with-atlas-allcalo)
+for rendering and storage stress tests.
 
 TrackML CSV, ATLAS JiveXML, CMS `.ig` archives and EDM4hep ROOT input are
 deferred. Phase 1 adds no XML, archive or ROOT dependencies for event I/O.

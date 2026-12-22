@@ -8,6 +8,10 @@ configure_file(
 # are selected separately by PublicBackendHeaders.cmake.
 set(NH_CONNECTOR_HEADERS
     include/nodehammer/diagnostics.hpp
+    include/nodehammer/edm4hep_json.hpp
+    include/nodehammer/event_builder.hpp
+    include/nodehammer/event_scene.hpp
+    include/nodehammer/phoenix_json.hpp
     include/nodehammer/visibility.hpp
     include/nodehammer/semantic_scene.hpp
     include/nodehammer/nhb.hpp)
@@ -29,9 +33,15 @@ set(NH_GEOMETRY_SOURCES
     src/ir/fb/semantic/exporter.cpp
     src/ir/fb/semantic/importer.cpp
 )
+set(NH_EVENT_SOURCES
+    src/event/edm4hep_json.cpp
+    src/event/event_builder.cpp
+    src/event/event_json.cpp
+    src/event/phoenix_json.cpp)
 set(NH_CONNECTOR_SOURCES
     src/version.cpp
     src/api/diagnostics.cpp
+    ${NH_EVENT_SOURCES}
     ${NH_GEOMETRY_SOURCES})
 set(NH_CONNECTOR_BACKEND_DEPS "")
 set(NH_CONNECTOR_DEFINES "")
@@ -124,6 +134,7 @@ endfunction()
 
 function(nh_connector_objects target)
     nh_backend_objects(${target} ${NH_CONNECTOR_SOURCES})
+    target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json)
 endfunction()
 
 nh_connector_objects(nodehammer_connector_objs)

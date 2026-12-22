@@ -20,6 +20,30 @@ else()
 endif()
 
 set_tests_properties(ingestion_core PROPERTIES FIXTURES_SETUP ingestion_sample)
+
+foreach(format IN ITEMS phoenix edm4hep event_builder)
+    set(target nodehammer_${format}_test)
+    add_executable(${target} ${format}.cpp)
+    # Inspect private event data without exposing a public reader API.
+    target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    set_target_properties(${target} PROPERTIES
+        CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+    nh_set_compiler_options(${target})
+    if(EMSCRIPTEN)
+        target_link_libraries(${target} PRIVATE nodehammer_lib)
+        nh_apply_emscripten_exe_options(${target})
+        add_test(NAME ingestion_${format} COMMAND "${NODEHAMMER_NODE_EXECUTABLE}"
+            "$<TARGET_FILE:${target}>")
+    else()
+        target_link_libraries(${target} PRIVATE nodehammer::connector)
+        add_test(NAME ingestion_${format} COMMAND ${target})
+        if(WIN32)
+            set_tests_properties(ingestion_${format} PROPERTIES
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:nodehammer_connector>")
+        endif()
+    endif()
+endforeach()
+
 if(NOT EMSCRIPTEN)
     add_executable(nodehammer_connector_transport transport.cpp)
     target_link_libraries(nodehammer_connector_transport PRIVATE nodehammer::connector)
