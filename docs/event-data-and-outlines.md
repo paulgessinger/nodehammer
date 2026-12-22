@@ -3,8 +3,9 @@
 **Design proposal, December 2026.** This expands the
 [event display design](event-display-design.md). The connector supports
 [`EventScene` and Phoenix JSON](connector.md#events-in-memory) and
-[EDM4hep JSON import](connector.md#reading-edm4hep-json). The catalog, viewer
-integration and overlay described here are proposed work.
+[EDM4hep JSON import](connector.md#reading-edm4hep-json). The [event viewer](event-viewer.md)
+draws world-space and angular data. Detector catalogs and sensor outlines
+remain proposed work.
 
 An event should be useful with only world coordinates. A hit can also identify
 the sensor that recorded it. The viewer can then draw the sensor boundary even

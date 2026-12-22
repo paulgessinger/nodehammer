@@ -75,6 +75,7 @@ function(nh_add_viewer_lib name sokol_lib backend)
         ${_gputimer}
         ${_dir}/imgui_backend.cpp
         ${_dir}/ui/debug_panel.cpp
+        ${_dir}/ui/event_panel.cpp
         ${_dir}/ui/icon_font.cpp
         ${_dir}/ui/menu_bar.cpp
         ${_dir}/ui/notifications.cpp

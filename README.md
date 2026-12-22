@@ -353,6 +353,17 @@ just odd    # full ODD → glb (see the Justfile for single-stave recipes too)
 build/RelWithDebInfo/nodehammer viewer open
 ```
 
+### Event display
+
+Run a [synthetic collision over the ODD tracker](docs/event-viewer.md) or load
+Phoenix and EDM4hep JSON from **Project**. Use **View > Events** to change
+the event, hide collections and adjust energy thresholds.
+
+```bash
+build/RelWithDebInfo/nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml open \
+  --event-demo --event-world-scale 0.1 --angle-cut --cut-start 340 --cut-end 205 --event-full-azimuth
+```
+
 ### …in a browser
 
 Open the [detector gallery](https://paulgessinger.github.io/nodehammer/) and

@@ -1,0 +1,49 @@
+#pragma once
+
+#include <viewer/event_render_data.hpp>
+
+#include <nodehammer/diagnostics.hpp>
+#include <nodehammer/event_scene.hpp>
+
+#include <map>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace nodehammer::viewer {
+
+struct EventSource {
+    std::vector<EventScene> events;
+    DiagnosticList diags;
+};
+
+/// Only the selected event has display geometry. Copying a source handle
+/// shares the immutable rows, including those with no drawable coordinates.
+struct EventView {
+    EventSource source;
+    EventRenderData current;
+    std::size_t index{};
+    bool show_detector{true};
+    bool dark_background{true};
+
+    [[nodiscard]] EventRenderData prepare(std::size_t next, const EventDisplayOptions &options);
+
+  private:
+    struct LayerStyle {
+        bool visible;
+        glm::vec3 color;
+        float energy_cut;
+    };
+    std::map<std::pair<EventKind, std::string>, LayerStyle> styles_;
+};
+
+/// Read the event map in source order. The scale converts Phoenix energies
+/// to GeV. EDM4hep already supplies GeV. An empty map cannot be displayed.
+[[nodiscard]] EventSource loadEvents(std::string_view json, std::string_view format,
+                                     double energy_scale = 1.0);
+
+/// Two synthetic collisions at the nominal ODD tracker and ECal radii.
+[[nodiscard]] EventSource demoEvents();
+
+} // namespace nodehammer::viewer

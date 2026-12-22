@@ -1,6 +1,7 @@
 #include "viewer_ui.hpp"
 
 #include "debug_panel.hpp"
+#include "event_panel.hpp"
 #include "menu_bar.hpp"
 #include "project_panel.hpp"
 #include "status_ui.hpp"
@@ -43,6 +44,7 @@ void buildDefaultDockLayout(ImGuiID dockspace_id, const ImVec2 &size) {
                                                           nullptr, &middle_right_id);
 
     ImGui::DockBuilderDockWindow(kProjectWindowName, project_id);
+    ImGui::DockBuilderDockWindow("Events", project_id);
     ImGui::DockBuilderDockWindow(kDebugWindowName, debug_id);
     ImGui::DockBuilderDockWindow(kViewWindowName, middle_right_id);
     ImGui::DockBuilderDockWindow(kStatusWindowName, status_id);
@@ -140,6 +142,13 @@ void renderViewerUi(UiState &state, const ViewerUiContext &ctx, const UiActions 
 
     if (state.show_project) {
         renderProjectPanel(&state.show_project, ctx, actions);
+    }
+    if (state.show_events) {
+        if (state.focus_events) {
+            ImGui::SetNextWindowFocus();
+            state.focus_events = false;
+        }
+        renderEventPanel(&state.show_events, ctx, actions);
     }
     if (state.show_status) {
         renderStatusWindow(&state.show_status, ctx, actions);

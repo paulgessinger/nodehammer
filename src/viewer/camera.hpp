@@ -20,7 +20,7 @@ enum class ProjectionMode {
 ///   pitch      — finite, in (-pitch_limit, +pitch_limit) (~±89°)
 ///   projection — perspective or orthographic
 ///   fov_deg    — finite, in (1, 179)
-///   near_plane — finite, > 0
+///   near_plane — finite, > 0 for perspective
 ///   far_plane  — finite, > near_plane
 ///
 /// Note: scene framing radius is *not* part of Camera state — it's derived
@@ -69,6 +69,10 @@ struct Camera {
     /// scene framing radius (bounding-sphere half-diagonal) so the caller
     /// can stash it for subsequent `dolly()` calls.
     float frameBounds(const glm::vec3 &min, const glm::vec3 &max, float margin = 1.2f);
+
+    /// Expand only the depth range to include another box throughout an
+    /// orbit around the current target. Reapply after panning or zooming.
+    void includeBounds(const glm::vec3 &min, const glm::vec3 &max);
 };
 
 } // namespace nodehammer::viewer
