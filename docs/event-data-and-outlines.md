@@ -1,8 +1,11 @@
 # Event data and detector outlines
 
 **Design proposal, December 2026.** This expands the
-[event display design](event-display-design.md). The catalog, event reader
-and overlay described here are proposed work.
+[event display design](event-display-design.md). The connector supports
+[`EventScene` and Phoenix JSON](connector.md#events-in-memory) and
+[EDM4hep JSON import](connector.md#reading-edm4hep-json). The [event viewer](event-viewer.md)
+draws world-space and angular data. Detector catalogs and sensor outlines
+remain proposed work.
 
 An event should be useful with only world coordinates. A hit can also identify
 the sensor that recorded it. The viewer can then draw the sensor boundary even
@@ -11,17 +14,13 @@ can highlight a calorimeter cell or select all hits on a picked sensor.
 
 ## Phase 1 implementation
 
-Follow the [Phase 1 format scope](event-display-design.md#phase-1-event-formats).
-Start with portable `EventScene` types and Phoenix JSON import and export.
-Then add EDM4hep JSON import. A world-space event needs no detector catalog,
-native event encoding or live transport.
-
-Share the C++20 implementation across the [connector SDK](connector.md)
-(`nodehammer::connector`), full native library and WebAssembly. Keep
-`nlohmann_json` private to the implementation. Test the same fixtures on
-native and WASM, and exercise the public API from an external connector
-consumer. For Phoenix, include a multi-event round trip that preserves event
-keys, collection names, original row order, associations and exact IDs.
+Both [Phase 1 readers](event-display-design.md#phase-1-event-formats) share
+an ordered event parser. The [connector SDK](connector.md), full native library
+and WebAssembly use the same C++20 implementation with a private JSON parser.
+The [builder](../tests/ingest/event_builder.cpp), [Phoenix](../tests/ingest/phoenix.cpp)
+and [EDM4hep](../tests/ingest/edm4hep.cpp) fixtures exercise both native and WASM builds.
+A world-space event needs no detector catalog, native event encoding or live
+transport.
 
 Defer TrackML CSV, ATLAS JiveXML, CMS `.ig` and EDM4hep ROOT input.
 A later connector adapter could use the experiment's installed libraries
@@ -59,17 +58,17 @@ event and can replace it without rebuilding the detector.
   cluster → calorimeter hits, track → tracker hits and vertex → tracks.
   Preserve optional contribution weights when supplied. A missing relation
   means unavailable information. An empty list means a known empty membership.
-- **Detector references.** A hit can carry its original channel ID and a
+- **Detector references.** A hit or cell can carry its source ID and a
   separate element key `(readout, uint64 ID)`. Encode 64-bit IDs as strings
   in JSON to preserve them through JS. Many pixels can refer to one sensor.
   When a cell ID already identifies the drawable element, use that ID once
-  with the collection's readout. An NHE never needs a copy of the detector
+  with the corresponding readout. An NHE never needs a copy of the detector
   catalog, solid or world transform.
 
 | Kind | Minimum useful payload | Additional data to retain |
 | --- | --- | --- |
 | Tracker hit | World point, segment endpoints, box center and dimensions, or element key alone for an outline | Time, signal, channel and element keys |
-| Track | Ordered world samples or identified track parameters | Perigee convention, reference point, charge, momentum and hit links |
+| Track | Global estimate, ordered states or an explicit trajectory | Charge, fit quality, times, hit and element links |
 | Vertex | World point | Covariance, vertex type and track links |
 | Calorimeter hit or cell | Energy and a world position, imported footprint or resolvable cell key | Time, layer and channel ID |
 | Calorimeter cluster | Energy and a centroid, pointing direction or drawable constituents | Independent shower axis, hit links, shape and uncertainties |
@@ -77,9 +76,22 @@ event and can replace it without rebuilding the detector.
 An element key alone identifies the sensor without specifying a hit position.
 Do not place a synthetic hit at its center. Likewise, keep parameter-only
 tracks even when no propagation model is configured.
-Two samples suffice for a segment. Report rows that cannot yet be drawn.
-Jets, missing momentum and composite particles can use the same collection
-and link conventions later.
+
+The [builder](connector.md#events-in-memory) keeps a track's optional reference
+estimate separate from ordered states. Both use a global position with optional
+time. A producer can add a momentum vector or just the direction if it lacks
+a momentum scale. A perigee is a possible state location. The connector
+provides the global coordinates using its own beam and surface conventions.
+A state can link to a hit and keep its own fitted position. A hole can identify
+a sensor without a hit. Material crossings can coincide with either. Independent
+track-to-hit links carry no implied pairing with states.
+
+Keep explicit source trajectories such as Phoenix `pos` separate from states
+and measurements. The viewer owns interpolation, propagation and level of
+detail. Never persist extra points generated for drawing. The EDM4hep adapter
+retains native helix parameters and pivots without assuming a field. The
+Phoenix adapter preserves `dparams` privately for round trips without assuming
+a beam origin.
 
 One option for a future native `.nhe` format is a versioned FlatBuffer per
 event, with flat arrays and offsets for variable-length tracks and links,
@@ -124,6 +136,52 @@ and the 12 GeV measurement. Keep the calibrated value even if the sum of the
 deposits differs. For a Phoenix tower with only angles, keep the projected
 position in the viewer so that changing the envelope moves the tower without
 creating a fictitious measured centroid.
+
+## Rendering stress test with ATLAS AllCalo
+
+Use event **`8504001/330000`** from the pinned
+[Phoenix ATLAS sample](https://raw.githubusercontent.com/HSF/phoenix/3bb607063a46586d8c6b9e66cdc3eb0f7627001c/docs/assets/files/event_data/atlas.json).
+The source contains two events. Keep the original file outside Git and select
+by key so a change in event ordering cannot change the benchmark. From the
+repository root, this command fetches the file into the ignored build tree.
+
+```sh
+curl -fL --create-dirs -o build/events/atlas.json https://raw.githubusercontent.com/HSF/phoenix/3bb607063a46586d8c6b9e66cdc3eb0f7627001c/docs/assets/files/event_data/atlas.json
+```
+
+The file SHA-256 is `b18b1e7a62fcc52545ac709ff68791e8572299bc3d67ac06af3e686fa5f6a09c`.
+Run 330000, event 8504001 has **187,650** rows in `CaloCells.AllCalo`,
+including 90,965 negative energies and 2,703 zeros. It also has 24 clusters,
+1,821 tracker hits, 46 tracks and 3 jets.
+
+- Start with all cells enabled and no energy cut. Keep signed energies and
+  original row indices even if a drawing policy hides some rows.
+- Record import time, time to first frame, peak memory, draw calls and
+  frame time while orbiting. Measure the cell collection alone and with the
+  other collections and detector visible. Repeat on native and WASM.
+- Sweep the energy cut, pick a visible cell and check its original row.
+  Switch to `8504040/330000` and back. Check for stale picks, growing GPU
+  allocations and unnecessary detector rebuilds.
+
+### Calorimeter storage experiment
+
+An exploratory FlatBuffer retained only the first event's key, run and
+event numbers, collection name and ordered energy, η and φ values. The
+source values were unscaled. Both float64 layouts decoded bit-for-bit.
+The measurements exclude all other collections.
+
+| Encoding | Bytes | Bytes with zstd 1.5.7 level 3 |
+| --- | ---: | ---: |
+| Compact JSON | 15,087,686 | 3,309,386 |
+| Interleaved float64 triplets | 4,503,768 | 1,534,907 |
+| Separate float64 columns | 4,503,808 | 969,312 |
+
+This favors separate columns and an independently decompressible zstd frame
+per event for a future `.nhe.zst`. A verified view over the decompressed
+columns would let the viewer avoid allocating a full object per cell. Omit
+unused columns, use validity bits for partly populated fields and keep
+offsets for variable-length relations. Preserve exact IDs and test the
+full layout with positions, timing, links and decorations before freezing it.
 
 ## Detector-element catalog in NHB
 
@@ -222,11 +280,12 @@ The following layout is a candidate to measure before freezing the schema.
 A source ordinal is the zero-based depth-first preorder index in the exact
 serialized graph, with the root at zero and daughters in stored order. It is
 local to that file. The stable event-facing key remains the readout and ID.
-Reuse the [selector's subtree counts and child offsets](../src/selection/occurrence_selector.cpp#L221-L293)
-to descend to an ordinal and reconstruct its [daughter route](../src/ir/semantic.hpp#L280-L283)
-without expanding the tree. The [occurrence tree](../src/ir/semantic/occurrence_tree.hpp#L304-L339)
-then yields the volume and world transform. Build a lookup index only for
-requested readouts. Keep caches bounded on native and WASM.
+The in-memory [element catalog](../src/ir/semantic/element_catalog.hpp)
+owns a reference to the immutable source scene and groups bindings by readout.
+It reuses the [selector's subtree counts and child offsets](../src/ir/semantic/occurrence_index.hpp)
+to descend to a placement and compose its world transform without expanding
+the tree. Several keys can reference the same placement. An unknown key
+returns no placement. The catalog currently lives outside the NHB file.
 
 Viewer filters, merging, LOD and cuts leave this numbering intact. Exporting
 a pruned or reordered NHB changes it. Remap retained entries during projection,

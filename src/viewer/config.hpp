@@ -61,6 +61,16 @@ struct Config {
     std::shared_ptr<ViewerConnection> connection;
     std::optional<Camera> initial_camera;
     ConfigStartupOverrides startup_overrides;
+    /// Optional startup event source. The native path is independent of the
+    /// detector project. An empty key selects the first event in file order.
+    std::string event_file;
+    std::string event_format{"phoenix"};
+    std::string event_key;
+    bool event_demo{};
+    bool event_full_azimuth{};      ///< Keep event geometry when cutting away the detector.
+    double event_energy_scale{1.0}; ///< GeV per Phoenix input energy unit.
+    float event_world_scale{1.f};   ///< Detector world units per mm.
+    float event_cut{};              ///< Minimum absolute cell energy in GeV.
     /// Resolved before the asynchronous fetch, even for unlocked publications.
     std::string web_archive_url;
 };

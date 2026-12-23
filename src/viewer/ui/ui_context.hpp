@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 
 namespace nodehammer::viewer {
@@ -20,6 +21,7 @@ class SceneBuildJob;
 class SceneRenderer;
 struct Camera;
 struct IblSettings;
+struct EventView;
 
 namespace ui {
 
@@ -31,6 +33,8 @@ struct UiState {
     bool show_status{true};
     bool show_view{true};
     bool show_debug{true};
+    bool show_events{false};
+    bool focus_events{false};
     bool dockspace_built{false};
 
     // Sync-to-URL window (web): which steer to write to the address bar and
@@ -57,6 +61,10 @@ struct UiActions {
     /// Publish the current project as a self-contained web package (web only).
     std::function<void()> publish_package;
     std::function<void()> frame_scene;
+    std::function<void()> demo_events, clear_events, frame_event, event_changed;
+    std::function<void()> clear_event_selection;
+    std::function<void(std::string_view, std::string_view, double)> open_events;
+    std::function<void(std::size_t, float)> select_event;
     std::function<void()> close_project;
     std::function<void()> rescan_project;
     std::function<void()> rebake_ibl;
@@ -163,6 +171,9 @@ struct ViewerUiContext {
     bool ibl_installed{false};
     bool hdr_supported{false};
     IblSettings *ibl_settings{nullptr};
+    EventView *events{nullptr};
+    bool has_detector{false};
+    std::uint32_t event_draws{}, event_instances{};
 };
 
 } // namespace ui

@@ -1,4 +1,4 @@
-#include <api/handles_semantic.hpp>
+#include <nodehammer/diagnostics.hpp>
 
 namespace nodehammer {
 

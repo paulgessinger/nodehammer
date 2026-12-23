@@ -1,0 +1,64 @@
+#pragma once
+
+#include <sokol_gfx.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace nodehammer::viewer {
+
+struct Camera;
+struct Config;
+struct EventRenderData;
+
+/// Draw the current event into the detector's scene pass. Owns a shared set
+/// of unit meshes and a separate immutable instance buffer per loaded event.
+class EventRenderer {
+  public:
+    EventRenderer() = default;
+    EventRenderer(const EventRenderer &) = delete;
+    EventRenderer &operator=(const EventRenderer &) = delete;
+
+    /// Call before beginning a pass. A failed upload leaves the previous
+    /// event resident. Re-upload after changing the geometry or batch layout.
+    void upload(const EventRenderData &data);
+    /// Drop the event, keeping the meshes and pipeline for the next one.
+    void clear();
+    /// Visibility, color, energy thresholds and selection are live.
+    void render(const EventRenderData &data, const Camera &camera, std::uint32_t width,
+                std::uint32_t height, sg_pixel_format color_format, const Config &cfg);
+    /// Release all resources before sg_shutdown.
+    void release();
+
+    /// Counts submitted geometry, before energy and wedge clipping on the GPU.
+    struct FrameStats {
+        std::uint32_t draw_calls{};
+        std::uint32_t instances{};
+        std::uint64_t triangles{};
+    };
+    [[nodiscard]] FrameStats lastFrameStats() const { return stats_; }
+
+  private:
+    struct Mesh {
+        int first_index{}, index_count{};
+    };
+    struct Draw {
+        std::size_t layer{};
+        Mesh mesh;
+        int instance_offset{}, instance_count{};
+    };
+    void ensureMeshes();
+    void ensurePipeline(sg_pixel_format color_format);
+
+    sg_shader shader_{};
+    sg_pipeline pipeline_{};
+    sg_pixel_format color_format_{SG_PIXELFORMAT_NONE};
+    sg_buffer vertices_{}, indices_{}, instances_{};
+    std::array<Mesh, 4> meshes_{};
+    std::vector<Draw> draws_;
+    FrameStats stats_;
+};
+
+} // namespace nodehammer::viewer

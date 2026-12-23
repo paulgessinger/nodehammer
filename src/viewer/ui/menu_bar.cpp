@@ -54,7 +54,7 @@ void renderMenuBar(UiState &state, const ViewerUiContext &ctx, const UiActions &
                 actions.publish_package();
             }
         }
-        if (ctx.has_scene && ImGui::MenuItem("Close project") && actions.close_project) {
+        if (ctx.has_detector && ImGui::MenuItem("Close project") && actions.close_project) {
             actions.close_project();
         }
         ImGui::Separator();
@@ -71,6 +71,9 @@ void renderMenuBar(UiState &state, const ViewerUiContext &ctx, const UiActions &
         }
         ImGui::Separator();
         ImGui::MenuItem("Project", nullptr, &state.show_project);
+        if (ImGui::MenuItem("Events", nullptr, &state.show_events)) {
+            state.focus_events = state.show_events;
+        }
         ImGui::MenuItem("Status", nullptr, &state.show_status);
         ImGui::MenuItem("View Controls", nullptr, &state.show_view);
         ImGui::MenuItem("Debug", nullptr, &state.show_debug);

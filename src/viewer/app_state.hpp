@@ -12,6 +12,20 @@
 
 namespace nodehammer::viewer {
 
+/// Interactive overlays remain usable while a requested detector is incomplete.
+/// A screenshot or benchmark must still wait for its detector upload.
+struct ViewerContent {
+    bool has_detector{};
+    bool has_event{};
+    bool has_roots{};
+
+    [[nodiscard]] bool interactive() const { return has_detector || has_event; }
+    [[nodiscard]] bool eventOnly() const { return has_event && !has_detector && !has_roots; }
+    [[nodiscard]] bool captureReady(bool detector_uploaded) const {
+        return detector_uploaded || eventOnly();
+    }
+};
+
 struct ViewerConfigState {
     bool show_project{true};
     bool show_status{true};
@@ -43,7 +57,10 @@ struct ViewerConfigState {
 [[nodiscard]] std::string publishedArchiveName(std::span<const std::byte> bytes);
 [[nodiscard]] std::string viewerConfigStateKey(std::string_view archive_url);
 [[nodiscard]] bool canSaveViewerState(const Config &cfg, bool camera_framed);
-[[nodiscard]] ViewerConfigState viewerConfigStateFrom(const Config &cfg, const Camera &camera);
+/// Preserve the detector pose and wedge when saving an interim event view.
+[[nodiscard]] ViewerConfigState
+viewerConfigStateFrom(const Config &cfg, const Camera &camera,
+                      const ViewerConfigState *detector_view = nullptr);
 void applyViewerConfigState(const ViewerConfigState &state, Config &cfg, Camera *camera);
 void applyViewerStartupOverrides(const ConfigStartupOverrides &overrides, Config &cfg,
                                  Camera *camera);

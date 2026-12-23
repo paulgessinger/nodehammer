@@ -1,0 +1,266 @@
+#include <viewer/event_inspector.hpp>
+
+#include "event/event_data.hpp"
+
+#include <format>
+#include <string_view>
+#include <type_traits>
+
+namespace nodehammer::viewer {
+namespace {
+
+using namespace nodehammer::detail;
+
+std::string xyz(const Vec3 &p, std::string_view unit = " mm") {
+    return std::format("({:.6g}, {:.6g}, {:.6g}){}", p[0], p[1], p[2], unit);
+}
+
+// Bound previews even for large covariance arrays and nested vendor metadata.
+std::string preview(const EventValue &value, unsigned depth = 0) {
+    return std::visit(
+        [depth](const auto &v) -> std::string {
+            using T = std::decay_t<decltype(v)>;
+            constexpr bool object = std::is_same_v<T, EventValue::Object>;
+            if constexpr (object || std::is_same_v<T, EventValue::Array>) {
+                if (depth >= 3) {
+                    return "...";
+                }
+                std::string text = object ? "{" : "[";
+                for (std::size_t i = 0; i < v.size(); ++i) {
+                    if (i != 0) {
+                        text += ", ";
+                    }
+                    if (i == 4) {
+                        text += "...";
+                        break;
+                    }
+                    if constexpr (object) {
+                        text += v[i].first + "=" + preview(v[i].second, depth + 1);
+                    } else {
+                        text += preview(v[i], depth + 1);
+                    }
+                }
+                return text + (object ? "}" : "]");
+            } else if constexpr (std::is_same_v<T, std::nullptr_t>) {
+                return "null";
+            } else {
+                return std::format("{}", v);
+            }
+        },
+        value.value);
+}
+
+template <class T> std::string target(const EventRef<T> &ref) {
+    return std::format("{}[{}]",
+                       ref.unresolvedCollectionId ? std::format("#{}", *ref.unresolvedCollectionId)
+                                                  : ref.collection,
+                       ref.row);
+}
+
+struct Inspector {
+    EventFields fields;
+
+    void number(std::string_view label, std::optional<double> value, std::string_view unit = {}) {
+        if (value) {
+            fields.emplace_back(label, std::format("{:.6g}{}", *value, unit));
+        }
+    }
+
+    void element(const std::optional<DetectorElementKey> &key) {
+        if (key) {
+            fields.emplace_back("Element", std::format("{}[{}]", key->readout, key->id));
+        }
+    }
+
+    void direction(const EventDirection &d) {
+        number("Phi", d.phi, " rad");
+        number("Eta", d.eta);
+        number("Theta", d.theta, " rad");
+    }
+
+    void parameters(const std::string &prefix, const TrackParameters &p) {
+        fields.emplace_back(prefix + "position", xyz(p.position));
+        if (p.momentum) {
+            fields.emplace_back(prefix + "momentum", xyz(*p.momentum, " GeV/c"));
+        }
+        if (p.direction) {
+            fields.emplace_back(prefix + "direction", xyz(*p.direction, ""));
+        }
+        number(prefix + "time", p.time, " ns");
+    }
+
+    void read(const EventHit &hit) {
+        if (const auto *p = std::get_if<Vec3>(&hit.shape)) {
+            fields.emplace_back("Position", xyz(*p));
+        } else if (const auto *line = std::get_if<EventSegment>(&hit.shape)) {
+            fields.emplace_back("Start", xyz(line->start));
+            fields.emplace_back("End", xyz(line->end));
+        } else if (const auto *box = std::get_if<EventBox>(&hit.shape)) {
+            fields.emplace_back("Center", xyz(box->center));
+            fields.emplace_back("Dimensions", xyz(box->dimensions));
+        }
+        element(hit.element);
+        if (hit.channelId) {
+            fields.emplace_back("Channel ID", *hit.channelId);
+        }
+        if (hit.sourceId) {
+            fields.emplace_back("Source ID", *hit.sourceId);
+        }
+        number("Energy deposit", hit.energyDeposit, " GeV");
+        number("Time", hit.time, " ns");
+        if (hit.particle) {
+            fields.emplace_back("MC particle", target(*hit.particle));
+        }
+    }
+
+    void read(const EventTrack &track) {
+        number("Charge", track.charge);
+        number("Momentum", track.momentum, " GeV/c");
+        number("Transverse momentum", track.pt, " GeV/c");
+        number("Chi squared", track.chi2);
+        number("Degrees of freedom", track.ndof);
+        number("d0", track.d0, " mm");
+        number("z0", track.z0, " mm");
+        number("DCA", track.dca, " mm");
+        fields.emplace_back("Trajectory points", std::to_string(track.trajectory.size()));
+        if (const auto *p = std::get_if<TrackParameters>(&track.reference)) {
+            parameters("Reference ", *p);
+        } else if (const auto *source = std::get_if<PhoenixTrackParameters>(&track.reference)) {
+            number("Phoenix d0", source->d0, " mm");
+            number("Phoenix z0", source->z0, " mm");
+            number("Phoenix phi", source->phi, " rad");
+            number("Phoenix theta", source->theta, " rad");
+            number("Phoenix q/p", source->qOverP, " c/GeV");
+        }
+        if (track.hits) {
+            fields.emplace_back("Hit links", std::to_string(track.hits->size()));
+        }
+        if (track.states) {
+            fields.emplace_back("States", std::to_string(track.states->size()));
+            for (std::size_t i = 0; i < track.states->size() && i < 4; ++i) {
+                const auto &state = track.states->at(i);
+                const auto prefix = std::format("State {} ", i);
+                if (state.hit) {
+                    fields.emplace_back(prefix + "hit", target(*state.hit));
+                }
+                if (const auto *p = std::get_if<TrackParameters>(&state.parameters)) {
+                    parameters(prefix, *p);
+                }
+            }
+        }
+    }
+
+    void read(const EventVertex &vertex) {
+        fields.emplace_back("Position", xyz(vertex.position));
+        if (vertex.tracks) {
+            std::size_t count = 0;
+            for (const auto &group : *vertex.tracks) {
+                count += group.rows.size();
+            }
+            fields.emplace_back("Track links", std::to_string(count));
+        }
+        if (vertex.particles) {
+            fields.emplace_back("Particle links", std::to_string(vertex.particles->size()));
+        }
+    }
+
+    void read(const EventJet &jet) {
+        direction(jet.direction);
+        number("Energy", jet.energy, " GeV");
+        number("Transverse energy", jet.et, " GeV");
+        number("Transverse momentum", jet.pt, " GeV/c");
+    }
+
+    template <class T> void read(const T &cell) {
+        number("Energy", cell.energy, " GeV");
+        if (cell.cellId) {
+            fields.emplace_back("Cell ID", *cell.cellId);
+        }
+        if constexpr (std::is_same_v<T, EventPlanarCell>) {
+            fields.emplace_back("Local position", std::format("({:.6g}, {:.6g}) mm",
+                                                              cell.position[0], cell.position[1]));
+            number("Cell size", cell.cellSize, " mm");
+        } else if constexpr (std::is_same_v<T, EventIrregularCell>) {
+            for (std::size_t i = 0; i < cell.corners.size(); ++i) {
+                fields.emplace_back(std::format("Corner {}", i), xyz(cell.corners[i]));
+            }
+        } else {
+            if (cell.position) {
+                fields.emplace_back("Position", xyz(*cell.position));
+            }
+            direction(cell.direction);
+            number("Time", cell.time, " ns");
+            if constexpr (std::is_same_v<T, EventCaloDeposit>) {
+                element(cell.element);
+                if (cell.contributions) {
+                    fields.emplace_back("Contributions",
+                                        std::to_string(cell.contributions->size()));
+                }
+            } else {
+                number("Shower phi", cell.intrinsicPhi, " rad");
+                number("Shower theta", cell.intrinsicTheta, " rad");
+                if (cell.hits) {
+                    fields.emplace_back("Cells", std::to_string(cell.hits->size()));
+                    for (std::size_t i = 0; i < cell.hits->size() && i < 4; ++i) {
+                        auto link = target(cell.hits->at(i));
+                        if (i < cell.weights.size() && cell.weights[i]) {
+                            link += std::format(" (weight {:.6g})", *cell.weights[i]);
+                        }
+                        fields.emplace_back(std::format("Cell {}", i), std::move(link));
+                    }
+                }
+            }
+        }
+    }
+};
+
+} // namespace
+
+EventFields inspectEvent(const EventRenderData &data, EventSelection selection) {
+    if (!data.source.valid() || selection.layer >= data.layers.size()) {
+        return {};
+    }
+    const auto &layer = data.layers[selection.layer];
+    if (selection.row >= layer.rows) {
+        return {};
+    }
+    const auto &event = EventAccess::get(data.source);
+    Inspector inspector;
+    const auto show = [&](const auto &rows) {
+        const auto &row = rows.at(selection.row);
+        inspector.read(row);
+        for (const auto &[name, value] : row.attributes) {
+            inspector.fields.emplace_back(name, preview(value));
+        }
+    };
+    const auto index = layer.collection;
+    switch (layer.kind) {
+    case EventKind::Hit:
+        show(event.hits.at(index).rows);
+        break;
+    case EventKind::Track:
+        show(event.tracks.at(index).rows);
+        break;
+    case EventKind::Vertex:
+        show(event.vertices.at(index).rows);
+        break;
+    case EventKind::Cell:
+        show(event.caloCells.at(index).rows);
+        break;
+    case EventKind::Cluster:
+        show(event.caloClusters.at(index).rows);
+        break;
+    case EventKind::PlanarCell:
+        show(event.planarCaloCells.at(index).cells);
+        break;
+    case EventKind::IrregularCell:
+        show(event.irregularCaloCells.at(index).rows);
+        break;
+    case EventKind::Jet:
+        show(event.jets.at(index).rows);
+        break;
+    }
+    return std::move(inspector.fields);
+}
+
+} // namespace nodehammer::viewer

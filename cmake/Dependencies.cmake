@@ -22,15 +22,6 @@ FetchContent_Declare(CLI11
 )
 FetchContent_MakeAvailable(CLI11)
 
-# ── nlohmann/json ─────────────────────────────────────────────────────────────
-FetchContent_Declare(nlohmann_json
-    SYSTEM
-    GIT_REPOSITORY https://github.com/nlohmann/json.git
-    GIT_TAG        v3.12.0
-    FIND_PACKAGE_ARGS 3.12.0
-)
-FetchContent_MakeAvailable(nlohmann_json)
-
 # ── cpp-httplib ───────────────────────────────────────────────────────────────
 # The static server behind `viewer serve`. Native only: the wasm build has no
 # sockets, and the module it would serve is the thing being served.

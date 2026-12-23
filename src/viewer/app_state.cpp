@@ -294,7 +294,8 @@ bool canSaveViewerState(const Config &cfg, bool camera_framed) {
            (cfg.web_archive_url.empty() || camera_framed);
 }
 
-ViewerConfigState viewerConfigStateFrom(const Config &cfg, const Camera &camera) {
+ViewerConfigState viewerConfigStateFrom(const Config &cfg, const Camera &camera,
+                                        const ViewerConfigState *detector_view) {
     ViewerConfigState state;
     state.cull = cfg.cull;
     state.pause_when_unfocused = cfg.pause_when_unfocused;
@@ -307,6 +308,14 @@ ViewerConfigState viewerConfigStateFrom(const Config &cfg, const Camera &camera)
     state.angle_cut_end_deg = cfg.angle_cut_end_deg;
     state.enable_pbr = cfg.enable_pbr;
     state.camera = camera;
+    if (detector_view) {
+        state.camera = detector_view->camera;
+        state.angle_cut = detector_view->angle_cut;
+        state.shader_angle_cut = detector_view->shader_angle_cut;
+        state.boolean_cut = detector_view->boolean_cut;
+        state.angle_cut_start_deg = detector_view->angle_cut_start_deg;
+        state.angle_cut_end_deg = detector_view->angle_cut_end_deg;
+    }
     return state;
 }
 

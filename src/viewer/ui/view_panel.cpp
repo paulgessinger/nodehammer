@@ -55,20 +55,26 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
         return;
     }
 
-    ImGui::Text("Meshes: %u", ctx.scene_renderer.meshAssetCount());
-    ImGui::Text("Nodes: %u", ctx.scene_renderer.nodeCount());
-    ImGui::Text("Tris (scene): %llu",
-                static_cast<unsigned long long>(ctx.scene_renderer.triangleCount()));
-    const auto fs = ctx.scene_renderer.lastFrameStats();
-    ImGui::Text("Draw calls: %u  Instances: %u  Tris/frame: %llu", fs.draw_calls, fs.instances,
-                static_cast<unsigned long long>(fs.triangles));
+    if (ctx.has_detector) {
+        ImGui::Text("Meshes: %u", ctx.scene_renderer.meshAssetCount());
+        ImGui::Text("Nodes: %u", ctx.scene_renderer.nodeCount());
+        ImGui::Text("Tris (scene): %llu",
+                    static_cast<unsigned long long>(ctx.scene_renderer.triangleCount()));
+        const auto fs = ctx.scene_renderer.lastFrameStats();
+        ImGui::Text("Draw calls: %u  Instances: %u  Tris/frame: %llu", fs.draw_calls, fs.instances,
+                    static_cast<unsigned long long>(fs.triangles));
+    } else {
+        ImGui::Text("Event draws: %u  Instances: %u", ctx.event_draws, ctx.event_instances);
+    }
 
     if (ImGui::Button("Frame scene") && actions.frame_scene) {
         actions.frame_scene();
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Close project") && actions.close_project) {
-        actions.close_project();
+    if (ctx.has_detector) {
+        ImGui::SameLine();
+        if (ImGui::Button("Close project") && actions.close_project) {
+            actions.close_project();
+        }
     }
 
     ImGui::Separator();

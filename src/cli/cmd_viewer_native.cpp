@@ -6,11 +6,13 @@
 #include <viewer/archive_project_fs.hpp>
 #include <viewer/bag_project_fs.hpp>
 #include <viewer/config.hpp>
+#include <viewer/event_source.hpp>
 #include <viewer/filesystem_project_fs.hpp>
 #include <viewer/watched_filesystem_project_fs.hpp>
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <format>
 #include <memory>
@@ -81,6 +83,8 @@ enum class NativeMode { Open, Shot, Bench };
 /// allowlist. Registering them only where they apply lets the parser refuse
 /// them, and the parser cannot fall out of step with the list.
 struct WindowOptions {
+    CLI::Option *eventFileOpt = nullptr;
+    CLI::Option *eventEnergyScaleOpt = nullptr;
     CLI::Option *cullModeOpt = nullptr;
     CLI::Option *pauseWhenUnfocusedOpt = nullptr;
     CLI::Option *autoOrbitOpt = nullptr;
@@ -112,6 +116,28 @@ WindowOptions addWindowOptions(CLI::App &sub,
                                const std::shared_ptr<std::string> &cullModeStr,
                                const std::shared_ptr<std::string> &backgroundStr) {
     WindowOptions win;
+    win.eventFileOpt =
+        sub.add_option("--event-file", cfg->event_file, "Native path to a JSON event file")
+            ->type_name("PATH");
+    sub.add_flag("--event-demo", cfg->event_demo, "Show two synthetic events for the ODD tracker")
+        ->excludes(win.eventFileOpt);
+    sub.add_option("--event-format", cfg->event_format, "Input event format")
+        ->check(CLI::IsMember({"phoenix", "edm4hep"}))
+        ->capture_default_str()
+        ->needs(win.eventFileOpt);
+    sub.add_option("--event-key", cfg->event_key, "Select an event by key (default: first)");
+    win.eventEnergyScaleOpt = sub.add_option("--event-energy-scale", cfg->event_energy_scale,
+                                             "GeV per Phoenix energy unit (use 0.001 for MeV)")
+                                  ->capture_default_str()
+                                  ->needs(win.eventFileOpt);
+    sub.add_flag("--event-full-azimuth", cfg->event_full_azimuth,
+                 "Keep the full event visible through a detector cutaway");
+    sub.add_option("--event-world-scale", cfg->event_world_scale,
+                   "Detector world units per mm (use 0.1 for ODD)")
+        ->capture_default_str();
+    sub.add_option("--event-cut", cfg->event_cut, "Minimum absolute calorimeter cell energy")
+        ->type_name("GEV")
+        ->capture_default_str();
     sub.add_option("--width", cfg->width, "Initial window width in pixels")->capture_default_str();
     sub.add_option("--height", cfg->height, "Initial window height in pixels")
         ->capture_default_str();
@@ -325,19 +351,49 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
                 cfg->title = title;
             }
 
-            // A mode that renders and quits has nothing to show if there is no
-            // scene, and no window in which to say so afterwards.
-            if (mode != NativeMode::Open && inputPath.empty()) {
+            const bool hasEvents = *win.eventFileOpt || cfg->event_demo;
+            if (!hasEvents && !cfg->event_key.empty()) {
+                throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
+                                        "--event-key requires --event-file or --event-demo"};
+            }
+            if (*win.eventEnergyScaleOpt && cfg->event_format != "phoenix") {
+                throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
+                                        "--event-energy-scale applies only to Phoenix JSON"};
+            }
+            if (!std::isfinite(cfg->event_energy_scale) || cfg->event_energy_scale <= 0.) {
+                throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
+                                        "--event-energy-scale must be finite and positive"};
+            }
+            if (!std::isfinite(cfg->event_world_scale) || cfg->event_world_scale <= 0.f) {
+                throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
+                                        "--event-world-scale must be finite and positive"};
+            }
+            if (!std::isfinite(cfg->event_cut) || cfg->event_cut < 0.f) {
+                throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
+                                        "--event-cut must be finite and non-negative"};
+            }
+            if (*win.eventFileOpt) {
+                std::error_code ec;
+                if (!std::filesystem::is_regular_file(cfg->event_file, ec)) {
+                    throw nodehammer::Error{nodehammer::codes::kFatalCliPathNotFound,
+                                            "expected a readable event file", cfg->event_file};
+                }
+            }
+            // A partial root selection is useful interactively, but a scripted
+            // capture cannot ask the user to complete the detector project.
+            if (mode != NativeMode::Open && (inputPath.empty() != configPath.empty())) {
+                throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
+                                        "Detector captures require both --input and --config"};
+            }
+            if (mode != NativeMode::Open && inputPath.empty() && !hasEvents) {
                 throw nodehammer::Error{
                     nodehammer::codes::kFatalCliUsage,
-                    std::format("`viewer {}` needs --input: there is no scene to render",
+                    std::format("`viewer {}` needs --input, --event-file or --event-demo",
                                 mode == NativeMode::Shot ? "shot" : "bench")};
             }
 
-            // With no positional path and no --input, open the current working
-            // directory as a live filesystem project. Routes through the directory
-            // branch below.
-            if (projectPath.empty() && inputPath.empty()) {
+            // An event-only session has no implicit detector project.
+            if (projectPath.empty() && inputPath.empty() && !hasEvents) {
                 std::error_code cwd_ec;
                 const auto cwd = std::filesystem::current_path(cwd_ec);
                 if (cwd_ec) {
@@ -349,10 +405,20 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
             }
 
             nodehammer::viewer::App::Handle application(*cfg);
+            if (cfg->event_demo) {
+                application->setEvents(nodehammer::viewer::demoEvents());
+            } else if (*win.eventFileOpt) {
+                const auto bytes = nodehammer::detail::file_io::readFile(cfg->event_file);
+                application->setEvents(nodehammer::viewer::loadEvents(
+                    {reinterpret_cast<const char *>(bytes.data()), bytes.size()}, cfg->event_format,
+                    cfg->event_energy_scale));
+            }
             if (mode == NativeMode::Shot) {
                 application->requestScreenshot(outPath, *screenshot);
             } else if (mode == NativeMode::Bench) {
-                application->requestBench(outPath, inputPath, *benchScale);
+                const std::string eventLabel = cfg->event_demo ? "event-demo" : cfg->event_file;
+                application->requestBench(outPath, inputPath.empty() ? eventLabel : inputPath,
+                                          *benchScale);
             }
 
             // Positional project mode. A directory opens as a live

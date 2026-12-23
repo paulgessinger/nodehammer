@@ -7,6 +7,10 @@
 #include "blit_pass.hpp"
 #include "build_controller.hpp"
 #include "composite_pass.hpp"
+#include "diagnostic_codes.hpp"
+#include "event_pick.hpp"
+#include "event_renderer.hpp"
+#include "event_source.hpp"
 #include "gpu_pass_timer.hpp"
 #include "ibl.hpp"
 #include "ibl_baker.hpp"
@@ -201,6 +205,14 @@ struct App::Impl {
     // then the async runtime fetch adds the index.html + wasm files before
     // finalize serializes + downloads it.
     std::optional<ZipWorkingSet> package_ws_;
+    EventView events;
+    EventRenderer event_renderer;
+    bool event_render_failed{};
+    bool event_capture{};
+    // Keep the detector view through event changes and unloads until a
+    // detector is actually ready. Web build-root selections still persist.
+    std::optional<ViewerConfigState> detector_view_before_events;
+    bool event_click_armed{};
     SceneRenderer scene_renderer;     ///< draws the uncut base scene
     SceneRenderer cut_renderer;       ///< draws the Boolean-cut scene
     SceneRenderer *active_renderer{}; ///< last renderer drawn; for UI stats
@@ -425,6 +437,18 @@ struct App::Impl {
     }
 
     void onInit();
+    void openEvents(EventSource source);
+    void selectEvent(std::size_t index, float scale);
+    void frameEvent();
+    void clearEvents();
+    void eventError(const std::string &message);
+    ViewerContent content() const {
+        return {.has_detector = static_cast<bool>(scene),
+                .has_event = events.current.instance_count != 0,
+                .has_roots = !build_controller_.rootGeometryKey().empty() ||
+                             !build_controller_.rootConfigKey().empty()};
+    }
+    bool displayReady() const { return content().captureReady(scene_uploaded); }
     void onFrame();
     void onEvent(const sapp_event *ev);
     void onCleanup();
@@ -564,6 +588,9 @@ void App::Impl::loadViewerConfigState() {
         std::println(stderr, "viewer: ignoring invalid persisted viewer state");
         return;
     }
+    if (detector_view_before_events) {
+        detector_view_before_events = *state;
+    }
     ui_state.show_project = state->show_project;
     ui_state.show_status = state->show_status;
     ui_state.show_view = state->show_view;
@@ -578,7 +605,7 @@ void App::Impl::loadViewerConfigState() {
     persisted_root_config_key_ = state->root_config_key;
     persisted_root_geometry_key_ = state->root_geometry_key;
 
-    const bool keep_launch_camera = launch_had_initial_camera;
+    const bool keep_launch_camera = launch_had_initial_camera || events.current.source.valid();
     applyViewerConfigState(*state, cfg, keep_launch_camera ? nullptr : &camera);
     if (!keep_launch_camera && state->camera.has_value()) {
         cfg.initial_camera = *state->camera;
@@ -609,7 +636,8 @@ void App::Impl::loadImGuiState() {
 }
 
 std::string App::Impl::currentViewerConfigStateToml() const {
-    auto state = viewerConfigStateFrom(cfg, camera);
+    auto state = viewerConfigStateFrom(
+        cfg, camera, detector_view_before_events ? &*detector_view_before_events : nullptr);
     state.show_project = ui_state.show_project;
     state.show_status = ui_state.show_status;
     state.show_view = ui_state.show_view;
@@ -629,7 +657,7 @@ std::string App::Impl::currentViewerConfigStateToml() const {
 }
 
 void App::Impl::persistViewerConfigState(bool force) {
-    if (!canSaveViewerState(cfg, camera_framed)) {
+    if (event_capture || !canSaveViewerState(cfg, camera_framed)) {
         return;
     }
     const std::string viewer_state = currentViewerConfigStateToml();
@@ -661,7 +689,7 @@ std::string App::Impl::currentRenderQualityStateToml() const {
 }
 
 void App::Impl::savePersistentState(bool force) {
-    if (cfg.presentation == PresentationMode::Surface) {
+    if (event_capture || cfg.presentation == PresentationMode::Surface) {
         return; // surface mode never writes localStorage (host owns state)
     }
     const uint64_t now = stm_now();
@@ -700,8 +728,20 @@ void App::Impl::savePersistentState(bool force) {
 }
 
 void App::Impl::onInit() {
-    loadViewerConfigState();
-    loadRenderQualityState();
+    // A scripted event capture must not inherit an unrelated saved detector
+    // camera, wedge or debug view, or write those transient settings back.
+    event_capture = events.current.source.valid() && (bench_pending_ || startup_screenshot_pending);
+    if (!event_capture) {
+        if (!scene && events.current.source.valid()) {
+            detector_view_before_events.emplace();
+        }
+        loadViewerConfigState();
+        loadRenderQualityState();
+        if (content().eventOnly()) {
+            cfg.angle_cut = false;
+            cfg.boolean_cut = false;
+        }
+    }
     applyStartupOverrides();
 
     sg_desc gfx_desc{};
@@ -778,7 +818,6 @@ void App::Impl::onInit() {
                                             scene = std::move(s);
                                             scene_renderer.clearScene();
                                             scene_uploaded = false;
-                                            camera_framed = false;
                                             scene_presented_ = false;
                                         },
                                     .on_cut_scene_ready =
@@ -864,7 +903,84 @@ void App::Impl::onInit() {
     fb_height = static_cast<uint32_t>(sapp_height());
     platform_->attachWindow(window_customization);
 
+    if (events.current.source.valid()) {
+        try {
+            if ((bench_pending_ || startup_screenshot_pending) && !events.current.instance_count &&
+                !scene && build_controller_.rootGeometryKey().empty()) {
+                throw std::runtime_error("The selected event has no drawable objects");
+            }
+            event_renderer.upload(events.current);
+        } catch (const std::exception &error) {
+            eventError(error.what());
+        }
+    }
     benchInit();
+}
+
+void App::Impl::frameEvent() {
+    if (events.current.instance_count) {
+        scene_radius = camera.frameBounds(events.current.min, events.current.max, 1.35f);
+        camera_framed = true;
+        last_scene_change = stm_now();
+    }
+}
+
+void App::Impl::clearEvents() {
+    event_renderer.clear();
+    event_click_armed = false;
+    events = {};
+    last_scene_change = stm_now();
+    if (!scene) {
+        camera_framed = false;
+    }
+}
+
+void App::Impl::eventError(const std::string &message) {
+    std::println(stderr, "viewer: {}", message);
+    notifications.error(message);
+    clearEvents();
+    if (bench_pending_ || bench_ || startup_screenshot_pending || exporter_.active()) {
+        event_render_failed = true;
+        sapp_quit();
+    }
+}
+
+void App::Impl::openEvents(EventSource source) {
+    try {
+        EventView next;
+        next.source = std::move(source);
+        next.current =
+            next.prepare(0, {.world_scale = cfg.event_world_scale, .cell_cut = cfg.event_cut});
+        event_renderer.upload(next.current);
+        if (!scene_uploaded && !detector_view_before_events) {
+            detector_view_before_events = viewerConfigStateFrom(cfg, camera);
+        }
+        events = std::move(next);
+        ui_state.show_events = ui_state.focus_events = true;
+        if (!scene_uploaded) {
+            frameEvent();
+        }
+        last_scene_change = stm_now();
+    } catch (const std::exception &error) {
+        notifications.error(error.what());
+    }
+}
+
+void App::Impl::selectEvent(std::size_t index, float scale) {
+    try {
+        auto next = events.prepare(index, {.world_scale = scale, .cell_cut = cfg.event_cut});
+        event_renderer.upload(next);
+        events.current = std::move(next);
+        events.index = index;
+        events.select(std::nullopt);
+        if (!scene_uploaded && (!camera_framed || cfg.event_world_scale != scale)) {
+            frameEvent();
+        }
+        cfg.event_world_scale = scale;
+        last_scene_change = stm_now();
+    } catch (const std::exception &error) {
+        notifications.error(error.what());
+    }
 }
 
 void App::Impl::benchInit() {
@@ -908,17 +1024,24 @@ void App::Impl::benchFrame() {
     // The runner reads the *previous* frame's results (GPU timers + stats lag one
     // frame by construction — exactly what a measure window accumulates).
     BenchFrameInput in;
-    in.settled = scene_uploaded && !jobsRunning();
+    in.settled = displayReady() && !jobsRunning();
     glm::vec3 bmin{0.f}, bmax{0.f};
     // Base-scene bounds: stable across the cut-on/cut-off laps, so the framed pose
     // is identical for the A/B.
     in.has_bounds = scene_renderer.worldBounds(bmin, bmax);
+    if (content().eventOnly()) {
+        in.has_bounds = true;
+        bmin = events.current.min;
+        bmax = events.current.max;
+    }
     in.bounds_min = bmin;
     in.bounds_max = bmax;
     in.gpu = gpu_pass_timer_.results();
     const SceneRenderer::FrameStats fs =
         (active_renderer != nullptr ? active_renderer : &scene_renderer)->lastFrameStats();
-    in.stats = BenchSceneStats{fs.draw_calls, fs.instances, fs.triangles};
+    const auto overlay = event_renderer.lastFrameStats();
+    in.stats = BenchSceneStats{fs.draw_calls + overlay.draw_calls, fs.instances + overlay.instances,
+                               fs.triangles + overlay.triangles};
     in.frame_ms = frame_interval_ms;
     in.cpu_submit_ms = encode_ms + present_ms;
     in.visibility_ms = fs.visibility_ms;
@@ -1229,17 +1352,37 @@ bool App::Impl::shouldThrottleIdle() const {
 }
 
 void App::Impl::updateCameraInput() {
-    if (!scene) {
+    if (!content().interactive()) {
         pending_scroll_x = 0.f;
         pending_scroll_y = 0.f;
         platform_gesture_events.clear();
         return;
     }
     ImGuiIO &io = ImGui::GetIO();
+    // Both ends of the click must belong to the scene. Do not pick on
+    // release after an orbit, even if the mouse returned to the press point.
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        event_click_armed = !io.WantCaptureMouse && events.current.instance_count != 0;
+    }
+    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        if (event_click_armed && !io.WantCaptureMouse &&
+            io.MouseDragMaxDistanceSqr[0] < io.MouseDragThreshold * io.MouseDragThreshold &&
+            quality.debug_view != DebugView::Overdraw) {
+            events.select(pickEvent(events.current, camera, cfg, {io.MousePos.x, io.MousePos.y},
+                                    {io.DisplaySize.x, io.DisplaySize.y}));
+            if (events.current.selection) {
+                ui_state.show_events = ui_state.focus_events = true;
+            }
+            last_scene_change = stm_now();
+        }
+        event_click_armed = false;
+    }
     if (!io.WantCaptureMouse) {
         const ImVec2 d = io.MouseDelta;
-        // Left-drag: orbit. ~0.005 rad/px feels right at typical 1k-1.5k px windows.
-        if (io.MouseDown[0]) {
+        // While a click can still select an event object, keep the camera
+        // stationary. The press frame's delta can include pre-click motion.
+        if (io.MouseDown[0] &&
+            (!event_click_armed || ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
             camera.orbit(d.x * 0.005f, d.y * 0.005f);
         }
         // Middle-drag: pan. Pixel→world scale tracks zoom distance so motion
@@ -1416,10 +1559,13 @@ void App::Impl::render() {
     // returning. The dims override happens below, and the captured frame gets an
     // extra composite into `export_out_rt` after the swapchain pass.
     const bool exporting_frame = exporter_.renderActive();
-    RenderQualitySettings saved_quality;
+    const auto saved_quality = quality;
     if (exporting_frame) {
-        saved_quality = quality;
         quality = exporter_.quality();
+    }
+    const bool dark_event = events.current.source.valid() && events.dark_background;
+    if (dark_event) {
+        quality.enable_background = false;
     }
 
     // Drive the chunked GPU uploads BEFORE sg_begin_pass so any new sokol
@@ -1434,7 +1580,11 @@ void App::Impl::render() {
             // Upload finalization may outlast the static-frame settle window.
             // Its completion must invalidate the cached background/old scene.
             last_scene_change = stm_now();
-            if (!scene_uploaded) {
+            if (scene_uploaded) {
+                // A temporary event framing must not suppress detector framing.
+                camera_framed = false;
+                detector_view_before_events.reset();
+            } else {
                 notifications.error(std::string{scene_renderer.uploadError()});
                 std::println(stderr, "viewer: {}", scene_renderer.uploadError());
             }
@@ -1576,15 +1726,30 @@ void App::Impl::render() {
         sg_begin_pass(&scene_pass);
         gpu_wait_ms = stm_sec(stm_diff(stm_now(), gpu_wait_start)) * 1000.0;
 
-        if (scene && scene_uploaded) {
-            if (!camera_framed) {
-                glm::vec3 bmin{0.f}, bmax{0.f};
-                if (scene_renderer.worldBounds(bmin, bmax)) {
-                    scene_radius = camera.frameBounds(bmin, bmax);
-                    applyInitialCamera();
-                    camera_framed = true;
-                }
+        if (!camera_framed && !scene_uploaded && content().has_event) {
+            frameEvent();
+            if (content().eventOnly()) {
+                applyInitialCamera();
             }
+        }
+        if (scene_uploaded && !camera_framed) {
+            glm::vec3 bmin{}, bmax{};
+            if (scene_renderer.worldBounds(bmin, bmax)) {
+                scene_radius = camera.frameBounds(bmin, bmax);
+                applyInitialCamera();
+                camera_framed = true;
+            }
+        }
+        if (events.current.instance_count) {
+            // Framing chooses a target and zoom. Both layers still need to
+            // fit in the same depth interval, also after an orbit or dolly.
+            camera.includeBounds(events.current.min, events.current.max);
+            glm::vec3 bmin{}, bmax{};
+            if (scene_uploaded && events.show_detector && scene_renderer.worldBounds(bmin, bmax)) {
+                camera.includeBounds(bmin, bmax);
+            }
+        }
+        if (scene && scene_uploaded) {
             // Choose between the base scene (interactive shader-cut preview) and the
             // baked Boolean-cut scene. The cut scene is shown only when the Boolean
             // cut is enabled and a resident bake matches the committed angle —
@@ -1637,12 +1802,26 @@ void App::Impl::render() {
             // AO is not consumed in the scene shader — it's applied in the
             // composite pass, current-frame (see the AO pass below + composite).
             const uint64_t scene_submit_start = stm_now();
-            renderer.render(camera, scene_rt.width, scene_rt.height, flags);
+            if (events.show_detector) {
+                renderer.render(camera, scene_rt.width, scene_rt.height, flags);
+            }
             scene_submit_ms = stm_sec(stm_diff(stm_now(), scene_submit_start)) * 1000.0;
         }
 
+        std::string render_error;
+        if (events.current.instance_count && quality.debug_view != DebugView::Overdraw) {
+            try {
+                event_renderer.render(events.current, camera, scene_rt.width, scene_rt.height,
+                                      scene_rt.color_format, cfg);
+            } catch (const std::exception &error) {
+                render_error = error.what();
+            }
+        }
         sg_end_pass();
         gpu_pass_timer_.stamp("scene");
+        if (!render_error.empty()) {
+            eventError(render_error);
+        }
 
         // Pass 2 (optional) — GTAO, then an optional bilateral denoise, landing
         // this frame's final AO in `ao_rt`. Skipped entirely when AO is disabled
@@ -1805,9 +1984,7 @@ void App::Impl::render() {
 
     gpu_pass_timer_.endFrame();
     sg_commit();
-    if (exporting_frame) {
-        quality = saved_quality;
-    }
+    quality = saved_quality;
     // sg_commit() rotates cur_frame → prev_frame, so the frame we just
     // submitted is in prev_frame (cur_frame is now cleared for the next one).
     render_stats = sg_query_stats().prev_frame;
@@ -1916,7 +2093,7 @@ std::string App::Impl::browserUrlStateQuery(bool include_view, bool include_came
 
 void App::Impl::syncBrowserUrl() const {
     if constexpr (platform::kIsWeb) {
-        if (!canSaveViewerState(cfg, camera_framed)) {
+        if (event_capture || !canSaveViewerState(cfg, camera_framed)) {
             return;
         }
         const std::string state_query =
@@ -2782,7 +2959,7 @@ void App::Impl::onFrame() {
 
     tickCameraTransition();
     updateCameraInput();
-    if (scene && cfg.auto_orbit) {
+    if (content().interactive() && cfg.auto_orbit) {
         camera.orbit(glm::radians(cfg.auto_orbit_speed_deg) * static_cast<float>(delta_seconds),
                      0.f);
     }
@@ -2848,22 +3025,52 @@ void App::Impl::onFrame() {
         .archive_dirty = archive_dirty,
         .archive_unbound = archive_unbound,
         .can_create_archive = can_create_archive,
-        .has_scene = static_cast<bool>(scene),
-        .scene_uploaded = scene_uploaded,
+        .has_scene = content().interactive(),
+        .scene_uploaded = displayReady(),
         .build_in_progress = build_controller_.inProgress(),
         .export_in_progress = exporting,
         .ibl_installed = ibl_baker_.installed(),
         .hdr_supported = hdrSupported(),
         .ibl_settings = &ibl_settings,
+        .events = &events,
+        .has_detector = static_cast<bool>(scene),
+        .event_draws = event_renderer.lastFrameStats().draw_calls,
+        .event_instances = event_renderer.lastFrameStats().instances,
     };
 
     ui::UiActions ui_actions;
+    ui_actions.demo_events = [this]() { openEvents(demoEvents()); };
+    ui_actions.clear_events = [this]() { clearEvents(); };
+    ui_actions.frame_event = [this]() { frameEvent(); };
+    ui_actions.event_changed = [this]() {
+        events.clearHiddenSelection();
+        last_scene_change = stm_now();
+    };
+    ui_actions.clear_event_selection = [this]() {
+        events.select(std::nullopt);
+        last_scene_change = stm_now();
+    };
+    ui_actions.select_event = [this](std::size_t index, float scale) { selectEvent(index, scale); };
+    ui_actions.open_events = [this](std::string_view key, std::string_view format, double scale) {
+        try {
+            const auto resolved = project_->resolve(key);
+            if (resolved.status != ResolveStatus::Ready) {
+                notifications.error("Could not read " + std::string(key));
+                return;
+            }
+            auto bytes = resolved.file.bytes.span();
+            openEvents(loadEvents({reinterpret_cast<const char *>(bytes.data()), bytes.size()},
+                                  format, scale));
+        } catch (const std::exception &error) {
+            notifications.error(error.what());
+        }
+    };
     ui_actions.sync_browser_url = [this]() { syncBrowserUrl(); };
     ui_actions.open_url = [this](const std::string &url) { platform_->openUrl(url); };
     ui_actions.rebake_ibl = [this]() { ibl_baker_.requestRebake(); };
     ui_actions.request_scene_rebuild = [this]() { build_controller_.requestCutRebuild(); };
     ui_actions.export_png = [this]() {
-        exporter_.request(export_settings, quality, scene != nullptr && scene_uploaded);
+        exporter_.request(export_settings, quality, displayReady());
     };
     ui_actions.reset_render_quality = [this]() { quality = RenderQualitySettings{}; };
     ui_actions.open_file_picker = [this]() { platform_->openFilePicker(); };
@@ -2892,7 +3099,8 @@ void App::Impl::onFrame() {
     };
     ui_actions.publish_package = [this]() { publishPackage(); };
     ui_actions.frame_scene = [this]() {
-        if (!scene) {
+        if (!scene || !events.show_detector) {
+            frameEvent();
             return;
         }
         glm::vec3 bmin{0.f}, bmax{0.f};
@@ -2901,6 +3109,7 @@ void App::Impl::onFrame() {
         }
     };
     ui_actions.close_project = [this]() {
+        clearEvents();
         scene_renderer.clearScene();
         cut_renderer.clearScene();
         scene.reset();
@@ -2969,7 +3178,7 @@ void App::Impl::onFrame() {
     // Gate the export on the cut bake being resident and matching the committed
     // angle so headless renders capture the finished Boolean-cut scene, not the
     // interim preview. (No-op when boolean_cut is off — nothing to wait for.)
-    const bool cut_settled = booleanCutSettled(booleanCutStatus());
+    const bool cut_settled = content().eventOnly() || booleanCutSettled(booleanCutStatus());
 
     // A headless screenshot has no UI to surface a stuck build: without this
     // check, a missing/unresolvable config or geometry key (or a project/build
@@ -3004,10 +3213,10 @@ void App::Impl::onFrame() {
         }
     }
 
-    if (startup_screenshot_pending && !exporter_.active() && scene && scene_uploaded &&
+    if (startup_screenshot_pending && !exporter_.active() && displayReady() &&
         ibl_baker_.installed() && camera_framed && !build_controller_.inProgress() && cut_settled) {
         startup_screenshot_pending = false;
-        exporter_.request(startup_screenshot_settings, quality, scene != nullptr && scene_uploaded,
+        exporter_.request(startup_screenshot_settings, quality, displayReady(),
                           startup_screenshot_path, /*quit_when_done=*/true);
     }
 
@@ -3047,12 +3256,30 @@ void App::Impl::onCleanup() {
     bench_grab_rt_.destroy();
     bench_readback_.reset();
     scene_rt.destroy();
+    event_renderer.release();
     scene_renderer.release();
     cut_renderer.release();
     // simgui_shutdown destroys the ImGui context — don't call
     // ImGui::DestroyContext separately (double-free crash on macOS quit).
     ImGui_ImplSokol_Shutdown();
     sg_shutdown();
+}
+
+void App::setEvents(EventSource source) {
+    const auto &cfg = impl_->cfg;
+    auto &events = impl_->events;
+    const auto found =
+        std::find_if(source.events.begin(), source.events.end(), [&](const auto &scene) {
+            return cfg.event_key.empty() || scene.key() == cfg.event_key;
+        });
+    if (found == source.events.end()) {
+        throw Error(codes::kFatalCliUsage, "No matching event", cfg.event_key);
+    }
+    events.index = static_cast<std::size_t>(found - source.events.begin());
+    events.source = std::move(source);
+    events.current = events.prepare(
+        events.index, {.world_scale = cfg.event_world_scale, .cell_cut = cfg.event_cut});
+    impl_->ui_state.show_events = impl_->ui_state.focus_events = true;
 }
 
 void App::setScene(std::shared_ptr<const ir::render::Scene> scene) {
@@ -3225,7 +3452,7 @@ int App::run() {
     // App::project() / App::setProject() (which dereference impl_)
     // pointing at a null unique_ptr, which silently returns 0 on web.
     sapp_run(&desc);
-    return 0;
+    return impl_->event_render_failed ? 1 : 0;
 }
 
 } // namespace nodehammer::viewer

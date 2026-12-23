@@ -244,6 +244,7 @@ set(NH_CORE_SOURCES
     src/config/color_parse.cpp
     src/config/predicate_parser.cpp
     src/ir/synthetic/semantic/importer.cpp
+    src/ir/semantic/element_catalog.cpp
     src/ir/semantic/importer_registry.cpp
     src/ir/json/semantic/importer.cpp
     src/ir/fb/render/flatbuffer.cpp
@@ -327,6 +328,11 @@ set(NH_CORE_SOURCES
 set(NH_APP_SOURCES
     src/viewer/app_state.cpp
     src/viewer/camera.cpp
+    src/viewer/event_render_data.cpp
+    src/viewer/event_source.cpp
+    src/viewer/outline_data.cpp
+    src/viewer/event_pick.cpp
+    src/viewer/event_inspector.cpp
     src/viewer/camera_transition.cpp
     src/viewer/viewer_connection.cpp
     src/viewer/viewer_protocol.cpp
