@@ -58,6 +58,43 @@ template <class T> std::string target(const EventRef<T> &ref) {
                        ref.row);
 }
 
+std::string flags(const StateFlags &state) {
+    std::string text;
+    const auto append = [&](bool set, std::string_view name) {
+        if (set) {
+            if (!text.empty()) {
+                text += ", ";
+            }
+            text += name;
+        }
+    };
+    append(state.measurement, "measurement");
+    append(state.outlier, "outlier");
+    append(state.hole, "hole");
+    append(state.material, "material");
+    return text.empty() ? "none" : text;
+}
+
+const char *location(StateLocation value) {
+    switch (value) {
+    case StateLocation::Unspecified:
+        return "Unspecified";
+    case StateLocation::Perigee:
+        return "Perigee";
+    case StateLocation::InteractionPoint:
+        return "Interaction point";
+    case StateLocation::FirstHit:
+        return "First hit";
+    case StateLocation::LastHit:
+        return "Last hit";
+    case StateLocation::Calorimeter:
+        return "Calorimeter";
+    case StateLocation::Vertex:
+        return "Vertex";
+    }
+    return "Unknown";
+}
+
 std::string summary(const EventHit &hit) {
     if (hit.element) {
         return std::format("Element {}", hit.element->id);
@@ -130,15 +167,49 @@ struct Inspector {
         number("Theta", d.theta, " rad");
     }
 
-    void parameters(const std::string &prefix, const TrackParameters &p) {
-        fields.emplace_back(prefix + "position", xyz(p.position));
+    void parameters(const TrackParameters &p, bool reference = false) {
+        fields.emplace_back(reference ? "Reference position" : "Position", xyz(p.position));
         if (p.momentum) {
-            fields.emplace_back(prefix + "momentum", xyz(*p.momentum, " GeV/c"));
+            fields.emplace_back(reference ? "Reference momentum" : "Momentum",
+                                xyz(*p.momentum, " GeV/c"));
         }
         if (p.direction) {
-            fields.emplace_back(prefix + "direction", xyz(*p.direction, ""));
+            fields.emplace_back(reference ? "Reference direction" : "Direction",
+                                xyz(*p.direction, ""));
         }
-        number(prefix + "time", p.time, " ns");
+        number(reference ? "Reference time" : "Time", p.time, " ns");
+    }
+
+    void read(const EventTrackState &state) {
+        const auto &f = state.flags;
+        if (f.measurement || f.outlier || f.hole || f.material ||
+            !std::holds_alternative<HelixParameters>(state.parameters)) {
+            fields.emplace_back("Flags", flags(f));
+        }
+        if (state.location != StateLocation::Unspecified) {
+            fields.emplace_back("Location", location(state.location));
+        }
+        if (state.hit) {
+            fields.emplace_back("Hit", target(*state.hit));
+        }
+        element(state.element);
+        if (const auto *p = std::get_if<TrackParameters>(&state.parameters)) {
+            parameters(*p);
+        } else if (const auto *helix = std::get_if<HelixParameters>(&state.parameters)) {
+            // A local helix pivot is not a fitted position.
+            if (helix->location) {
+                fields.emplace_back("EDM4hep location", std::to_string(*helix->location));
+            }
+            if (helix->referencePoint) {
+                fields.emplace_back("Reference point", xyz(*helix->referencePoint));
+            }
+            number("d0", helix->d0, " mm");
+            number("z0", helix->z0, " mm");
+            number("Phi", helix->phi, " rad");
+            number("Omega", helix->omega, " 1/mm");
+            number("tan(lambda)", helix->tanLambda);
+            number("Time", helix->time, " ns");
+        }
     }
 
     void read(const EventHit &hit) {
@@ -176,7 +247,7 @@ struct Inspector {
         number("DCA", track.dca, " mm");
         fields.emplace_back("Trajectory points", std::to_string(track.trajectory.size()));
         if (const auto *p = std::get_if<TrackParameters>(&track.reference)) {
-            parameters("Reference ", *p);
+            parameters(*p, true);
         } else if (const auto *source = std::get_if<PhoenixTrackParameters>(&track.reference)) {
             number("Phoenix d0", source->d0, " mm");
             number("Phoenix z0", source->z0, " mm");
@@ -189,21 +260,6 @@ struct Inspector {
         }
         if (track.states) {
             fields.emplace_back("States", std::to_string(track.states->size()));
-            for (std::size_t i = 0; i < track.states->size() && i < 4; ++i) {
-                const auto &state = track.states->at(i);
-                const auto prefix = std::format("State {} ", i);
-                if (state.hit) {
-                    fields.emplace_back(prefix + "hit", target(*state.hit));
-                }
-                if (state.element) {
-                    fields.emplace_back(
-                        prefix + "element",
-                        std::format("{}[{}]", state.element->readout, state.element->id));
-                }
-                if (const auto *p = std::get_if<TrackParameters>(&state.parameters)) {
-                    parameters(prefix, *p);
-                }
-            }
         }
     }
 
@@ -334,18 +390,23 @@ struct Inspector {
     }
 };
 
-template <class F> void visitRow(const EventRenderData &data, EventSelection selection, F visit) {
+const EventLayer *selectedLayer(const EventRenderData &data, EventSelection selection) {
     if (!data.source.valid() || selection.layer >= data.layers.size()) {
-        return;
+        return nullptr;
     }
     const auto &layer = data.layers[selection.layer];
-    if (selection.row >= layer.rows) {
+    return selection.row < layer.rows ? &layer : nullptr;
+}
+
+template <class F> void visitRow(const EventRenderData &data, EventSelection selection, F visit) {
+    const auto *layer = selectedLayer(data, selection);
+    if (!layer) {
         return;
     }
     const auto &event = EventAccess::get(data.source);
     const auto show = [&](const auto &rows) { visit(rows.at(selection.row)); };
-    const auto index = layer.collection;
-    switch (layer.kind) {
+    const auto index = layer->collection;
+    switch (layer->kind) {
     case EventKind::Hit:
         show(event.hits.at(index).rows);
         break;
@@ -397,14 +458,11 @@ template <class F> void visitRow(const EventRenderData &data, EventSelection sel
 } // namespace
 
 bool eventRowVisible(const EventRenderData &data, EventSelection selection) {
-    if (selection.layer >= data.layers.size()) {
+    const auto *layer = selectedLayer(data, selection);
+    if (!layer || !layer->visible) {
         return false;
     }
-    const auto &layer = data.layers.at(selection.layer);
-    if (!layer.visible || selection.row >= layer.rows || !data.source.valid()) {
-        return false;
-    }
-    if (!layer.has_energy || layer.energy_cut <= 0.f) {
+    if (!layer->has_energy || layer->energy_cut <= 0.f) {
         return true;
     }
     // Use source energy for rows without a tower. Match the GPU's float
@@ -415,7 +473,7 @@ bool eventRowVisible(const EventRenderData &data, EventSelection selection) {
             energy = static_cast<float>(std::optional<double>{row.energy}.value_or(0.));
         }
     });
-    return std::abs(energy) >= layer.energy_cut;
+    return std::abs(energy) >= layer->energy_cut;
 }
 
 std::string eventRowLabel(const EventRenderData &data, EventSelection selection) {
@@ -435,6 +493,38 @@ EventFields inspectEvent(const EventRenderData &data, EventSelection selection) 
         }
     });
     return std::move(inspector.fields);
+}
+
+std::optional<TrackStateInspection> inspectTrackState(const EventRenderData &data,
+                                                      EventSelection selection, std::size_t index) {
+    const auto *layer = selectedLayer(data, selection);
+    if (!layer || layer->kind != EventKind::Track) {
+        return std::nullopt;
+    }
+    const auto &tracks = EventAccess::get(data.source).tracks.at(layer->collection);
+    const auto &states = tracks.rows.at(selection.row).states;
+    if (!states || index >= states->size()) {
+        return std::nullopt;
+    }
+    const auto &state = states->at(index);
+    Inspector inspector;
+    inspector.read(state);
+    for (const auto &[name, value] : state.attributes) {
+        inspector.fields.emplace_back(name, preview(value));
+    }
+    TrackStateInspection result{index, states->size(), std::move(inspector.fields), std::nullopt};
+    // A partial event may carry a link to a hit that was not exported.
+    if (state.hit && !state.hit->unresolvedCollectionId) {
+        for (std::size_t i = 0; i < data.layers.size(); ++i) {
+            const auto &candidate = data.layers[i];
+            if (candidate.kind == EventKind::Hit && candidate.name == state.hit->collection &&
+                state.hit->row < candidate.rows) {
+                result.hit = EventSelection{i, state.hit->row};
+                break;
+            }
+        }
+    }
+    return result;
 }
 
 } // namespace nodehammer::viewer

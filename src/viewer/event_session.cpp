@@ -34,7 +34,7 @@ void EventSession::install(EventSource source, std::size_t index, EventRenderDat
     view.index = index;
     view.loading_index.reset();
     view.current = std::move(data);
-    view.fields.clear();
+    view.select(std::nullopt);
     view.visible_outlines = 0;
     view.outline_note.clear();
     ++request_;
@@ -60,7 +60,7 @@ void EventSession::select(std::size_t index, const EventDisplayOptions &options,
     auto data = view.prepare(index, options);
     upload(data);
     view.current = std::move(data);
-    view.fields.clear();
+    view.select(std::nullopt);
     // Rebuilding the current event in new units must not invalidate an
     // outstanding file read. Only an actual navigation changes the request.
     if (view.index != index) {

@@ -56,9 +56,12 @@ struct EventView {
     std::size_t visible_outlines{};
     std::string outline_note;
     EventFields fields;
+    std::optional<TrackStateInspection> track_state;
+    bool reset_inspector_scroll{};
 
     /// Format metadata only when the selection changes.
     void select(std::optional<EventSelection> picked);
+    void selectState(std::size_t state_index);
     void clearHiddenSelection();
     void applyStyles(EventRenderData &result);
 

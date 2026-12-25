@@ -142,7 +142,58 @@ void eventSelector(const EventView &view, float scale, const UiActions &actions)
                         scene.eventNumber().value_or("-").c_str());
 }
 
-void selectionDetails(const EventView &view, const UiActions &actions) {
+void detailFields(const char *id, const EventFields &fields, float lines) {
+    if (ImGui::BeginChild(id, {0.f, ImGui::GetTextLineHeightWithSpacing() * lines})) {
+        for (const auto &[key, value] : fields) {
+            ImGui::TextWrapped("%s  %s", key.c_str(), value.c_str());
+        }
+    }
+    ImGui::EndChild();
+}
+
+void trackStateDetails(EventView &view, const UiActions &actions) {
+    const ImU64 first = 0, last = view.track_state->count - 1;
+    const ImU64 original = view.track_state->index;
+    ImU64 index = original;
+    ImGui::BeginDisabled(index == first);
+    if (ImGui::ArrowButton("##previous_state", ImGuiDir_Left)) {
+        --index;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(index == last);
+    if (ImGui::ArrowButton("##next_state", ImGuiDir_Right)) {
+        ++index;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::BeginDisabled(first == last);
+    ImGui::SliderScalar("##state", ImGuiDataType_U64, &index, &first, &last, "State [%llu]",
+                        ImGuiSliderFlags_AlwaysClamp);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Track state index (0 to %llu). Ctrl-click to enter an index.", last);
+    if (index != original) {
+        view.selectState(static_cast<std::size_t>(index));
+    }
+    if (view.reset_inspector_scroll || index != original) {
+        ImGui::SetNextWindowScroll({0.f, 0.f});
+    }
+    detailFields("##state_fields", view.track_state->fields, 8.f);
+    if (const auto hit = view.track_state->hit) {
+        const bool visible = eventRowVisible(view.current, *hit);
+        ImGui::BeginDisabled(!visible);
+        if (ImGui::SmallButton("Inspect linked hit")) {
+            actions.select_event_row(hit->layer, hit->row);
+        }
+        ImGui::EndDisabled();
+        if (!visible && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Show the hit collection to select this hit.");
+        }
+    }
+}
+
+void selectionDetails(EventView &view, const UiActions &actions) {
     if (!view.current.selection) {
         ImGui::TextDisabled("Select a row or click an event object.");
         return;
@@ -155,12 +206,16 @@ void selectionDetails(const EventView &view, const UiActions &actions) {
         actions.clear_event_selection();
         return;
     }
-    if (ImGui::BeginChild("##fields", {0.f, ImGui::GetTextLineHeightWithSpacing() * 8.f})) {
-        for (const auto &[key, value] : view.fields) {
-            ImGui::TextWrapped("%s  %s", key.c_str(), value.c_str());
-        }
+    if (view.reset_inspector_scroll) {
+        ImGui::SetNextWindowScroll({0.f, 0.f});
     }
-    ImGui::EndChild();
+    detailFields("##fields", view.fields, view.track_state ? 4.f : 8.f);
+    if (view.track_state) {
+        trackStateDetails(view, actions);
+    }
+    if (view.current.selection == selected) {
+        view.reset_inspector_scroll = false;
+    }
 }
 
 void collectionRows(const EventRenderData &data, std::size_t index, int reveal,

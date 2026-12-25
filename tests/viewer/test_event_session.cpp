@@ -81,6 +81,47 @@ TEST_CASE("Event session preserves the resident event on upload failure") {
     CHECK(view.source.detector);
 }
 
+TEST_CASE("Track state inspection follows row changes and successful event swaps") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), demoEvents(), 0, {}, upload));
+    auto &view = session.view;
+    view.select(EventSelection{2, 0});
+    REQUIRE(view.track_state);
+    CHECK(view.track_state->index == 0);
+    REQUIRE(view.track_state->count > 1);
+    view.selectState(1);
+    view.current.layers.at(2).visible = false;
+    view.clearHiddenSelection();
+    CHECK_FALSE(view.track_state);
+    CHECK_FALSE(view.current.selection);
+    view.current.layers.at(2).visible = true;
+    view.select(EventSelection{2, 0});
+    view.selectState(1);
+    view.selectState(view.track_state->count);
+    CHECK(view.track_state->index == 1);
+    REQUIRE(view.track_state->hit);
+    view.select(view.track_state->hit);
+    CHECK_FALSE(view.track_state);
+    view.select(EventSelection{2, 1});
+    REQUIRE(view.track_state);
+    CHECK(view.track_state->index == 0);
+    view.selectState(1);
+    const auto fail = [](const EventRenderData &) { throw std::runtime_error("upload failed"); };
+    CHECK_THROWS(session.select(1, {}, fail));
+    REQUIRE(view.track_state);
+    CHECK(view.track_state->index == 1);
+    session.select(1, {}, upload);
+    CHECK_FALSE(view.track_state);
+    view.select(EventSelection{2, 0});
+    REQUIRE(view.track_state);
+    CHECK(view.track_state->index == 0);
+    view.selectState(1);
+    auto step = std::make_shared<EventStep>("job", 1);
+    REQUIRE(session.begin(step));
+    REQUIRE(session.show({step, hits()}, {}, upload));
+    CHECK_FALSE(view.track_state);
+}
+
 TEST_CASE("Event session releases only the installed step after presentation") {
     EventSession session;
     auto first = std::make_shared<EventStep>("job", 1);

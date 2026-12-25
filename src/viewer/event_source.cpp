@@ -71,6 +71,15 @@ EventScene EventSource::read(std::size_t i) const {
 void EventView::select(std::optional<EventSelection> picked) {
     fields = picked ? inspectEvent(current, *picked) : EventFields{};
     current.selection = picked;
+    reset_inspector_scroll = true;
+    track_state = picked ? inspectTrackState(current, *picked, 0) : std::nullopt;
+}
+
+void EventView::selectState(std::size_t state_index) {
+    if (current.selection && track_state && state_index < track_state->count &&
+        state_index != track_state->index) {
+        track_state = inspectTrackState(current, *current.selection, state_index);
+    }
 }
 
 void EventView::clearHiddenSelection() {
