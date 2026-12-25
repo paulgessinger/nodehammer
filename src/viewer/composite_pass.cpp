@@ -182,14 +182,13 @@ void CompositePass::draw(const SceneRenderTarget &scene_target, const AoRenderTa
         (scene_target.width > 0) ? 1.0f / static_cast<float>(scene_target.width) : 0.0f;
     const float inv_h =
         (scene_target.height > 0) ? 1.0f / static_cast<float>(scene_target.height) : 0.0f;
-    params.fxaa_params[0] = quality.enable_fxaa ? 1.0f : 0.0f;
+    const auto fxaa = quality.compositeFxaa(accumulating);
+    params.fxaa_params[0] = fxaa.enabled ? 1.0f : 0.0f;
     params.fxaa_params[1] = inv_w;
     params.fxaa_params[2] = inv_h;
     params.fxaa_params[3] = accumulating ? 1.0f / static_cast<float>(accumulation_sample) : 1.0f;
 
-    // FXAA quality knobs (consumed only when enable_fxaa). subpix / thresholds
-    // are passed straight through; the preset becomes a max-step count.
-    params.fxaa_quality[0] = quality.fxaa_subpix;
+    params.fxaa_quality[0] = fxaa.subpix;
     params.fxaa_quality[1] = quality.fxaa_edge_threshold;
     params.fxaa_quality[2] = quality.fxaa_edge_threshold_min;
     params.fxaa_quality[3] = static_cast<float>(fxaaMaxSteps(quality.fxaa_quality));

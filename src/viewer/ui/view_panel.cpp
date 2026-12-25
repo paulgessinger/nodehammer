@@ -180,13 +180,14 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
                              RenderQualitySettings::kMaxProgressiveSamples,
                              samples == 1 ? "Off" : "%d samples", ImGuiSliderFlags_AlwaysClamp);
             ImGui::SetItemTooltip(
-                "Smooth thin edges by averaging samples while the view is still.\n"
-                "Higher counts take longer to finish. Motion always uses one sample.\n"
-                "Works with or without FXAA. Set to 1 to turn off.");
+                "Average fresh samples after the view is still for 0.2 seconds.\n"
+                "The default is 8 scene redraws, one per frame. Motion uses one sample.\n"
+                "Set to 1 to turn off progressive AA.");
 
             ImGui::Checkbox("FXAA", &ctx.quality.enable_fxaa);
-            ImGui::SetItemTooltip("Fast Approximate Anti-Aliasing "
-                                  "(post-process, PC-quality variant)");
+            ImGui::SetItemTooltip("Fast Approximate Anti-Aliasing runs normally while moving\n"
+                                  "or with progressive AA off. Stills use half the subpixel\n"
+                                  "blending at 2-3 samples and skip FXAA at 4 or more.");
 
             // Quality knobs only bite when FXAA is on.
             ImGui::BeginDisabled(!ctx.quality.enable_fxaa);

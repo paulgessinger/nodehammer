@@ -1,5 +1,8 @@
 #include <viewer/progressive_aa.hpp>
 
+#include <algorithm>
+#include <vector>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -75,22 +78,81 @@ TEST_CASE("Progressive AA restarts an incomplete average when scene resolution c
     CHECK(aa.update(view, 5.0, false, false).sample == 1);
 }
 
-TEST_CASE("Progressive AA offsets span a centered pixel for every count") {
+TEST_CASE("Progressive AA adjusts FXAA only while accumulating") {
+    RenderQualitySettings quality;
+    quality.fxaa_subpix = 0.6f;
+    for (int count : {2, 3, 4, 8, 32}) {
+        CAPTURE(count);
+        quality.progressive_aa_samples = count;
+        for (bool enabled : {false, true}) {
+            quality.enable_fxaa = enabled;
+            const auto still = quality.compositeFxaa(true);
+            CHECK(still.enabled == (enabled && count < 4));
+            if (still.enabled) {
+                CHECK(still.subpix == 0.3f);
+            }
+            const auto direct = quality.compositeFxaa(false);
+            CHECK(direct.enabled == enabled);
+            CHECK(direct.subpix == 0.6f);
+        }
+    }
+}
+
+TEST_CASE("Progressive AA centers every completed pair and covers both axes for every count") {
     for (int count = 2; count <= RenderQualitySettings::kMaxProgressiveSamples; ++count) {
         CAPTURE(count);
         glm::vec2 total{0.f};
+        std::vector<float> x, y;
         for (int i = 1; i <= count; ++i) {
+            CAPTURE(i);
             const auto offset = ProgressiveAa::offsetPixels(i, count);
-            CHECK(glm::all(glm::lessThan(glm::abs(offset), glm::vec2{0.5f})));
-            for (int j = 1; j < i; ++j) {
-                const auto other = ProgressiveAa::offsetPixels(j, count);
-                REQUIRE(offset.x != other.x);
-                REQUIRE(offset.y != other.y);
-            }
+            x.push_back(offset.x);
+            y.push_back(offset.y);
             total += offset;
+            if (i % 2 == count % 2) {
+                // Includes the first (center) sample for odd counts.
+                CHECK(glm::length(total) < 1e-6f);
+            } else {
+                // At most one unpaired offset contributes to the running mean.
+                const float limit = i == 1 ? 0.25f : 0.5f;
+                CHECK(glm::all(glm::lessThanEqual(glm::abs(total), glm::vec2{limit})));
+            }
         }
-        CHECK(glm::length(total) < 1e-5f);
+        std::ranges::sort(x);
+        std::ranges::sort(y);
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            const float center = (static_cast<float>(i) + 0.5f) / static_cast<float>(count) - 0.5f;
+            CHECK_THAT(x.at(i), WithinAbs(center, 1e-6));
+            CHECK_THAT(y.at(i), WithinAbs(center, 1e-6));
+        }
     }
+}
+
+TEST_CASE("Progressive AA visits all four quadrants in its first two pairs") {
+    for (int count = 4; count <= RenderQualitySettings::kMaxProgressiveSamples; ++count) {
+        CAPTURE(count);
+        const int first = 1 + count % 2;
+        const auto a = ProgressiveAa::offsetPixels(first, count);
+        const auto b = ProgressiveAa::offsetPixels(first + 2, count);
+        // The two pairs must lie on opposite diagonals.
+        CHECK((a.x * a.y > 0.f) != (b.x * b.y > 0.f));
+    }
+}
+
+TEST_CASE("Progressive AA spans the coarser of the scene and output pixels per axis") {
+    const glm::uvec2 output{1001, 701};
+    const auto check = [output](glm::uvec2 scene, glm::vec2 footprint) {
+        CHECK(ProgressiveAa::offsetNdc(0, 8, scene, output) == glm::vec2{0.f});
+        for (int i = 1; i <= 8; ++i) {
+            const auto offset = ProgressiveAa::offsetNdc(i, 8, scene, output);
+            const auto pixels = 0.5f * footprint * offset;
+            CHECK(glm::distance(pixels, ProgressiveAa::offsetPixels(i, 8)) < 1e-6f);
+        }
+    };
+    check({501, 351}, {501.f, 351.f});
+    check(output, glm::vec2(output));
+    check({2002, 1402}, glm::vec2(output));
+    check({1000, 702}, {1000.f, 701.f});
 }
 
 TEST_CASE("Progressive AA shifts both camera projections without changing depth or picking") {

@@ -73,20 +73,34 @@ class ProgressiveAa {
     /// Keep the focused viewer awake until the last sample has been presented.
     [[nodiscard]] bool pending() const { return pending_; }
 
-    /// Stratify each axis of the R2 low-discrepancy sequence by rank. Every
-    /// sample count, including odd counts, covers the pixel with zero mean
-    /// displacement. The rank search runs once per frame for at most 32 points.
+    /// Visit a centered run of the R2 sequence in opposite pairs. Odd counts
+    /// start at the center (0, -1, +1, ...), even counts straddle it (+1/2,
+    /// -1/2, +3/2, -3/2, ...). Every completed pair restores zero mean.
+    /// Ranking each axis preserves that symmetry and fills every stratum.
     [[nodiscard]] static glm::vec2 offsetPixels(int sample, int count) {
-        const auto point = [](int i) {
-            return glm::fract(glm::vec2{0.5f} +
-                              static_cast<float>(i) * glm::vec2{0.754877666f, 0.569840291f});
+        const auto point = [count](int i) {
+            const float radius =
+                count % 2 ? static_cast<float>(i / 2) : static_cast<float>((i - 1) / 2) + 0.5f;
+            const float t = i % 2 ? radius : -radius;
+            // Use the short (negative) R2 step to start near the pixel center.
+            return glm::fract(glm::vec2{0.5f} + t * glm::vec2{0.245122334f, 0.430159709f});
         };
         const auto p = point(sample);
         glm::vec2 rank{0.f};
         for (int i = 1; i <= count; ++i) {
             rank += glm::vec2(glm::lessThan(point(i), p));
         }
-        return (rank + 0.5f) / static_cast<float>(count) - 0.5f;
+        return (rank - 0.5f * static_cast<float>(count - 1)) / static_cast<float>(count);
+    }
+
+    /// Span one scene pixel when upscaling, one output pixel otherwise.
+    /// Use the actual target dimensions since each axis rounds separately.
+    [[nodiscard]] static glm::vec2 offsetNdc(int sample, int count, glm::uvec2 scene_size,
+                                             glm::uvec2 output_size) {
+        if (sample == 0) {
+            return {};
+        }
+        return 2.f * offsetPixels(sample, count) / glm::vec2(glm::min(scene_size, output_size));
     }
 
   private:
