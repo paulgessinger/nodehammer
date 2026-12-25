@@ -19,6 +19,7 @@
 #include "outline_renderer.hpp"
 #include "png_export_readback.hpp"
 #include "png_exporter.hpp"
+#include "progressive_aa.hpp"
 #include "scene_build_job.hpp"
 #include "scene_render_target.hpp"
 #include "scene_renderer.hpp"
@@ -240,6 +241,9 @@ struct App::Impl {
     AoPass ao_pass;
     AoDenoisePass ao_denoise_pass;
     CompositePass composite;
+    ProgressiveAa progressive_aa_;
+    ColorRenderTarget aa_history_;
+    glm::uvec2 failed_aa_size_{};
     // The composite + ImGui render into this persistent window-sized target
     // instead of straight to the swapchain; blit_pass_ then copies it into the
     // swapchain. "Pause when static" re-presents the cached frame with just the
@@ -380,21 +384,9 @@ struct App::Impl {
     // "no input observed yet" — treated as idle.
     uint64_t last_activity_time{0};
 
-    // Decoupled on-demand scene rendering: the cheap composite + ImGui run on
-    // every awake frame (so the UI stays fully live — hover, panels, graphs),
-    // but the expensive scene + AO passes only re-run when the scene actually
-    // changes. last_scene_change timestamps the last scene-affecting change
-    // (camera, a held widget, a job, IBL); we keep re-rendering the scene for a
-    // settle window afterward so the dynamic-scale settle jump converges. Only
-    // matters while pause_when_static is on.
-    uint64_t last_scene_change{0};
-    // Whether the cached scene_rt color holds an overdraw count (vs a shaded
-    // beauty frame). The overdraw debug view replaces the scene color content,
-    // so toggling it on or off must force one scene re-render even under
-    // pause_when_static -- unlike the depth views, which read cached depth and
-    // leave the color untouched. Compared against the current debug view each
-    // frame to detect the transition.
-    bool last_rendered_overdraw{false};
+    // Changes outside the live camera/configuration, including GPU uploads,
+    // event selection and lighting bakes, also invalidate a completed still.
+    uint64_t scene_revision_{0};
 
     uint64_t frame_count{0};
     uint64_t fps_window_start{0};
@@ -783,6 +775,7 @@ void App::Impl::onInit() {
         const auto baked = bakeIblGpu(settings);
         scene_renderer.installIbl(baked);
         cut_renderer.installIbl(baked);
+        ++scene_revision_;
         const auto elapsed_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bake_start)
                 .count();
@@ -987,7 +980,7 @@ void App::Impl::frameEvent() {
         }
         scene_radius = camera.frameBounds(lo, hi, 1.35f);
         camera_framed = true;
-        last_scene_change = stm_now();
+        ++scene_revision_;
     }
 }
 
@@ -996,7 +989,7 @@ void App::Impl::clearEvents() {
     event_renderer.clear();
     event_click_armed = false;
     events = {};
-    last_scene_change = stm_now();
+    ++scene_revision_;
     if (!scene) {
         camera_framed = false;
     }
@@ -1029,7 +1022,7 @@ void App::Impl::openEvents(EventSource source) {
         if (!scene_uploaded) {
             frameEvent();
         }
-        last_scene_change = stm_now();
+        ++scene_revision_;
     } catch (const std::exception &error) {
         notifications.error(error.what());
     }
@@ -1048,7 +1041,7 @@ void App::Impl::selectEvent(std::size_t index, float scale) {
         if (reframe) {
             frameEvent();
         }
-        last_scene_change = stm_now();
+        ++scene_revision_;
     } catch (const std::exception &error) {
         notifications.error(error.what());
     }
@@ -1445,7 +1438,7 @@ void App::Impl::updateCameraInput() {
             if (events.current.selection) {
                 ui_state.show_events = ui_state.focus_events = true;
             }
-            last_scene_change = stm_now();
+            ++scene_revision_;
         }
         event_click_armed = false;
     }
@@ -1651,7 +1644,7 @@ void App::Impl::render() {
             scene_uploaded = scene_renderer.uploadError().empty();
             // Upload finalization may outlast the static-frame settle window.
             // Its completion must invalidate the cached background/old scene.
-            last_scene_change = stm_now();
+            ++scene_revision_;
             if (scene_uploaded) {
                 prepareOutlines();
                 // A temporary event framing must not suppress detector framing.
@@ -1669,7 +1662,7 @@ void App::Impl::render() {
         }
         if (cut_renderer.advanceUpload()) {
             cut_uploaded = cut_renderer.uploadError().empty();
-            last_scene_change = stm_now();
+            ++scene_revision_;
             if (!cut_uploaded) {
                 notifications.error(std::string{cut_renderer.uploadError()});
                 std::println(stderr, "viewer: {}", cut_renderer.uploadError());
@@ -1686,6 +1679,36 @@ void App::Impl::render() {
             outlines_dirty = false;
         } catch (const std::exception &error) {
             outlineError(error.what());
+        }
+    }
+
+    // Finish framing before detecting motion. This also keeps event-only
+    // cameras and their expanded depth range in the same sample sequence.
+    if (!camera_framed && !scene_uploaded && content().has_event) {
+        frameEvent();
+        if (content().eventOnly()) {
+            applyInitialCamera();
+        }
+    }
+    if (scene_uploaded && !camera_framed) {
+        glm::vec3 bmin{}, bmax{};
+        if (scene_renderer.worldBounds(bmin, bmax)) {
+            scene_radius = camera.frameBounds(bmin, bmax);
+            applyInitialCamera();
+            camera_framed = true;
+        }
+    }
+    if (events.visible_outlines) {
+        camera.includeBounds(outlines->min(), outlines->max());
+    }
+    if (events.current.instance_count) {
+        camera.includeBounds(events.current.min, events.current.max);
+    }
+    // Framing even an ID-only event must leave the detector in range.
+    if (content().has_event && scene_uploaded && events.show_detector) {
+        glm::vec3 bmin{}, bmax{};
+        if (scene_renderer.worldBounds(bmin, bmax)) {
+            camera.includeBounds(bmin, bmax);
         }
     }
 
@@ -1710,17 +1733,36 @@ void App::Impl::render() {
         .distance = camera.distance,
         .fov = camera.fov_deg,
         .proj = camera.projection,
+        .near_plane = camera.near_plane,
+        .far_plane = camera.far_plane,
     };
+    // Benchmarks measure full redraws. Exports do their own supersampling.
+    const auto format = composite.accumulationFormat();
+    const glm::uvec2 output_size{fb_width, fb_height};
+    const bool request_aa = !bench_ && !exporting_frame && displayReady() && camera_framed &&
+                            quality.progressive_aa_samples > 1 &&
+                            quality.debug_view == DebugView::Off && format != SG_PIXELFORMAT_NONE &&
+                            output_size != failed_aa_size_;
     const DynamicRenderScale::Inputs dyn_inputs{
         .frame_ms = frame_interval_ms,
         .now_seconds = stm_sec(stm_now()),
-        .ui_active = ImGui::IsAnyItemActive(),
+        // At a fixed scale the view comparison detects actual setting edits.
+        // Dragging an unrelated panel needn't discard a finished still.
+        .ui_active = quality.dynamic_render_scale && ImGui::IsAnyItemActive(),
         .fb_w = fb_width,
         .fb_h = fb_height,
         .limits = {static_cast<std::uint32_t>(sg_query_limits().max_image_size_2d)},
         .bytes_per_scene_px = sceneTargetBytesPerScenePx(),
+        .bytes_per_history_px = request_aa ? (format == SG_PIXELFORMAT_RGBA16F ? 8.f : 4.f) : 0.f,
     };
     const float render_scale = dyn_scale_.update(quality, cam_snapshot, dyn_inputs);
+    if (aa_history_.color.id != SG_INVALID_ID &&
+        (!dyn_scale_.historyFits() || !aa_history_.matches(fb_width, fb_height, format))) {
+        aa_history_.destroy();
+    }
+    if (quality.progressive_aa_samples <= 1 || failed_aa_size_ != output_size) {
+        failed_aa_size_ = {};
+    }
     const auto scale_dim = [render_scale](uint32_t d) -> uint32_t {
         const auto s = static_cast<uint32_t>(static_cast<float>(d) * render_scale + 0.5f);
         return s < 1u ? 1u : s;
@@ -1737,37 +1779,56 @@ void App::Impl::render() {
     const bool scene_target_resized = scene_rt.width != want_w || scene_rt.height != want_h;
     ensureSceneTarget(want_w, want_h);
 
-    // Decide whether to re-run the expensive scene + AO passes this frame. With
-    // pause_when_static on, an unchanged view reuses the cached scene_rt and
-    // only the cheap composite + ImGui run below — the UI stays fully live while
-    // the geometry renders on demand. We keep rendering through a settle window
-    // after the last change so the AO temporal denoise and the dynamic-scale
-    // settle jump converge before we hold the frame.
-    bool render_scene = true;
-    if (quality.pause_when_static) {
-        const bool scene_changing =
-            dyn_scale_.interacting() || jobsRunning() || ibl_baker_.dirty(ibl_settings);
-        if (scene_changing) {
-            last_scene_change = stm_now();
-        }
-        constexpr double kSceneStableSeconds = 1.0;
-        const bool converging =
-            last_scene_change != 0 &&
-            stm_sec(stm_diff(stm_now(), last_scene_change)) < kSceneStableSeconds;
-        // Entering or leaving the overdraw view swaps the scene color between a
-        // shaded frame and an accumulated count, so the cached color is invalid
-        // across that transition -- force a re-render for the switch frame.
-        const bool overdraw_toggled =
-            (quality.debug_view == DebugView::Overdraw) != last_rendered_overdraw;
-        render_scene = scene_changing || converging || scene_target_resized || overdraw_toggled;
+    const bool cut_ready = cfg.boolean_cut && cut_uploaded &&
+                           build_controller_.cutBuiltStartDeg() == cfg.angle_cut_start_deg &&
+                           build_controller_.cutBuiltEndDeg() == cfg.angle_cut_end_deg;
+    const ProgressiveAa::View view{
+        .quality = quality,
+        .output_size = output_size,
+        .revision = scene_revision_,
+        .cull = cfg.cull,
+        .enable_pbr = cfg.enable_pbr,
+        .angle_cut = cfg.angle_cut,
+        .shader_angle_cut = cfg.shader_angle_cut,
+        .boolean_cut = cfg.boolean_cut,
+        .cut_start = cfg.angle_cut_start_deg,
+        .cut_end = cfg.angle_cut_end_deg,
+        .cut_ready = cut_ready,
+        .detector_ready = scene_uploaded,
+        .allow_aa = dyn_scale_.historyFits(),
+    };
+    const bool busy = dyn_scale_.interacting() || jobsRunning() || ibl_baker_.dirty(ibl_settings);
+    auto frame = progressive_aa_.update(view, dyn_inputs.now_seconds, busy, scene_target_resized);
+    // Keep one window-sized running mean, regardless of the sample count.
+    // Allocate it on the first still sample, never on the navigation path.
+    if (frame.sample == 1 && aa_history_.color.id == SG_INVALID_ID &&
+        !aa_history_.create(fb_width, fb_height, format, "progressive_aa")) {
+        failed_aa_size_ = output_size;
+        frame = {.render_scene = true};
+        std::println(stderr, "viewer: progressive AA target unavailable at {}x{}", fb_width,
+                     fb_height);
     }
+
+    // Use one projection for the detector, events, outlines and sky. The offset
+    // spans one output pixel even when the scene resolution differs.
+    glm::vec2 offset_ndc{0.f};
+    if (frame.sample > 0) {
+        offset_ndc = 2.f *
+                     ProgressiveAa::offsetPixels(frame.sample, quality.progressive_aa_samples) /
+                     glm::vec2(output_size);
+    }
+    const auto backend = sg_query_backend();
+    const bool gl = backend == SG_BACKEND_GLCORE || backend == SG_BACKEND_GLES3;
+    const float aspect = static_cast<float>(scene_rt.width) / static_cast<float>(scene_rt.height);
+    const auto proj = camera.proj(aspect, gl, useReversedZ(), offset_ndc);
+    const auto view_proj = proj * camera.view();
 
     // Open the GPU-timeline frame. stamp() after each sg_end_pass() below records
     // that pass's GPU cost; endFrame() closes it before sg_commit(). On D3D11 this
     // is the only timing that sees past sokol_app's uninstrumented Present().
     gpu_pass_timer_.beginFrame();
 
-    if (render_scene) {
+    if (frame.render_scene) {
         // Pass 1 — scene into offscreen color + depth. Depth-clear convention
         // is backend-conditional (see useReversedZ): 0.0 paired with
         // GREATER_EQUAL on `[0,1]` clip-depth backends, 1.0 paired with
@@ -1797,33 +1858,6 @@ void App::Impl::render() {
         sg_begin_pass(&scene_pass);
         gpu_wait_ms = stm_sec(stm_diff(stm_now(), gpu_wait_start)) * 1000.0;
 
-        if (!camera_framed && !scene_uploaded && content().has_event) {
-            frameEvent();
-            if (content().eventOnly()) {
-                applyInitialCamera();
-            }
-        }
-        if (scene_uploaded && !camera_framed) {
-            glm::vec3 bmin{}, bmax{};
-            if (scene_renderer.worldBounds(bmin, bmax)) {
-                scene_radius = camera.frameBounds(bmin, bmax);
-                applyInitialCamera();
-                camera_framed = true;
-            }
-        }
-        if (events.visible_outlines) {
-            camera.includeBounds(outlines->min(), outlines->max());
-        }
-        if (events.current.instance_count) {
-            camera.includeBounds(events.current.min, events.current.max);
-        }
-        // Framing even an ID-only event must leave the detector in range.
-        if (content().has_event && scene_uploaded && events.show_detector) {
-            glm::vec3 bmin{}, bmax{};
-            if (scene_renderer.worldBounds(bmin, bmax)) {
-                camera.includeBounds(bmin, bmax);
-            }
-        }
         if (scene && scene_uploaded) {
             // Choose between the base scene (interactive shader-cut preview) and the
             // baked Boolean-cut scene. The cut scene is shown only when the Boolean
@@ -1831,10 +1865,6 @@ void App::Impl::render() {
             // otherwise (cut disabled, mid-drag, or a rebuild in flight) we show the
             // base scene with the live shader cut. The two cut methods are never
             // active together, which is what avoids the discard-vs-cut-face z-fight.
-            const bool cut_ready =
-                cfg.boolean_cut && cut_uploaded &&
-                build_controller_.cutBuiltStartDeg() == cfg.angle_cut_start_deg &&
-                build_controller_.cutBuiltEndDeg() == cfg.angle_cut_end_deg;
             SceneRenderer &renderer = cut_ready ? cut_renderer : scene_renderer;
             active_renderer = &renderer;
             last_shown_cut = cut_ready;
@@ -1861,6 +1891,7 @@ void App::Impl::render() {
             flags.material_prefilter = quality.enable_material_prefilter;
             flags.material_prefilter_scale = quality.material_prefilter_scale;
             flags.material_prefilter_band = quality.material_prefilter_band;
+            flags.material_prefilter_metallic = quality.material_prefilter_metallic;
             flags.lod_hull_enable = quality.lod_hull_enable;
             flags.lod_hull_force = quality.lod_hull_force;
             flags.lod_hull_screen_px = quality.lod_hull_screen_px;
@@ -1878,7 +1909,7 @@ void App::Impl::render() {
             // composite pass, current-frame (see the AO pass below + composite).
             const uint64_t scene_submit_start = stm_now();
             if (events.show_detector) {
-                renderer.render(camera, scene_rt.width, scene_rt.height, flags);
+                renderer.render(camera, proj, scene_rt.width, scene_rt.height, flags);
             }
             scene_submit_ms = stm_sec(stm_diff(stm_now(), scene_submit_start)) * 1000.0;
         }
@@ -1886,8 +1917,8 @@ void App::Impl::render() {
         std::string render_error;
         if (events.current.instance_count && quality.debug_view != DebugView::Overdraw) {
             try {
-                event_renderer.render(events.current, camera, scene_rt.width, scene_rt.height,
-                                      scene_rt.color_format, cfg);
+                event_renderer.render(events.current, camera, view_proj, scene_rt.color_format,
+                                      cfg);
             } catch (const std::exception &error) {
                 render_error = error.what();
             }
@@ -1897,7 +1928,7 @@ void App::Impl::render() {
             try {
                 const float scale =
                     exporting_frame ? static_cast<float>(exporter_.supersample()) : render_scale;
-                outline_renderer.render(camera, scene_rt.width, scene_rt.height,
+                outline_renderer.render(camera, view_proj, scene_rt.width, scene_rt.height,
                                         scene_rt.color_format, cfg, cfg.event_outline_xray, scale);
             } catch (const std::exception &error) {
                 outline_error = error.what();
@@ -1935,7 +1966,8 @@ void App::Impl::render() {
             ao_pass_desc.attachments = gtao_target.passAttachments();
             ao_pass_desc.label = "ao_pass";
             sg_begin_pass(&ao_pass_desc);
-            ao_pass.draw(scene_rt, camera, gtao_target.width, gtao_target.height, quality);
+            ao_pass.draw(scene_rt, camera, gtao_target.width, gtao_target.height, quality,
+                         offset_ndc);
             sg_end_pass();
             gpu_pass_timer_.stamp("ao");
 
@@ -1953,13 +1985,8 @@ void App::Impl::render() {
             // ao_rt now holds this frame's final AO; the composite below reads it.
             ao_valid = true;
         }
-
-        // Remember whether the cached color now holds overdraw counts, so the
-        // next frame's pause-when-static gate re-renders on a view transition.
-        last_rendered_overdraw = quality.debug_view == DebugView::Overdraw;
     } else {
-        // Reusing the cached scene_rt + AO targets — no offscreen GPU work this
-        // frame; only the composite + ImGui below run.
+        // Reuse the scene targets or a completed progressive image.
         gpu_wait_ms = 0.0;
         scene_submit_ms = 0.0;
     }
@@ -1971,32 +1998,34 @@ void App::Impl::render() {
     // submission cost (encode_ms) from the GPU-bound stall (present_ms).
     const uint64_t present_start = stm_now();
 
-    // Pass 3 — composite the offscreen target into the swapchain, then
-    // ImGui on top. The composite covers the entire viewport so we
-    // don't need to clear color or depth first.
-    //
-    // The composite inputs (inv_view_proj + the AO target) are computed once,
-    // outside the pass, so the export path can reuse them for a second composite
-    // into export_out_rt after the swapchain pass.
-    //
-    // Match the conventions the scene shader uses (see scene_renderer.cpp):
-    // GL/GLES needs [-1,1] z; everything else [0,1]. Reversed-Z is gated by
-    // useReversedZ(). inv(view_proj) lets the composite FS turn a screen-space
-    // pixel into a world-space view ray for the background dome.
-    const sg_backend backend = sg_query_backend();
-    const bool homogeneous_depth = (backend == SG_BACKEND_GLCORE) || (backend == SG_BACKEND_GLES3);
-    const float aspect = (scene_rt.height > 0) ? static_cast<float>(scene_rt.width) /
-                                                     static_cast<float>(scene_rt.height)
-                                               : 1.0f;
-    const glm::mat4 view_proj =
-        camera.proj(aspect, homogeneous_depth, useReversedZ()) * camera.view();
-    const glm::mat4 inv_view_proj = glm::inverse(view_proj);
     // Composite samples this frame's final AO (ao_rt) for its scalar multiply.
     // When no AO has been written (AO off, first frame, or a resize), an empty
     // target makes composite's `ao_on` check fall back to its 1×1 white dummy.
     // Sourced from a persistent member so this works for a cached scene too.
     const AoRenderTarget composite_ao_empty{};
     const AoRenderTarget &composite_ao_target = ao_valid ? ao_rt : composite_ao_empty;
+
+    const auto draw_composite = [&](int sample = 0) {
+        composite.draw(scene_rt, composite_ao_target, ao_pass, quality, camera.near_plane,
+                       camera.far_plane, scene_renderer.iblPrefilterView(),
+                       scene_renderer.iblCubeSampler(), glm::inverse(view_proj), camera.eye(),
+                       sample);
+    };
+
+    // Blend only the finished scene, including tone mapping and optional FXAA.
+    // The UI is drawn later, so text and cursor movement never enter history.
+    if (frame.sample > 0) {
+        sg_pass pass{};
+        auto &color = pass.action.colors[0];
+        color.load_action = frame.sample == 1 ? SG_LOADACTION_CLEAR : SG_LOADACTION_LOAD;
+        color.clear_value = {0.f, 0.f, 0.f, 1.f};
+        color.store_action = SG_STOREACTION_STORE;
+        pass.attachments = aa_history_.passAttachments();
+        pass.label = "progressive_aa_pass";
+        sg_begin_pass(&pass);
+        draw_composite(frame.sample);
+        sg_end_pass();
+    }
 
     // Render the composite + ImGui into the persistent present-cache target
     // rather than straight to the swapchain, then blit the cache into the
@@ -2013,9 +2042,11 @@ void App::Impl::render() {
     cache_pass.attachments = present_cache_.passAttachments();
     cache_pass.label = "present_cache_pass";
     sg_begin_pass(&cache_pass);
-    composite.draw(scene_rt, composite_ao_target, ao_pass, quality, camera.near_plane,
-                   camera.far_plane, scene_renderer.iblPrefilterView(),
-                   scene_renderer.iblCubeSampler(), inv_view_proj, camera.eye());
+    if (frame.use_history) {
+        blit_pass_.draw(aa_history_.color_texture_view);
+    } else {
+        draw_composite();
+    }
     ImGui_ImplSokol_Render();
     sg_end_pass();
     // Present-cache pass GPU cost: the fullscreen composite (tonemap + FXAA at
@@ -2034,9 +2065,7 @@ void App::Impl::render() {
         export_pass.attachments = exporter_.outTarget().passAttachments();
         export_pass.label = "export_pass";
         sg_begin_pass(&export_pass);
-        composite.draw(scene_rt, composite_ao_target, ao_pass, quality, camera.near_plane,
-                       camera.far_plane, scene_renderer.iblPrefilterView(),
-                       scene_renderer.iblCubeSampler(), inv_view_proj, camera.eye());
+        draw_composite();
         sg_end_pass();
         gpu_pass_timer_.stamp("export");
     }
@@ -2064,9 +2093,7 @@ void App::Impl::render() {
         grab_pass.attachments = bench_grab_rt_.passAttachments();
         grab_pass.label = "bench_grab_pass";
         sg_begin_pass(&grab_pass);
-        composite.draw(scene_rt, composite_ao_target, ao_pass, quality, camera.near_plane,
-                       camera.far_plane, scene_renderer.iblPrefilterView(),
-                       scene_renderer.iblCubeSampler(), inv_view_proj, camera.eye());
+        draw_composite();
         sg_end_pass();
         bench_capture_issued_ = true;
     }
@@ -2930,7 +2957,7 @@ void App::Impl::onFrame() {
 
     // Focused idle frame-rate cap. Once nothing is actively changing, the only
     // per-frame work is the cheap composite + ImGui — the scene is cached and
-    // rendered on demand (see render_scene below) — so vsync is overkill. Cap to
+    // rendered on demand — so vsync is overkill. Cap to
     // a low rate to trim idle power while keeping the UI live (and self-updating,
     // so there's no stale-frame risk). Recent input, running jobs, a pending
     // rebake, auto-orbit, a file-drag, and live toasts all bypass the cap so
@@ -2955,7 +2982,7 @@ void App::Impl::onFrame() {
         // (nothing expires them); the host camera animation does need it.
         const bool full_rate =
             input_recent || jobsRunning() || ibl_baker_.dirty(ibl_settings) || cfg.auto_orbit ||
-            drag_hover || pending_gesture ||
+            drag_hover || pending_gesture || progressive_aa_.pending() ||
             (cfg.presentation != PresentationMode::Surface && notifications.hasActiveToasts()) ||
             camera_transition_.active();
         if (!full_rate && last_time != 0 &&
@@ -3118,22 +3145,22 @@ void App::Impl::onFrame() {
     ui_actions.demo_events = [this]() { openEvents(demoEvents()); };
     ui_actions.clear_events = [this]() { clearEvents(); };
     ui_actions.frame_event = [this]() { frameEvent(); };
-    ui_actions.event_style_changed = [this]() { last_scene_change = stm_now(); };
+    ui_actions.event_style_changed = [this]() { ++scene_revision_; };
     ui_actions.event_visibility_changed = [this]() {
         events.clearHiddenSelection();
         outlines_dirty = true;
-        last_scene_change = stm_now();
+        ++scene_revision_;
     };
     ui_actions.clear_event_selection = [this]() {
         events.select(std::nullopt);
         outlines_dirty = true;
-        last_scene_change = stm_now();
+        ++scene_revision_;
     };
     ui_actions.select_event = [this](std::size_t index, float scale) { selectEvent(index, scale); };
     ui_actions.select_event_row = [this](std::size_t layer, std::size_t row) {
         events.select(EventSelection{layer, row});
         outlines_dirty = true;
-        last_scene_change = stm_now();
+        ++scene_revision_;
     };
     ui_actions.open_events = [this](std::string_view key, std::string_view format, double scale) {
         try {
@@ -3332,6 +3359,7 @@ void App::Impl::onCleanup() {
     composite.release();
     blit_pass_.release();
     present_cache_.destroy();
+    aa_history_.destroy();
     ao_denoise_pass.release();
     ao_pass.release();
     ao_rt.destroy();

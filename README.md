@@ -68,7 +68,8 @@ versus what's on the roadmap.
   - GTAO screen-space ambient occlusion, with selectable quality presets
   - Nishita single-scattering atmospheric sky (real Rayleigh + Mie, a real
     sun disc) baked into the IBL pipeline, plus a visible background dome
-  - FXAA 3.11 console-quality antialiasing
+  - FXAA 3.11 antialiasing with adjustable edge search and subpixel blending
+  - Progressive antialiasing for still views, with up to 32 samples
   - Dynamic, GPU-load-adaptive render scale with a power-saving idle
     profile — renders on demand and caps the idle frame rate
   - Live ImPlot performance graphs in the debug panel
@@ -352,6 +353,31 @@ The repo ships a real detector fixture — the Open Data Detector — ready to c
 just odd    # full ODD → glb (see the Justfile for single-stave recipes too)
 build/RelWithDebInfo/nodehammer viewer open
 ```
+
+### Progressive antialiasing
+
+Open **View > Render Quality > progressive AA** to smooth thin detector layers
+and edges. The viewer saves the sample count. Start with **8** (the default),
+try **16–32** for dense geometry, or set **1** to turn it off.
+
+While you move, the viewer renders one sample per frame. After the view has
+been still for 0.2 seconds, it averages one new sample per frame and keeps
+the finished image until the view changes. Higher counts take longer to
+finish and use the same amount of GPU memory. FXAA works independently.
+Debug views and benchmarks bypass progressive AA. PNG exports use their own
+supersampling settings.
+
+### Calorimeter reflections
+
+If thin layers shimmer as you orbit, enable **PBR / IBL** and open
+**View > Render Quality > stack prefilter (AA)**. Try **calorimeter filter**
+at **0.5**. At **0** (the default), each layer keeps its metallic response.
+At **1**, layers too small to resolve take on the matte finish of the
+distant hull. The viewer saves this setting.
+
+The filter applies to merged stacks tagged with `average_material_stack = true`,
+such as the [ODD calorimeter staves](fixtures/configs/odd/calorimeters.toml).
+It leaves individually resolved layers and untagged meshes unchanged.
 
 ### Event display
 

@@ -181,19 +181,15 @@ void OutlineRenderer::ensurePipeline(sg_pixel_format color_format, bool xray) {
     xray_ = xray;
 }
 
-void OutlineRenderer::render(const Camera &camera, std::uint32_t width, std::uint32_t height,
-                             sg_pixel_format color_format, const Config &cfg, bool xray,
-                             float pixel_scale) {
+void OutlineRenderer::render(const Camera &camera, const glm::mat4 &view_proj, std::uint32_t width,
+                             std::uint32_t height, sg_pixel_format color_format, const Config &cfg,
+                             bool xray, float pixel_scale) {
     if (draws_.empty() || !width || !height) {
         return;
     }
     ensurePipeline(color_format, xray);
     sg_apply_pipeline(pipeline_);
-    const auto backend = sg_query_backend();
-    const bool gl = backend == SG_BACKEND_GLCORE || backend == SG_BACKEND_GLES3;
     const bool perspective = camera.projection == ProjectionMode::Perspective;
-    const float aspect = static_cast<float>(width) / static_cast<float>(height);
-    const auto view_proj = camera.proj(aspect, gl, useReversedZ()) * camera.view();
     const auto eye = perspective ? camera.eye() : camera.eye() - camera.target;
     outline_vs_params_t vs{};
     std::memcpy(vs.view_proj, glm::value_ptr(view_proj), sizeof(vs.view_proj));

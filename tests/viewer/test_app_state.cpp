@@ -4,6 +4,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <glm/gtc/constants.hpp>
 
+#include <string_view>
+
 using namespace nodehammer::viewer;
 
 TEST_CASE("published archives keep independent viewer settings on a shared origin") {
@@ -177,10 +179,12 @@ TEST_CASE("render quality state round-trips through TOML") {
     quality.enable_material_prefilter = false;
     quality.material_prefilter_scale = 1.7f;
     quality.material_prefilter_band = 4.2f;
+    quality.material_prefilter_metallic = 0.65f;
     quality.lod_hull_enable = true;
     quality.lod_hull_force = true;
     quality.lod_hull_screen_px = 96.f;
     quality.lod_hull_band_px = 12.f;
+    quality.progressive_aa_samples = 13;
     quality.enable_fxaa = false;
     quality.fxaa_subpix = 0.5f;
     quality.fxaa_edge_threshold = 0.2f;
@@ -217,10 +221,12 @@ TEST_CASE("render quality state round-trips through TOML") {
     CHECK(parsed->enable_material_prefilter == quality.enable_material_prefilter);
     CHECK(parsed->material_prefilter_scale == quality.material_prefilter_scale);
     CHECK(parsed->material_prefilter_band == quality.material_prefilter_band);
+    CHECK(parsed->material_prefilter_metallic == quality.material_prefilter_metallic);
     CHECK(parsed->lod_hull_enable == quality.lod_hull_enable);
     CHECK(parsed->lod_hull_force == quality.lod_hull_force);
     CHECK(parsed->lod_hull_screen_px == quality.lod_hull_screen_px);
     CHECK(parsed->lod_hull_band_px == quality.lod_hull_band_px);
+    CHECK(parsed->progressive_aa_samples == quality.progressive_aa_samples);
     CHECK(parsed->enable_fxaa == quality.enable_fxaa);
     CHECK(parsed->fxaa_subpix == quality.fxaa_subpix);
     CHECK(parsed->fxaa_edge_threshold == quality.fxaa_edge_threshold);
@@ -240,6 +246,34 @@ TEST_CASE("render quality state round-trips through TOML") {
     CHECK(parsed->contrast == quality.contrast);
     CHECK(parsed->saturation == quality.saturation);
     CHECK(parsed->enable_background == quality.enable_background);
+}
+
+TEST_CASE("calorimeter filter strength defaults to off and stays within the slider range") {
+    const auto check = [](std::string_view toml, float expected) {
+        CAPTURE(toml);
+        const auto quality = renderQualityStateFromToml(toml);
+        REQUIRE(quality.has_value());
+        CHECK(quality->material_prefilter_metallic == expected);
+    };
+    check("[render]\nenable_material_prefilter = true", 0.0f);
+    check("[render]\nmaterial_prefilter_metallic = nan", 0.0f);
+    check("[render]\nmaterial_prefilter_metallic = -0.25", 0.0f);
+    check("[render]\nmaterial_prefilter_metallic = 1.25", 1.0f);
+}
+
+TEST_CASE("progressive AA defaults to eight samples and stays within the slider range") {
+    const auto check = [](std::string_view toml, int expected) {
+        CAPTURE(toml);
+        const auto quality = renderQualityStateFromToml(toml);
+        REQUIRE(quality.has_value());
+        CHECK(quality->progressive_aa_samples == expected);
+    };
+    check("[render]\nenable_fxaa = false", 8);
+    check("[render]\nprogressive_aa_samples = 2.5", 8);
+    check("[render]\nprogressive_aa_samples = -1", 1);
+    check("[render]\nprogressive_aa_samples = 1", 1);
+    check("[render]\nprogressive_aa_samples = 4294967296",
+          RenderQualitySettings::kMaxProgressiveSamples);
 }
 
 TEST_CASE("invalid render quality state TOML is rejected") {

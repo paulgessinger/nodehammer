@@ -91,7 +91,8 @@ glm::vec3 Camera::eye() const {
 
 glm::mat4 Camera::view() const { return glm::lookAt(eye(), target, glm::vec3{0.f, 1.f, 0.f}); }
 
-glm::mat4 Camera::proj(float aspect, bool homogeneous_depth, bool reversed_z) const {
+glm::mat4 Camera::proj(float aspect, bool homogeneous_depth, bool reversed_z,
+                       glm::vec2 offset_ndc) const {
     const float f = glm::radians(fov_deg);
     glm::mat4 p(1.f);
     if (projection == ProjectionMode::Orthographic) {
@@ -121,6 +122,11 @@ glm::mat4 Camera::proj(float aspect, bool homogeneous_depth, bool reversed_z) co
             flip[3][2] = 1.f;
         }
         p = flip * p;
+    }
+    // Add offset * clip.w to clip.xy, including orthographic projections.
+    for (int col = 2; col < 4; ++col) {
+        p[col][0] += offset_ndc.x * p[col][3];
+        p[col][1] += offset_ndc.y * p[col][3];
     }
     return p;
 }

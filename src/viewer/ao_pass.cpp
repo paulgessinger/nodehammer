@@ -135,7 +135,7 @@ void AoPass::release() {
 }
 
 void AoPass::draw(const SceneRenderTarget &scene_rt, const Camera &camera, uint32_t target_w,
-                  uint32_t target_h, const RenderQualitySettings &quality) {
+                  uint32_t target_h, const RenderQualitySettings &quality, glm::vec2 offset_ndc) {
     if (!initialized_ || pipeline_.id == SG_INVALID_ID || target_w == 0 || target_h == 0 ||
         scene_rt.depth.id == SG_INVALID_ID) {
         return;
@@ -156,7 +156,8 @@ void AoPass::draw(const SceneRenderTarget &scene_rt, const Camera &camera, uint3
     // skips the depth multiply.
     const float fov_rad = camera.fov_deg * 0.017453292519943295f; // π/180
     const float tan_half = std::tan(fov_rad * 0.5f);
-    const float aspect = static_cast<float>(target_w) / static_cast<float>(target_h);
+    // Match the camera projection even when the AO target is downscaled and rounded.
+    const float aspect = static_cast<float>(scene_rt.width) / static_cast<float>(scene_rt.height);
     const bool is_perspective = camera.projection == ProjectionMode::Perspective;
 
     ao_ao_params_block_t params{};
@@ -171,8 +172,8 @@ void AoPass::draw(const SceneRenderTarget &scene_rt, const Camera &camera, uint3
         params.inv_proj[0] = half_width;
         params.inv_proj[1] = half_height;
     }
-    params.inv_proj[2] = 0.0f;
-    params.inv_proj[3] = 0.0f;
+    params.inv_proj[2] = offset_ndc.x;
+    params.inv_proj[3] = sg_query_features().origin_top_left ? -offset_ndc.y : offset_ndc.y;
 
     // Same convention as composite's depth_params: 0=normalZ, 1=reversedZ,
     // 2=logZ. Mutually exclusive; useLogDepth() takes priority on GLES3.
