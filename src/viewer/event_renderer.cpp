@@ -190,10 +190,11 @@ void EventRenderer::ensurePipeline(sg_pixel_format color_format) {
     color_format_ = color_format;
 }
 
-void EventRenderer::render(const EventRenderData &data, const Camera &camera, std::uint32_t width,
-                           std::uint32_t height, sg_pixel_format color_format, const Config &cfg) {
+void EventRenderer::render(const EventRenderData &data, const Camera &camera,
+                           const glm::mat4 &view_proj, sg_pixel_format color_format,
+                           const Config &cfg) {
     stats_ = {};
-    if (draws_.empty() || width == 0 || height == 0) {
+    if (draws_.empty()) {
         return;
     }
     ensurePipeline(color_format);
@@ -208,10 +209,6 @@ void EventRenderer::render(const EventRenderData &data, const Camera &camera, st
     fs.cut_end[1] = wedge.end.y;
     sg_apply_uniforms(UB_event_fs_params, SG_RANGE(fs));
 
-    const auto backend = sg_query_backend();
-    const bool gl = backend == SG_BACKEND_GLCORE || backend == SG_BACKEND_GLES3;
-    const float aspect = static_cast<float>(width) / static_cast<float>(height);
-    const auto view_proj = camera.proj(aspect, gl, useReversedZ()) * camera.view();
     event_vs_params_t vs{};
     std::memcpy(vs.view_proj, glm::value_ptr(view_proj), sizeof(vs.view_proj));
     vs.depth_params[0] =

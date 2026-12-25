@@ -53,7 +53,7 @@ enum class FxaaQualityPreset : int {
 
 /// Visible backdrop painted on pixels where no scene geometry wrote depth.
 ///   Sky   = sample the IBL prefilter cubemap along the view ray (tonemapped)
-///   Solid = constant display-space RGB color (`background_color`), applied
+///   Solid = constant display-space RGB color, applied
 ///           directly after tonemapping so pure white stays #FFFFFF regardless
 ///           of exposure/tonemap/AO while metallic IBL reflections stay active.
 enum class BackgroundMode : int {
@@ -69,6 +69,7 @@ inline constexpr std::array<float, 3> kDefaultSolidBackgroundColor{0.125f, 0.157
 struct BackgroundSpec {
     BackgroundMode mode{BackgroundMode::Sky};
     std::array<float, 3> color{kDefaultSolidBackgroundColor};
+    bool operator==(const BackgroundSpec &) const = default;
 };
 
 /// Parse `"sky"`, `"white"`, `"black"`, `"dark"`/`"gray"`/`"grey"`, or a 6-digit
@@ -91,8 +92,8 @@ struct RenderQualitySettings {
     /// `render_scale_min` while the camera is moving and jumps up to
     /// `render_scale_max` once it settles — trading transient sharpness for a
     /// steady framerate during interaction, then a high-fidelity still. Paired
-    /// with `pause_when_static`, the expensive settled frame renders once and is
-    /// cached. When off, the static `render_scale` above is used throughout.
+    /// with `pause_when_static`, the settled view is cached after refinement.
+    /// When off, the static `render_scale` above is used throughout.
     bool dynamic_render_scale{false};
     /// When dynamic scaling is on, run a closed-loop controller while the camera
     /// moves: hold the highest scale in [render_scale_min, render_scale_max]
@@ -113,8 +114,9 @@ struct RenderQualitySettings {
     /// which reads as flicker.
     float render_scale_max{4.0f};
     /// Memory budget (in MB) for the resolution-scaling offscreen targets: the
-    /// scene color + depth, plus the two AO targets (at ao_resolution_scale² of
-    /// the scene area) when AO is on. The effective maximum render scale is
+    /// scene color + depth, the AO targets (at ao_resolution_scale² of the
+    /// scene area) and a window-sized progressive AA image when enabled.
+    /// The effective maximum render scale is
     /// lowered so these targets fit the budget — this keeps a large window times
     /// a high `render_scale_max` (up to 4x = 16x the pixels) from OOMing
     /// memory-constrained backends (WebGL/WebGPU, mobile, integrated GPUs). The
@@ -131,11 +133,12 @@ struct RenderQualitySettings {
     /// display's vsync rate; on a high-refresh panel (120Hz+) this skips frames
     /// to hold the visible rate at ~60. Off = render at the full refresh rate.
     bool cap_fps{false};
-    /// Render the scene on demand. The cheap composite + ImGui run on every
+    /// Render the scene on demand. Progressive AA always holds the final
+    /// average once complete. The cheap composite or blit and ImGui run on every
     /// frame the loop ticks, so the UI stays live (hover, panels, graphs), but
     /// the expensive scene + AO passes only re-run when the view actually
     /// changes (camera, a held widget such as the wedge cut, a build/bake job)
-    /// plus a short settle window so AO and the dynamic-scale jump converge.
+    /// plus a settle window for AO, dynamic scale and progressive AA.
     /// Moving the cursor or working the panels reuses the cached scene instead
     /// of re-rendering geometry. On top of that, when nothing is changing the
     /// loop caps to a low idle rate (~12 Hz) to trim power — full refresh
@@ -167,6 +170,11 @@ struct RenderQualitySettings {
     /// material_prefilter_scale, which only moves *where* the transition
     /// starts, not how wide it is.
     float material_prefilter_band{3.0f};
+    /// PBR only. As layers become too small to resolve, reduce metallic
+    /// reflections with the same blend used for stack color and roughness.
+    /// 0 preserves each layer's metallic factor. At 1 a fully filtered stack
+    /// matches the matte hull material.
+    float material_prefilter_metallic{0.0f};
     /// Per-distance hull LOD: merged stacks (with an LOD proxy) pick between
     /// their detailed slabs and the coarse convex-hull proxy per instance by
     /// projected screen size, screen-door cross-fading through a transition
@@ -182,6 +190,10 @@ struct RenderQualitySettings {
     float lod_hull_screen_px{64.f};
     /// Half-width (px) of the cross-fade band around lod_hull_screen_px.
     float lod_hull_band_px{24.f};
+    static constexpr int kMaxProgressiveSamples = 32;
+    /// Number of subpixel samples to average when the view is stationary.
+    /// One sample disables progressive AA.
+    int progressive_aa_samples{8};
     bool enable_fxaa{true};
     /// FXAA (PC-quality variant) tunables. Only consulted when enable_fxaa.
     /// Sub-pixel aliasing removal: blends the pixel toward the local 3×3
@@ -242,12 +254,31 @@ struct RenderQualitySettings {
     float contrast{1.9f};
     float saturation{1.0f};
 
-    /// Visible backdrop for pixels without geometry (depth = clear value).
-    /// `Sky` samples the IBL prefilter cubemap; `Solid` paints
-    /// `background_color` verbatim (bypassing exposure/look/tonemap).
-    BackgroundMode background_mode{BackgroundMode::Sky};
-    /// Display-space RGB `[0, 1]` used when `background_mode == BackgroundMode::Solid`.
-    std::array<float, 3> background_color{kDefaultSolidBackgroundColor};
+    /// Only the user's chosen background belongs in the shared render profile.
+    BackgroundSpec background;
+    std::optional<BackgroundSpec> background_override;
+
+    [[nodiscard]] BackgroundSpec visibleBackground() const {
+        return background_override.value_or(background);
+    }
+
+    struct Fxaa {
+        bool enabled;
+        float subpix;
+    };
+
+    /// Direct draws (including navigation and exports) use the configured FXAA.
+    /// A single opposite pair, with or without a center sample, covers only
+    /// one diagonal. Keep some smoothing there. With two or more pairs, let
+    /// the coverage average resolve thin features without filtering them twice.
+    [[nodiscard]] Fxaa compositeFxaa(bool accumulating) const {
+        if (!accumulating) {
+            return {enable_fxaa, fxaa_subpix};
+        }
+        return {enable_fxaa && progressive_aa_samples < 4, 0.5f * fxaa_subpix};
+    }
+
+    bool operator==(const RenderQualitySettings &) const = default;
 };
 
 } // namespace nodehammer::viewer

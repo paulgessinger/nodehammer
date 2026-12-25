@@ -4,6 +4,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <glm/gtc/constants.hpp>
 
+#include <string_view>
+
 using namespace nodehammer::viewer;
 
 TEST_CASE("published archives keep independent viewer settings on a shared origin") {
@@ -177,10 +179,12 @@ TEST_CASE("render quality state round-trips through TOML") {
     quality.enable_material_prefilter = false;
     quality.material_prefilter_scale = 1.7f;
     quality.material_prefilter_band = 4.2f;
+    quality.material_prefilter_metallic = 0.65f;
     quality.lod_hull_enable = true;
     quality.lod_hull_force = true;
     quality.lod_hull_screen_px = 96.f;
     quality.lod_hull_band_px = 12.f;
+    quality.progressive_aa_samples = 13;
     quality.enable_fxaa = false;
     quality.fxaa_subpix = 0.5f;
     quality.fxaa_edge_threshold = 0.2f;
@@ -199,8 +203,8 @@ TEST_CASE("render quality state round-trips through TOML") {
     quality.tonemap_mode = TonemapMode::Reinhard;
     quality.contrast = 1.3f;
     quality.saturation = 0.8f;
-    quality.background_mode = BackgroundMode::Solid;
-    quality.background_color = {1.0f, 0.5f, 0.25f};
+    quality.background.mode = BackgroundMode::Solid;
+    quality.background.color = {1.0f, 0.5f, 0.25f};
 
     auto parsed = renderQualityStateFromToml(renderQualityStateToToml(quality));
     REQUIRE(parsed.has_value());
@@ -218,10 +222,12 @@ TEST_CASE("render quality state round-trips through TOML") {
     CHECK(parsed->enable_material_prefilter == quality.enable_material_prefilter);
     CHECK(parsed->material_prefilter_scale == quality.material_prefilter_scale);
     CHECK(parsed->material_prefilter_band == quality.material_prefilter_band);
+    CHECK(parsed->material_prefilter_metallic == quality.material_prefilter_metallic);
     CHECK(parsed->lod_hull_enable == quality.lod_hull_enable);
     CHECK(parsed->lod_hull_force == quality.lod_hull_force);
     CHECK(parsed->lod_hull_screen_px == quality.lod_hull_screen_px);
     CHECK(parsed->lod_hull_band_px == quality.lod_hull_band_px);
+    CHECK(parsed->progressive_aa_samples == quality.progressive_aa_samples);
     CHECK(parsed->enable_fxaa == quality.enable_fxaa);
     CHECK(parsed->fxaa_subpix == quality.fxaa_subpix);
     CHECK(parsed->fxaa_edge_threshold == quality.fxaa_edge_threshold);
@@ -240,20 +246,35 @@ TEST_CASE("render quality state round-trips through TOML") {
     CHECK(parsed->tonemap_mode == quality.tonemap_mode);
     CHECK(parsed->contrast == quality.contrast);
     CHECK(parsed->saturation == quality.saturation);
-    CHECK(parsed->background_mode == quality.background_mode);
-    CHECK(parsed->background_color.at(0) == Catch::Approx(quality.background_color.at(0)));
-    CHECK(parsed->background_color.at(1) == Catch::Approx(quality.background_color.at(1)));
-    CHECK(parsed->background_color.at(2) == Catch::Approx(quality.background_color.at(2)));
+    CHECK(parsed->background.mode == quality.background.mode);
+    CHECK(parsed->background.color.at(0) == Catch::Approx(quality.background.color.at(0)));
+    CHECK(parsed->background.color.at(1) == Catch::Approx(quality.background.color.at(1)));
+    CHECK(parsed->background.color.at(2) == Catch::Approx(quality.background.color.at(2)));
+}
+
+TEST_CASE("Temporary backgrounds survive rendering without changing the saved profile") {
+    RenderQualitySettings quality;
+    quality.background = parseBackgroundSpec("#3a7bc8").value();
+    quality.background_override = parseBackgroundSpec("white");
+    CHECK(quality.visibleBackground() == parseBackgroundSpec("white").value());
+    const auto restored = renderQualityStateFromToml(renderQualityStateToToml(quality));
+    REQUIRE(restored);
+    CHECK_FALSE(restored->background_override);
+    CHECK(restored->visibleBackground() == quality.background);
+    quality.background_override = parseBackgroundSpec("sky");
+    CHECK(quality.visibleBackground().mode == BackgroundMode::Sky);
+    quality.background_override.reset();
+    CHECK(quality.visibleBackground() == restored->visibleBackground());
 }
 
 TEST_CASE("legacy enable_background TOML maps to BackgroundMode") {
     auto solid = renderQualityStateFromToml("[render]\nenable_background = false\n");
     REQUIRE(solid.has_value());
-    CHECK(solid->background_mode == BackgroundMode::Solid);
+    CHECK(solid->background.mode == BackgroundMode::Solid);
 
     auto sky = renderQualityStateFromToml("[render]\nenable_background = true\n");
     REQUIRE(sky.has_value());
-    CHECK(sky->background_mode == BackgroundMode::Sky);
+    CHECK(sky->background.mode == BackgroundMode::Sky);
 }
 
 TEST_CASE("parseBackgroundSpec and formatBackgroundSpec handle named and hex values") {
@@ -297,6 +318,34 @@ TEST_CASE("parseBackgroundSpec and formatBackgroundSpec handle named and hex val
     CHECK_FALSE(parseBackgroundSpec("#fff").has_value());
     CHECK_FALSE(parseBackgroundSpec("#gggggg").has_value());
     CHECK_FALSE(parseBackgroundSpec("chartreuse").has_value());
+}
+
+TEST_CASE("calorimeter filter strength defaults to off and stays within the slider range") {
+    const auto check = [](std::string_view toml, float expected) {
+        CAPTURE(toml);
+        const auto quality = renderQualityStateFromToml(toml);
+        REQUIRE(quality.has_value());
+        CHECK(quality->material_prefilter_metallic == expected);
+    };
+    check("[render]\nenable_material_prefilter = true", 0.0f);
+    check("[render]\nmaterial_prefilter_metallic = nan", 0.0f);
+    check("[render]\nmaterial_prefilter_metallic = -0.25", 0.0f);
+    check("[render]\nmaterial_prefilter_metallic = 1.25", 1.0f);
+}
+
+TEST_CASE("progressive AA defaults to eight samples and stays within the slider range") {
+    const auto check = [](std::string_view toml, int expected) {
+        CAPTURE(toml);
+        const auto quality = renderQualityStateFromToml(toml);
+        REQUIRE(quality.has_value());
+        CHECK(quality->progressive_aa_samples == expected);
+    };
+    check("[render]\nenable_fxaa = false", 8);
+    check("[render]\nprogressive_aa_samples = 2.5", 8);
+    check("[render]\nprogressive_aa_samples = -1", 1);
+    check("[render]\nprogressive_aa_samples = 1", 1);
+    check("[render]\nprogressive_aa_samples = 4294967296",
+          RenderQualitySettings::kMaxProgressiveSamples);
 }
 
 TEST_CASE("invalid render quality state TOML is rejected") {

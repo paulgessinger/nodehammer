@@ -718,8 +718,8 @@ void SceneRenderer::clearScene() {
     impl_->destroyGpu();
 }
 
-void SceneRenderer::render(const Camera &camera, uint32_t fb_width, uint32_t fb_height,
-                           RenderFlags flags) {
+void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t fb_width,
+                           uint32_t fb_height, RenderFlags flags) {
     impl_->last_stats = {};
     if (impl_->groups.empty() || impl_->pipeline_no_cull.id == SG_INVALID_ID ||
         impl_->pipeline_back_cull.id == SG_INVALID_ID) {
@@ -731,19 +731,7 @@ void SceneRenderer::render(const Camera &camera, uint32_t fb_width, uint32_t fb_
 
     (void)flags.wireframe; // wireframe also pipeline-state; same future work.
 
-    // sokol_gfx is depth-range-agnostic at the API level — view_proj must
-    // be built for the active backend's clip-space convention. Pass the
-    // homogeneous-depth flag to camera::proj based on the backend so GL/GLES
-    // get [-1,1] z and Metal/D3D/WebGPU get [0,1] z.
-    const sg_backend backend = sg_query_backend();
-    const bool homogeneous_depth = (backend == SG_BACKEND_GLCORE) || (backend == SG_BACKEND_GLES3);
-    const float aspect = static_cast<float>(fb_width) / static_cast<float>(fb_height);
     const glm::mat4 view = camera.view();
-    // Projection convention must match the pipeline's depth.compare and the
-    // pass action's depth.clear_value (see useReversedZ for why GLES3
-    // diverges from the other backends).
-    const bool reversed_z = useReversedZ();
-    const glm::mat4 proj = camera.proj(aspect, homogeneous_depth, reversed_z);
     const glm::mat4 view_proj = proj * view;
     const auto planes = frustumPlanes(view_proj);
 
@@ -1003,6 +991,7 @@ void SceneRenderer::render(const Camera &camera, uint32_t fb_width, uint32_t fb_
                     sizeof(fs_params.cut_start));
         std::memcpy(fs_params.cut_end, glm::value_ptr(cut_end_vec), sizeof(fs_params.cut_end));
         std::memcpy(fs_params.material_mr, glm::value_ptr(gmat.mr), sizeof(fs_params.material_mr));
+        fs_params.material_mr[2] = flags.material_prefilter_metallic;
         const float prefilter_max_lod =
             std::max(0.f, static_cast<float>(impl_->ibl.prefilter_mip_count - 1));
         const glm::vec4 mode_flags{flags.enable_pbr ? 1.f : 0.f, prefilter_max_lod,

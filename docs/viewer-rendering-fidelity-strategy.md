@@ -24,7 +24,7 @@ is preserved end-to-end; ImGui still renders in the swapchain pass.
 `src/viewer/ui/view_panel.cpp`). Live: `debug_view`, `enable_fxaa`,
 `enable_hdr`, `enable_tonemap`, `exposure_stops`, `tonemap_mode`
 (ACES/Reinhard/AgX), `enable_ao`, `ao_intensity`, `ao_radius`,
-`ao_thickness`, `enable_background`. Stubs (wired into the UI but
+`ao_thickness`, `background`. Stubs (wired into the UI but
 no-op): `render_scale`, `msaa_samples`, `ibl_quality`, `enable_bloom`.
 The View panel also exposes the tri-state cull override (`auto / force
 on / force off`) introduced in step 9, and a **Lighting** section with
@@ -41,7 +41,7 @@ scene-pass (offscreen color+depth)
   → swapchain-pass: composite (samples scene_color + scene_depth +
                                ao_map + IBL prefilter cubemap as the
                                background dome; AO multiply pre-tonemap;
-                               background dome on depth==clear pixels;
+                               sky or solid color on depth==clear pixels;
                                optional FXAA on the tonemapped color)
                   → ImGui
 ```
@@ -60,8 +60,8 @@ shared with the AO pass via sokol-shdc `@include` from
 `shaders/depth_helpers.glsl.h`. Color path runs FXAA 3.11
 console-quality, the AO multiply (gated by `enable_ao`), tonemap with
 ACES/Reinhard/AgX selectable per frame (gated by `enable_tonemap`;
-passthrough when off), and the background dome (gated by
-`enable_background`); all are short-circuited under depth-debug views.
+passthrough when off), and the selected sky or solid background.
+Depth-debug views bypass these controls.
 The background dome samples the IBL prefilter cubemap along a
 world-space view direction reconstructed from `inv(view_proj)` on
 pixels with depth equal to the clear value, so the on-screen sky
@@ -677,7 +677,9 @@ The reference uses a graduated dark background; ours used to be a flat
 clear color, which made the scene feel "cut out". **Landed in step 12**:
 the composite pass now samples the IBL prefilter cubemap as a
 fullscreen background on pixels with depth equal to the clear value,
-gated by `enable_background`.
+when `BackgroundMode::Sky` is active. Solid mode uses the chosen RGB
+color directly, bypassing exposure and tonemapping for those pixels.
+Lighting and reflections continue to use the IBL cubemap in either mode.
 
 Still optional, **not yet done**: decouple the *visible* background
 from the *lighting* environment so a user can light with a real HDRI

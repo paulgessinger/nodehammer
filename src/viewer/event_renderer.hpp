@@ -1,5 +1,6 @@
 #pragma once
 
+#include <glm/mat4x4.hpp>
 #include <sokol_gfx.h>
 
 #include <array>
@@ -27,8 +28,8 @@ class EventRenderer {
     /// Drop the event, keeping the meshes and pipeline for the next one.
     void clear();
     /// Visibility, color, energy thresholds and selection are live.
-    void render(const EventRenderData &data, const Camera &camera, std::uint32_t width,
-                std::uint32_t height, sg_pixel_format color_format, const Config &cfg);
+    void render(const EventRenderData &data, const Camera &camera, const glm::mat4 &view_proj,
+                sg_pixel_format color_format, const Config &cfg);
     /// Release all resources before sg_shutdown.
     void release();
 

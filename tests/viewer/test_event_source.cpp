@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <span>
 
 using namespace nodehammer;
 using namespace nodehammer::viewer;
@@ -51,10 +52,11 @@ TEST_CASE("Event source rejects unusable maps and incompatible options") {
 
 TEST_CASE("Event source demo carries distinct drawable events and linked measurements") {
     const auto source = demoEvents();
-    REQUIRE(source.events.size() == 2);
+    REQUIRE(source.events.size() == 3);
     CHECK(source.events.front().key() == "demo/1");
-    CHECK(source.events.back().key() == "demo/2");
-    for (const auto &scene : source.events) {
+    CHECK(source.events.at(1).key() == "demo/2");
+    CHECK(source.events.back().key() == "demo/sensors");
+    for (const auto &scene : std::span{source.events}.first(2)) {
         const auto data = prepareEvent(scene, {.world_scale = 0.1f});
         REQUIRE_FALSE(data.layers.empty());
         for (const auto &layer : data.layers) {
@@ -152,4 +154,45 @@ TEST_CASE("Event source switches retain layer preferences but clear selection") 
     view.select(std::nullopt);
     CHECK_FALSE(view.current.selection.has_value());
     CHECK(view.fields.empty());
+}
+
+TEST_CASE("Event tree labels identify source rows independent of display geometry or cuts") {
+    EventBuilder event{"tree"};
+    event.hits("H").add({.element = DetectorElementKey{"pixel", 9007199254740993ULL}});
+    auto cells = event.caloCells("C");
+    cells.add({.cellId = "unknown"});
+    cells.add({.energy = -2.5, .position = Vec3{0., 1., 2.}});
+    const auto data = prepareEvent(event.finish(), {.cell_cut = 4.f});
+    CHECK(eventRowLabel(data, {0, 0}) == "[0]  Element 9007199254740993");
+    CHECK(eventRowLabel(data, {1, 1}) == "[1]  -2.5 GeV");
+    CHECK(eventRowLabel(data, {1, 2}).empty());
+    CHECK(eventRowLabel(data, {2, 0}).empty());
+    CHECK(eventRowLabel({}, {0, 0}).empty());
+}
+
+TEST_CASE("Event tree exposes typed source collections without generating display geometry") {
+    EventBuilder event{"source"};
+    event.caloContributions("C").add({.energy = 5.});
+    event.missingEnergy("MET").add({.etx = 1., .ety = -2.});
+    event.muons("M").add({.pt = 3.});
+    event.electrons("E").add({.energy = 4.});
+    event.photons("P").add({.energy = 5.});
+    event.reconstructedParticles("R").add({.pdg = 211});
+    event.mcParticles("T").add({.pdg = 1000020040});
+    EventView view;
+    view.current = prepareEvent(event.finish());
+    REQUIRE(view.current.layers.size() == 7);
+    CHECK(view.current.instance_count == 0);
+    for (std::size_t i = 0; i < view.current.layers.size(); ++i) {
+        const auto &layer = view.current.layers[i];
+        CAPTURE(layer.name);
+        CHECK(layer.inspect_only);
+        CHECK(layer.batches.empty());
+        REQUIRE(layer.rows == 1);
+        CHECK_FALSE(eventRowLabel(view.current, {i, 0}).empty());
+        view.select(EventSelection{i, 0});
+        view.clearHiddenSelection();
+        REQUIRE_FALSE(view.fields.empty());
+    }
+    CHECK(view.fields.front().second == "1000020040");
 }

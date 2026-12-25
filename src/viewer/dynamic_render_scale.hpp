@@ -25,6 +25,8 @@ struct CameraSnapshot {
     float distance{0.f};
     float fov{0.f};
     ProjectionMode proj{ProjectionMode::Perspective};
+    float near_plane{0.f};
+    float far_plane{0.f};
 
     bool operator==(const CameraSnapshot &) const = default;
 };
@@ -42,6 +44,8 @@ struct CameraSnapshot {
 /// the backend's max texture size and the offscreen-target memory budget.
 class DynamicRenderScale {
   public:
+    static constexpr double kSettleDelaySeconds = 0.2;
+
     /// Everything `update()` needs beyond the quality settings + camera, all as
     /// plain data (no sokol / ImGui / clock calls) so the controller is
     /// deterministic and testable.
@@ -63,6 +67,9 @@ class DynamicRenderScale {
         /// settings. Folded into the memory-budget clamp here; pass 0 to skip
         /// the clamp.
         float bytes_per_scene_px{0.f};
+        /// Progressive AA uses a single window-sized image at any render scale.
+        /// Zero when the current frame cannot use progressive AA.
+        float bytes_per_history_px{0.f};
     };
 
     /// Compute the render scale for this frame and advance the internal
@@ -80,6 +87,9 @@ class DynamicRenderScale {
     /// idle logic on it (the former render()-local `interacting`).
     [[nodiscard]] bool interacting() const { return interacting_; }
 
+    /// False when there is no room for history alongside the minimum scene.
+    [[nodiscard]] bool historyFits() const { return history_fits_; }
+
   private:
     // Formerly the App::Impl `dyn_*` members (defaults preserved verbatim).
     float scale_{1.0f};
@@ -90,6 +100,7 @@ class DynamicRenderScale {
     double climb_lock_sec_{0.0};
     double last_scale_change_sec_{0.0};
     bool interacting_{false};
+    bool history_fits_{false};
     CameraSnapshot prev_{};
 };
 

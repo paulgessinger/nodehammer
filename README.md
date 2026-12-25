@@ -68,7 +68,8 @@ versus what's on the roadmap.
   - GTAO screen-space ambient occlusion, with selectable quality presets
   - Nishita single-scattering atmospheric sky (real Rayleigh + Mie, a real
     sun disc) baked into the IBL pipeline, plus a visible background dome
-  - FXAA 3.11 console-quality antialiasing
+  - FXAA 3.11 antialiasing with adjustable edge search and subpixel blending
+  - Progressive antialiasing for still views, with up to 32 samples
   - Dynamic, GPU-load-adaptive render scale with a power-saving idle
     profile — renders on demand and caps the idle frame rate
   - Live ImPlot performance graphs in the debug panel
@@ -352,6 +353,50 @@ The repo ships a real detector fixture — the Open Data Detector — ready to c
 just odd    # full ODD → glb (see the Justfile for single-stave recipes too)
 build/RelWithDebInfo/nodehammer viewer open
 ```
+
+### Viewer background
+
+Use **View > Render Quality > background** to select the sky or a solid color.
+For a white figure, pass `--background white` to `viewer shot`. The same
+option works with `open` and `bench`. Choose `sky`, `white`, `black`, `dark`
+or a six-digit RGB value such as `3a7bc8`.
+
+A published viewer accepts `?background=3a7bc8`. A project can set
+`background = "white"` in the `[view]` section of `nodehammer.toml`.
+CLI and URL choices take precedence over the project. These choices leave
+the saved background preference intact. Events start with a dark backdrop
+unless a background was specified. Toggle **Dark background** in **Events**
+to switch back and forth.
+
+### Progressive antialiasing
+
+Open **View > Render Quality > progressive AA** to smooth thin detector layers
+and edges. The viewer saves the sample count. Start with **8** (the default),
+try **16–32** for dense geometry, or set **1** to turn it off.
+
+While you move, the viewer renders one sample per frame. After 0.2 seconds
+of stillness, the default setting redraws the scene **eight times**, once
+per frame. The viewer averages those new samples and keeps the result until
+the view changes. Higher counts take longer and use the same amount of GPU
+memory. Samples span one scene pixel below 1× render scale and one output
+pixel at 1× and above.
+
+If enabled, FXAA runs normally during navigation and when progressive AA is
+off. For stills, the viewer halves FXAA subpixel blending at 2–3 samples and
+skips FXAA at 4 or more to keep fine details sharp. Debug views and benchmarks
+bypass progressive AA. PNG exports use their own antialiasing settings.
+
+### Calorimeter reflections
+
+If thin layers shimmer as you orbit, enable **PBR / IBL** and open
+**View > Render Quality > stack prefilter (AA)**. Try **calorimeter filter**
+at **0.5**. At **0** (the default), each layer keeps its metallic response.
+At **1**, layers too small to resolve take on the matte finish of the
+distant hull. The viewer saves this setting.
+
+The filter applies to merged stacks tagged with `average_material_stack = true`,
+such as the [ODD calorimeter staves](fixtures/configs/odd/calorimeters.toml).
+It leaves individually resolved layers and untagged meshes unchanged.
 
 ### Event display
 

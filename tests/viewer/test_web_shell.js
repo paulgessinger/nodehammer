@@ -37,11 +37,18 @@ async function viewerOptions(query, defaults = {}) {
     return options;
 }
 
-test('embed passes the committed cut and culling settings to Wasm', async () => {
+test('embed passes the committed cut, culling and background settings to Wasm', async () => {
     const options = await viewerOptions('?embed=1&booleanCut=1&cutStart=45&cutEnd=90&cull=force-on&background=white');
     assert.deepEqual(options, {
         embed: true, booleanCut: true, cutStart: 45, cutEnd: 90, cull: 'force-on', background: 'white',
     });
+});
+
+test('URL background overrides the publication default, including explicit sky', async () => {
+    const defaults = { background: 'white' };
+    assert.deepEqual(await viewerOptions('', defaults), defaults);
+    assert.deepEqual(await viewerOptions('?background=sky', defaults), { background: 'sky' });
+    assert.deepEqual(await viewerOptions('?background=3a7bc8', defaults), { background: '3a7bc8' });
 });
 
 test('explicit off beats manifest defaults, omitted options stay unset', async () => {

@@ -12,8 +12,8 @@ class AoPass;
 struct AoRenderTarget;
 struct SceneRenderTarget;
 
-/// Fullscreen passthrough composite of the offscreen scene target into the
-/// active swapchain pass. Optionally renders a depth debug view selected by
+/// Fullscreen composite of the offscreen scene target into the swapchain
+/// or a running average. Optionally renders a depth debug view selected by
 /// `DebugView`. No depth, no cull. Owns a tiny static VBO with three NDC
 /// positions for the fullscreen triangle (a real vertex attribute, vs
 /// synthesising from gl_VertexIndex, avoids a WebGL2 attrib-0 emulation
@@ -25,13 +25,17 @@ class CompositePass {
     CompositePass(const CompositePass &) = delete;
     CompositePass &operator=(const CompositePass &) = delete;
 
-    /// Build the shader + pipeline. Must be called once after sg_setup.
+    /// Build the shader and pipelines. Must be called once after sg_setup.
     /// Idempotent.
     void initialize();
 
-    /// Release the shader + pipeline. Must be called before sg_shutdown.
+    /// Release the shader and pipelines. Must be called before sg_shutdown.
     /// Idempotent.
     void release();
+
+    /// Color attachment format for progressive AA, or SG_PIXELFORMAT_NONE
+    /// when the accumulation pipeline is unavailable.
+    [[nodiscard]] sg_pixel_format accumulationFormat() const { return accumulation_format_; }
 
     /// Issue the composite draw inside the currently-bound pass. The caller
     /// supplies camera near/far so the linearized-depth view can map to a
@@ -50,14 +54,21 @@ class CompositePass {
     /// background pixels (depth = clear) can sample the same baked sky the
     /// scene specular uses. `inv_view_proj` and `camera_pos` reconstruct
     /// world-space view directions for that sample.
+    ///
+    /// `accumulation_sample` is zero for the swapchain or the 1-based sample
+    /// number for a single-sample, color-only accumulation pass. Clear the
+    /// target to opaque black on sample 1 and load it on subsequent samples.
     void draw(const SceneRenderTarget &scene_target, const AoRenderTarget &ao_target,
               const AoPass &ao_pass, const RenderQualitySettings &quality, float near_plane,
               float far_plane, sg_view background_env, sg_sampler env_sampler,
-              const glm::mat4 &inv_view_proj, const glm::vec3 &camera_pos);
+              const glm::mat4 &inv_view_proj, const glm::vec3 &camera_pos,
+              int accumulation_sample = 0);
 
   private:
     sg_shader shader_{};
     sg_pipeline pipeline_{};
+    sg_pipeline accumulation_pipeline_{};
+    sg_pixel_format accumulation_format_{SG_PIXELFORMAT_NONE};
     sg_buffer vbuf_{};
     bool initialized_{false};
 };

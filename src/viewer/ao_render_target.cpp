@@ -2,12 +2,11 @@
 
 namespace nodehammer::viewer {
 
-void AoRenderTarget::create(uint32_t w, uint32_t h, sg_pixel_format fmt) {
+bool ColorRenderTarget::create(uint32_t w, uint32_t h, sg_pixel_format fmt, const char *label) {
     destroy();
-
-    width = w;
-    height = h;
-    color_format = fmt;
+    if (w == 0 || h == 0 || fmt == SG_PIXELFORMAT_NONE) {
+        return false;
+    }
 
     sg_image_desc cdesc{};
     cdesc.usage.color_attachment = true;
@@ -15,21 +14,45 @@ void AoRenderTarget::create(uint32_t w, uint32_t h, sg_pixel_format fmt) {
     cdesc.height = static_cast<int>(h);
     cdesc.pixel_format = fmt;
     cdesc.sample_count = 1;
-    // Two AO targets coexist (raw + denoised history). Labels stay generic
-    // here; the App-side caller relabels its allocations via debug groups
-    // when more granularity is needed in a GPU trace.
-    cdesc.label = "ao_color";
+    cdesc.label = label;
     color = sg_make_image(&cdesc);
+    if (sg_query_image_state(color) != SG_RESOURCESTATE_VALID) {
+        destroy();
+        return false;
+    }
 
     sg_view_desc att_desc{};
     att_desc.color_attachment.image = color;
-    att_desc.label = "ao_color_attachment_view";
+    att_desc.label = "color_attachment_view";
     color_attachment_view = sg_make_view(&att_desc);
+    if (sg_query_view_state(color_attachment_view) != SG_RESOURCESTATE_VALID) {
+        destroy();
+        return false;
+    }
 
     sg_view_desc tex_desc{};
     tex_desc.texture.image = color;
-    tex_desc.label = "ao_color_texture_view";
+    tex_desc.label = "color_texture_view";
     color_texture_view = sg_make_view(&tex_desc);
+    if (sg_query_view_state(color_texture_view) != SG_RESOURCESTATE_VALID) {
+        destroy();
+        return false;
+    }
+
+    width = w;
+    height = h;
+    color_format = fmt;
+    return true;
+}
+
+void AoRenderTarget::create(uint32_t w, uint32_t h, sg_pixel_format fmt) {
+    if (!ColorRenderTarget::create(w, h, fmt, "ao_color")) {
+        destroy();
+        return;
+    }
+    if (sampler.id != SG_INVALID_ID) {
+        return;
+    }
 
     sg_sampler_desc sdesc{};
     // LINEAR for AO (composite + scene shader sample bilinearly). The
@@ -46,6 +69,9 @@ void AoRenderTarget::create(uint32_t w, uint32_t h, sg_pixel_format fmt) {
     sdesc.wrap_w = SG_WRAP_CLAMP_TO_EDGE;
     sdesc.label = "ao_sampler";
     sampler = sg_make_sampler(&sdesc);
+    if (sg_query_sampler_state(sampler) != SG_RESOURCESTATE_VALID) {
+        destroy();
+    }
 }
 
 void AoRenderTarget::destroy() {
@@ -53,6 +79,10 @@ void AoRenderTarget::destroy() {
         sg_destroy_sampler(sampler);
         sampler = sg_sampler{};
     }
+    ColorRenderTarget::destroy();
+}
+
+void ColorRenderTarget::destroy() {
     if (color_attachment_view.id != SG_INVALID_ID) {
         sg_destroy_view(color_attachment_view);
         color_attachment_view = sg_view{};
@@ -69,11 +99,11 @@ void AoRenderTarget::destroy() {
     height = 0;
 }
 
-bool AoRenderTarget::matches(uint32_t w, uint32_t h, sg_pixel_format fmt) const {
+bool ColorRenderTarget::matches(uint32_t w, uint32_t h, sg_pixel_format fmt) const {
     return color.id != SG_INVALID_ID && width == w && height == h && color_format == fmt;
 }
 
-sg_attachments AoRenderTarget::passAttachments() const {
+sg_attachments ColorRenderTarget::passAttachments() const {
     sg_attachments a{};
     a.colors[0] = color_attachment_view;
     return a;

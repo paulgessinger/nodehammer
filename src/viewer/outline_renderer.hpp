@@ -1,5 +1,6 @@
 #pragma once
 
+#include <glm/mat4x4.hpp>
 #include <sokol_gfx.h>
 
 #include <cstdint>
@@ -26,8 +27,8 @@ class OutlineRenderer {
     /// Update only the visible placements when filtering or selecting rows.
     void setInstances(std::span<const OutlineInstance> instances);
     /// pixel_scale is the render target scale relative to the final image.
-    void render(const Camera &camera, std::uint32_t width, std::uint32_t height,
-                sg_pixel_format color_format, const Config &cfg, bool xray,
+    void render(const Camera &camera, const glm::mat4 &view_proj, std::uint32_t width,
+                std::uint32_t height, sg_pixel_format color_format, const Config &cfg, bool xray,
                 float pixel_scale = 1.f);
     void clear();
     void release();

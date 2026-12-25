@@ -48,8 +48,7 @@ layout(binding=0) uniform composite_params {
     //     composited image is upside-down on top-left-origin backends.
     vec4 mode_near_far;
     // x = enable_fxaa (0.0 or 1.0), y = 1/render_width, z = 1/render_height,
-    // w = reserved. Appended at the end so existing offsets stay stable
-    // under std140 — sokol-shdc regenerates the C struct in lockstep.
+    // w = source alpha (1.0 for direct output, 1/N for progressive AA).
     vec4 fxaa_params;
     // x = depth mode for the linear-depth debug view:
     //     0.0 = normal-Z   (d=0 at near, d=1 at far; LESS_EQUAL, clear=1)
@@ -281,14 +280,13 @@ vec3 sampleScene(vec2 uv) {
     return c;
 }
 
-float luma709(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-
 // Perceptual luma for FXAA. sampleScene returns *linear* color (the
 // tonemappers apply no OETF; the sRGB encode happens on the framebuffer
 // write), but FXAA's contrast thresholds were tuned for gamma-encoded luma.
 // sqrt() ≈ a gamma-2.0 encode — cheap, and enough to make the thresholds
 // catch the dark/midtone edges a linear luma silently skips.
-float fxaaLuma(vec2 uv) { return sqrt(luma709(sampleScene(uv))); }
+float perceptualLuma(vec3 c) { return sqrt(dot(c, vec3(0.2126, 0.7152, 0.0722))); }
+float fxaaLuma(vec2 uv) { return perceptualLuma(sampleScene(uv)); }
 
 // FXAA 3.11 PC ("quality") variant. A 3×3 luma neighborhood drives edge
 // detection; a sub-pixel lowpass term softens shimmer; and a directional
@@ -311,23 +309,27 @@ vec3 fxaa(vec2 uv, vec2 inv_res) {
     float edge_min  = fxaa_quality.z;
     int   max_steps = int(clamp(fxaa_quality.w, 1.0, float(FXAA_MAX_STEPS)));
 
-    // 3×3 luma neighborhood (cardinals first — enough to early-out).
-    float lumaM = fxaaLuma(uv);
-    float lumaN = fxaaLuma(uv + vec2(0.0, -inv_res.y));
-    float lumaS = fxaaLuma(uv + vec2(0.0,  inv_res.y));
-    float lumaE = fxaaLuma(uv + vec2( inv_res.x, 0.0));
-    float lumaW = fxaaLuma(uv + vec2(-inv_res.x, 0.0));
+    // Keep the resolved colors for the final blend. A fractional scene
+    // lookup mixes geometry with the clear color at sky silhouettes, as
+    // the depth test chooses just one side while color filters both.
+    vec3 center = sampleScene(uv);
+    vec3 north = sampleScene(uv + vec2(0.0, -inv_res.y));
+    vec3 south = sampleScene(uv + vec2(0.0,  inv_res.y));
+    vec3 east  = sampleScene(uv + vec2( inv_res.x, 0.0));
+    vec3 west  = sampleScene(uv + vec2(-inv_res.x, 0.0));
+    float lumaM = perceptualLuma(center);
+    float lumaN = perceptualLuma(north);
+    float lumaS = perceptualLuma(south);
+    float lumaE = perceptualLuma(east);
+    float lumaW = perceptualLuma(west);
 
     float lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaE, lumaW)));
     float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaE, lumaW)));
     float range   = lumaMax - lumaMin;
 
-    // Flat region (or near-black noise) — leave the pixel untouched. Everything
-    // below runs only for edges. Written as a single exit with `finalUV`
-    // defaulting to the source texel: a mid-function return here trips the
-    // HLSL/FXC back-end's uninitialized-return check (X4000).
-    vec2 finalUV = uv;
-    if (range >= max(edge_min, lumaMax * edge_rel)) {
+    // Keep one exit for FXC. Flat regions retain the center color.
+    vec3 result = center;
+    if (range > 0.0 && range >= max(edge_min, lumaMax * edge_rel)) {
         float lumaNW = fxaaLuma(uv + vec2(-inv_res.x, -inv_res.y));
         float lumaNE = fxaaLuma(uv + vec2( inv_res.x, -inv_res.y));
         float lumaSW = fxaaLuma(uv + vec2(-inv_res.x,  inv_res.y));
@@ -352,24 +354,17 @@ vec3 fxaa(vec2 uv, vec2 inv_res) {
             abs(lumaSE + lumaSW - 2.0 * lumaS);
         bool horizontal = edgeHorz >= edgeVert;
 
-        // Gradient: the steeper of the two sides perpendicular to the edge picks
-        // the blend direction (one texel toward the higher-contrast neighbor).
-        float lumaP = horizontal ? lumaN : lumaE;
-        float lumaQ = horizontal ? lumaS : lumaW;
+        // The positive step is +Y (south) or +X (east). Keep the
+        // edge search and final color blend on the same side.
+        float lumaP = horizontal ? lumaS : lumaE;
+        float lumaQ = horizontal ? lumaN : lumaW;
         float gradP = abs(lumaP - lumaM);
         float gradQ = abs(lumaQ - lumaM);
-
-        float pixelStep = horizontal ? inv_res.y : inv_res.x;
-        float oppositeLuma;
-        float gradient;
-        if (gradP < gradQ) {
-            pixelStep   = -pixelStep;
-            oppositeLuma = lumaQ;
-            gradient     = gradQ;
-        } else {
-            oppositeLuma = lumaP;
-            gradient     = gradP;
-        }
+        bool negative = gradP < gradQ;
+        float pixelStep = (horizontal ? inv_res.y : inv_res.x) * (negative ? -1.0 : 1.0);
+        float oppositeLuma = negative ? lumaQ : lumaP;
+        float gradient = max(gradP, gradQ);
+        vec3 neighbor = horizontal ? (negative ? north : south) : (negative ? west : east);
 
         // Edge-end search: from the midline between the center and its steeper
         // neighbor, walk along the edge until the average luma diverges past a
@@ -428,26 +423,26 @@ vec3 fxaa(vec2 uv, vec2 inv_res) {
 
         float blend = max(subpixBlend, edgeBlend);
 
-        if (horizontal) finalUV.y += blend * pixelStep;
-        else            finalUV.x += blend * pixelStep;
+        result = mix(center, neighbor, blend);
     }
-    return sampleScene(finalUV);
+    return result;
 }
 
 void main() {
     int mode = int(mode_near_far.x);
     float flip_v = mode_near_far.w;
     vec2 uv = vec2(v_uv.x, mix(v_uv.y, 1.0 - v_uv.y, flip_v));
+    vec3 color;
     if (mode == 1) {
         float d = texture(sampler2D(scene_depth, smp_depth), uv).r;
-        frag_color = vec4(vec3(d), 1.0);
+        color = vec3(d);
     } else if (mode == 2) {
         float n = mode_near_far.y;
         float f = mode_near_far.z;
         float d = texture(sampler2D(scene_depth, smp_depth), uv).r;
         float zv = linearize_depth(d, n, f, depth_params.x, depth_params.y);
         float t = clamp((zv - n) / (f - n), 0.0, 1.0);
-        frag_color = vec4(vec3(t), 1.0);
+        color = vec3(t);
     } else if (mode == 3) {
         // Overdraw heatmap. scene_color.r is the additively-accumulated,
         // increment-scaled fragment count (see the scene FS overdraw path).
@@ -457,17 +452,18 @@ void main() {
         float count = texture(sampler2D(scene_color, smp_color), uv).r * overdraw_params.x;
         float range = max(overdraw_params.y, 1.0);
         if (count < 0.5) {
-            frag_color = vec4(vec3(0.02), 1.0);
+            color = vec3(0.02);
         } else if (count > range) {
-            frag_color = vec4(1.0, 1.0, 1.0, 1.0);
+            color = vec3(1.0);
         } else {
-            frag_color = vec4(overdraw_heat(count / range), 1.0);
+            color = overdraw_heat(count / range);
         }
     } else if (fxaa_params.x > 0.5) {
-        frag_color = vec4(fxaa(uv, fxaa_params.yz), 1.0);
+        color = fxaa(uv, fxaa_params.yz);
     } else {
-        frag_color = vec4(sampleScene(uv), 1.0);
+        color = sampleScene(uv);
     }
+    frag_color = vec4(color, fxaa_params.w);
 }
 @end
 

@@ -1,8 +1,8 @@
 # Event display
 
-Open **View > Events** and choose **Load ODD demo**. The two synthetic events
-use the C++ event builder. You can also start the native viewer with just the
-events, without loading any geometry.
+Open **View > Events** and choose **Load ODD demo**. The two synthetic
+collisions and the sensor example use the C++ event builder. You can also
+start the native viewer with just the events, without loading any geometry.
 
 ```bash
 nodehammer viewer open --event-demo
@@ -30,6 +30,40 @@ Use `open` in place of `shot` and omit the last line for an interactive view.
 Event positions are in millimetres. The ODD detector uses centimetres, so
 choose **cm** in the Events panel or supply 0.1 world units per mm. The
 default scale is 1 for detectors in millimetres.
+
+## Inspect the sensors on a track
+
+With the bundled `odd.nhb.zst` loaded, choose **Load ODD demo**, select
+`demo/sensors`, choose **cm** and click **Frame event**. Hide **Detector**
+for a clear view of the five outlines or enable **X-ray** to see them through
+material. This command opens a cutaway with the event visible in the gap.
+
+```bash
+nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml open \
+  --event-demo --event-key demo/sensors --event-world-scale 0.1 \
+  --event-full-azimuth --angle-cut --cut-start 300 --cut-end 57 \
+  --camera-target-x 5.1 --camera-target-y 0 --camera-target-z -49.5 \
+  --camera-distance 27 --camera-yaw 55 --camera-pitch 25
+```
+
+Expand **Barrel pixels**. Rows 0 and 1 have different channel IDs on the
+same sensor. Select either to turn that sensor's outline amber. Row 2 has
+only an element ID, so there is an outline without a point. **Endcap pixels**
+shows the same lookup on trapezoids. Select **Linked track** row 0 to
+highlight the two sensors reached through a track state and a direct hit
+link. Hide either hit collection to remove its outlines. Switch to `demo/1`
+to clear the outlines and select **Frame event** to see the full collision.
+
+**Sensor outlines** uses the original placements even when detector meshes
+are merged. Outlines normally respect depth and event clipping. **X-ray**
+(`--event-outline-xray`) disables depth testing for outlines only. Click a
+hit or select a tree row to highlight a sensor. Clicking a detector module
+directly is still future work.
+
+The readout IDs are synthetic and live in memory. The example checks the
+compressed fixture bytes and the unit scale. A different file, even a
+recompressed copy, disables the outlines. Independently positioned objects
+still draw. External JSON events do not carry this demo mapping.
 
 ## Load JSON
 
@@ -64,7 +98,13 @@ collections with the same kind and name.
 
 ## Inspect an event object
 
-Click a track, hit, vertex, cell, cluster or jet. The viewer highlights the
+Expand a collection in **Events** to browse the original rows. Scroll the
+list inside a large collection to reach later rows. Dimmed rows are hidden by
+visibility or energy controls. **Inspect only** marks collections with no
+drawing layer. Select a row to inspect its source values.
+
+You can also click a track, hit, vertex, cell, cluster or jet in the scene.
+The tree opens the corresponding collection. The viewer highlights the
 whole source row in white, including every segment of a selected track.
 **Events** shows the collection name, zero-based row and original values in
 event units. It also previews attributes, track states and linked cells with
@@ -86,7 +126,7 @@ Dragging to orbit keeps the selection.
   available global positions. It does not extrapolate helices or infer a path
   from links to measurements.
 - Hits and vertices use their supplied positions or shapes. An element ID
-  alone cannot place a hit yet.
+  alone can identify a sensor but provides no hit position.
 - Calorimeter deposits and clusters use display towers. Direction-only data
   uses a nominal barrel and endcap envelope. Irregular cells use bounding
   boxes. Jets use cones. These approximations are for visual inspection.
@@ -97,4 +137,4 @@ Dragging to orbit keeps the selection.
   EDM4hep reader groups repeated missing links by collection and relation.
 
 See the [event design](event-data-and-outlines.md) for the data model and
-the planned connection between detector elements and event objects.
+the proposed on-disk detector catalog.

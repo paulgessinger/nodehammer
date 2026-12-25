@@ -5,6 +5,7 @@
 #include <G4LogicalVolumeStore.hh>
 #include <G4Material.hh>
 #include <G4PhysicalVolumeStore.hh>
+#include <G4ReflectionFactory.hh>
 #include <G4SolidStore.hh>
 #include <G4StateManager.hh>
 #include <G4SystemOfUnits.hh>
@@ -129,6 +130,7 @@ TEST_CASE("GDML: replicas fail explicitly rather than losing copies", "[import][
     } catch (const Error &error) {
         REQUIRE(std::string{error.what()}.find("replica and parameterised") != std::string::npos);
     }
+    REQUIRE(G4ReflectionFactory::Instance()->GetReflectedVolumesMap().empty());
     REQUIRE(GdmlImporter{}.import(fixture).scene.validate() == 5);
 }
 
@@ -259,6 +261,7 @@ TEST_CASE("GDML: mirrored groups retain parametric cut tubes and daughter offset
     const auto path = fixture.parent_path() / "reflected_cut_tube.gdml";
     for (int i = 0; i < 3; ++i) {
         auto result = GdmlImporter{}.import(path);
+        REQUIRE(G4ReflectionFactory::Instance()->GetReflectedVolumesMap().empty());
         const auto &scene = result.scene;
         REQUIRE(scene.validate() == 5);
         REQUIRE(scene.shapes.size() == 3);
@@ -277,4 +280,35 @@ TEST_CASE("GDML: mirrored groups retain parametric cut tubes and daughter offset
         CHECK(cut.low.x == Approx(0.6));
         CHECK(cut.high.y == Approx(0.8));
     }
+}
+
+TEST_CASE("GDML: import preserves host-owned reflection mappings", "[import][gdml][reflection]") {
+    auto *factory = G4ReflectionFactory::Instance();
+    REQUIRE(factory->GetReflectedVolumesMap().empty());
+    G4Box box("hostBox", 1, 2, 3), worldBox("hostWorldBox", 10, 10, 10);
+    G4LogicalVolume child(&box, nullptr, "hostChild"), world(&worldBox, nullptr, "hostWorld");
+    auto *placement = factory->Place(G4ReflectZ3D(), "mirror", &child, &world, false, 0).first;
+    auto *mirror = placement->GetLogicalVolume();
+    struct Cleanup {
+        G4VPhysicalVolume *placement;
+        ~Cleanup() {
+            auto *volume = placement->GetLogicalVolume();
+            auto *solid = volume->GetSolid();
+            G4ReflectionFactory::Instance()->Clean();
+            delete placement;
+            delete volume;
+            delete solid;
+        }
+    } cleanup{placement};
+
+    try {
+        (void)GdmlImporter{}.import(fixture.parent_path() / "reflected_cut_tube.gdml");
+        FAIL("import must leave the host's reflection factory alone");
+    } catch (const Error &error) {
+        REQUIRE(std::string{error.what()}.find("already has reflected volumes") !=
+                std::string::npos);
+    }
+    REQUIRE(factory->GetReflectedVolumesMap().size() == 1);
+    REQUIRE(factory->GetReflectedLV(&child) == mirror);
+    REQUIRE(factory->GetConstituentLV(mirror) == &child);
 }

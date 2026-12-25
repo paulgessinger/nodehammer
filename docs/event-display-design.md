@@ -24,7 +24,8 @@ deferred. Phase 1 adds no XML, archive or ROOT dependencies for event I/O.
 
 ## Detector and event data
 
-The event display is in design. See
+The [viewer](event-viewer.md) can draw and inspect events. The ODD sensor
+demo uses an in-memory catalog with synthetic readout IDs. See
 [Event data and detector outlines](event-data-and-outlines.md) for the
 proposed data model, storage measurements and worked ODD example.
 

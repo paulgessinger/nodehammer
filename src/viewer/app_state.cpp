@@ -525,10 +525,12 @@ std::string renderQualityStateToToml(const RenderQualitySettings &quality) {
         {"enable_material_prefilter", quality.enable_material_prefilter},
         {"material_prefilter_scale", quality.material_prefilter_scale},
         {"material_prefilter_band", quality.material_prefilter_band},
+        {"material_prefilter_metallic", quality.material_prefilter_metallic},
         {"lod_hull_enable", quality.lod_hull_enable},
         {"lod_hull_force", quality.lod_hull_force},
         {"lod_hull_screen_px", quality.lod_hull_screen_px},
         {"lod_hull_band_px", quality.lod_hull_band_px},
+        {"progressive_aa_samples", quality.progressive_aa_samples},
         {"enable_fxaa", quality.enable_fxaa},
         {"fxaa_subpix", quality.fxaa_subpix},
         {"fxaa_edge_threshold", quality.fxaa_edge_threshold},
@@ -547,11 +549,11 @@ std::string renderQualityStateToToml(const RenderQualitySettings &quality) {
         {"tonemap_mode", static_cast<int>(quality.tonemap_mode)},
         {"contrast", quality.contrast},
         {"saturation", quality.saturation},
-        {"enable_background", quality.background_mode == BackgroundMode::Sky},
-        {"background_mode", static_cast<int>(quality.background_mode)},
+        {"enable_background", quality.background.mode == BackgroundMode::Sky},
+        {"background_mode", static_cast<int>(quality.background.mode)},
         {"background_color",
-         toml::array{quality.background_color.at(0), quality.background_color.at(1),
-                     quality.background_color.at(2)}},
+         toml::array{quality.background.color.at(0), quality.background.color.at(1),
+                     quality.background.color.at(2)}},
     };
     toml::table root{{"version", 1}, {"render", std::move(render)}};
     std::ostringstream out;
@@ -587,10 +589,17 @@ std::optional<RenderQualitySettings> renderQualityStateFromToml(std::string_view
     readBool(*render, "enable_material_prefilter", quality.enable_material_prefilter);
     readFloat(*render, "material_prefilter_scale", quality.material_prefilter_scale);
     readFloat(*render, "material_prefilter_band", quality.material_prefilter_band);
+    if (auto strength = finiteFloat(*render, "material_prefilter_metallic")) {
+        quality.material_prefilter_metallic = std::clamp(*strength, 0.0f, 1.0f);
+    }
     readBool(*render, "lod_hull_enable", quality.lod_hull_enable);
     readBool(*render, "lod_hull_force", quality.lod_hull_force);
     readFloat(*render, "lod_hull_screen_px", quality.lod_hull_screen_px);
     readFloat(*render, "lod_hull_band_px", quality.lod_hull_band_px);
+    if (auto samples = (*render)["progressive_aa_samples"].value_exact<int64_t>()) {
+        quality.progressive_aa_samples = static_cast<int>(
+            std::clamp<int64_t>(*samples, 1, RenderQualitySettings::kMaxProgressiveSamples));
+    }
     readBool(*render, "enable_fxaa", quality.enable_fxaa);
     readFloat(*render, "fxaa_subpix", quality.fxaa_subpix);
     readFloat(*render, "fxaa_edge_threshold", quality.fxaa_edge_threshold);
@@ -615,15 +624,15 @@ std::optional<RenderQualitySettings> renderQualityStateFromToml(std::string_view
     readFloat(*render, "contrast", quality.contrast);
     readFloat(*render, "saturation", quality.saturation);
     if (render->contains("background_mode")) {
-        readEnumIndex(*render, "background_mode", quality.background_mode,
+        readEnumIndex(*render, "background_mode", quality.background.mode,
                       static_cast<int>(BackgroundMode::Sky),
                       static_cast<int>(BackgroundMode::Solid));
     } else if (auto legacy_bg = (*render)["enable_background"].value<bool>()) {
-        quality.background_mode = *legacy_bg ? BackgroundMode::Sky : BackgroundMode::Solid;
+        quality.background.mode = *legacy_bg ? BackgroundMode::Sky : BackgroundMode::Solid;
     }
     if (const auto *bg_arr = (*render)["background_color"].as_array()) {
         if (auto parsed = parseVec3(*bg_arr)) {
-            quality.background_color = {std::clamp(parsed->x, 0.0f, 1.0f),
+            quality.background.color = {std::clamp(parsed->x, 0.0f, 1.0f),
                                         std::clamp(parsed->y, 0.0f, 1.0f),
                                         std::clamp(parsed->z, 0.0f, 1.0f)};
         }

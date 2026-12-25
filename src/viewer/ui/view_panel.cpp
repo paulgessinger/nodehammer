@@ -172,14 +172,22 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
                                   "Raise for dense calorimeter / tracker plane stacks.");
         }
 
-        // FXAA is live; greyed out only while a depth debug view is active
-        // because the composite FS short-circuits FXAA in those modes.
+        // Debug views bypass both forms of antialiasing.
         {
-            const bool depth_debug = (ctx.quality.debug_view != DebugView::Off);
-            ImGui::BeginDisabled(depth_debug);
+            ImGui::BeginDisabled(ctx.quality.debug_view != DebugView::Off);
+            int &samples = ctx.quality.progressive_aa_samples;
+            ImGui::SliderInt("progressive AA", &samples, 1,
+                             RenderQualitySettings::kMaxProgressiveSamples,
+                             samples == 1 ? "Off" : "%d samples", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip(
+                "Average fresh samples after the view is still for 0.2 seconds.\n"
+                "The default is 8 scene redraws, one per frame. Motion uses one sample.\n"
+                "Set to 1 to turn off progressive AA.");
+
             ImGui::Checkbox("FXAA", &ctx.quality.enable_fxaa);
-            ImGui::SetItemTooltip("Fast Approximate Anti-Aliasing "
-                                  "(post-process, PC-quality variant)");
+            ImGui::SetItemTooltip("Fast Approximate Anti-Aliasing runs normally while moving\n"
+                                  "or with progressive AA off. Stills use half the subpixel\n"
+                                  "blending at 2-3 samples and skip FXAA at 4 or more.");
 
             // Quality knobs only bite when FXAA is on.
             ImGui::BeginDisabled(!ctx.quality.enable_fxaa);
@@ -214,25 +222,29 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
             const bool depth_debug = (ctx.quality.debug_view != DebugView::Off);
             ImGui::BeginDisabled(depth_debug);
             const char *kBgModeLabels[] = {"Sky (IBL)", "Solid color"};
-            int bg_idx = static_cast<int>(ctx.quality.background_mode);
+            auto background = ctx.quality.visibleBackground();
+            int bg_idx = static_cast<int>(background.mode);
             if (ImGui::Combo("background", &bg_idx, kBgModeLabels, IM_ARRAYSIZE(kBgModeLabels))) {
-                ctx.quality.background_mode = static_cast<BackgroundMode>(bg_idx);
+                background.mode = static_cast<BackgroundMode>(bg_idx);
             }
             ImGui::SetItemTooltip("Choose between the IBL sky dome (matches metallic reflections) "
                                   "or a flat solid color unaffected by exposure or tonemapping.");
-            if (ctx.quality.background_mode == BackgroundMode::Solid) {
-                ImGui::ColorEdit3("background color", ctx.quality.background_color.data());
+            if (background.mode == BackgroundMode::Solid) {
+                ImGui::ColorEdit3("background color", background.color.data());
                 if (ImGui::SmallButton("White")) {
-                    ctx.quality.background_color = {1.0f, 1.0f, 1.0f};
+                    background.color = {1.0f, 1.0f, 1.0f};
                 }
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Dark")) {
-                    ctx.quality.background_color = kDefaultSolidBackgroundColor;
+                    background.color = kDefaultSolidBackgroundColor;
                 }
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Black")) {
-                    ctx.quality.background_color = {0.0f, 0.0f, 0.0f};
+                    background.color = {0.0f, 0.0f, 0.0f};
                 }
+            }
+            if (background != ctx.quality.visibleBackground() && actions.set_background) {
+                actions.set_background(background);
             }
             ImGui::EndDisabled();
         }
@@ -269,6 +281,13 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
                     "Lower = sharper/faster transition; higher = more gradual. "
                     "Independent of the start-distance dial: that one moves where the "
                     "transition begins, this one changes how long it takes.");
+                ImGui::BeginDisabled(!ctx.cfg.enable_pbr);
+                ImGui::SliderFloat("calorimeter filter", &ctx.quality.material_prefilter_metallic,
+                                   0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SetItemTooltip(
+                    "Reduce shimmer from metallic reflections in distant stack layers (PBR only).\n"
+                    "0 keeps the original reflections. 1 makes unresolved layers fully matte.");
+                ImGui::EndDisabled();
             }
             ImGui::Checkbox("hull LOD", &ctx.quality.lod_hull_enable);
             ImGui::SetItemTooltip("Per-distance LOD: tagged stacks draw detailed slabs up close "
@@ -439,21 +458,18 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
         // GPUs. Logarithmic so the low end (where it bites) has resolution.
         ImGui::SliderFloat("scale memory budget", &ctx.quality.render_scale_memory_budget_mb, 64.f,
                            4096.f, "%.0f MB", ImGuiSliderFlags_Logarithmic);
-        ImGui::SetItemTooltip("Caps the render scale so the offscreen scene/depth/AO targets\n"
-                              "stay within this much GPU memory — guards against OOM on a\n"
-                              "large window with a high scale. Scales with the window size.");
+        ImGui::SetItemTooltip("Caps the render scale to fit the scene, depth, AO and progressive\n"
+                              "AA buffers. The viewer skips progressive AA if its buffer cannot\n"
+                              "fit alongside the scene at minimum scale.");
 
         ImGui::Checkbox("cap FPS to 60", &ctx.quality.cap_fps);
         ImGui::SetItemTooltip("Skip frames to hold the render rate at ~60 FPS.\n"
                               "Useful on high-refresh (120Hz+) displays to save power.");
 
         ImGui::Checkbox("pause when static", &ctx.quality.pause_when_static);
-        ImGui::SetItemTooltip(
-            "Render the scene on demand. The UI stays live, but the geometry\n"
-            "only re-renders when the view changes — moving the cursor or working\n"
-            "the panels reuses the cached scene. When nothing is changing the loop\n"
-            "caps to a low idle rate to save power; interaction snaps back to full\n"
-            "rate instantly.");
+        ImGui::SetItemTooltip("Slow down when idle to save power. The UI stays live.\n"
+                              "Progressive AA always reuses its finished image. Turn both\n"
+                              "settings off to redraw the scene on every frame.");
     }
 
     if (ImGui::CollapsingHeader("Screenshot")) {

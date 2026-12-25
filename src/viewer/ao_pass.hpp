@@ -2,6 +2,7 @@
 
 #include <viewer/render_quality.hpp>
 
+#include <glm/vec2.hpp>
 #include <sokol_gfx.h>
 
 #include <cstdint>
@@ -46,7 +47,7 @@ class AoPass {
     /// `target_h` are the AO target's dimensions (used to compute texel-size
     /// uniforms — must match the bound attachment).
     void draw(const SceneRenderTarget &scene_rt, const Camera &camera, uint32_t target_w,
-              uint32_t target_h, const RenderQualitySettings &quality);
+              uint32_t target_h, const RenderQualitySettings &quality, glm::vec2 offset_ndc);
 
     /// 1×1 white texture view + nonfiltering sampler. Bound by the composite
     /// pass when AO is disabled so the pipeline's binding contract stays
