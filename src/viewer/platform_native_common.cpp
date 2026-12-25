@@ -1,5 +1,6 @@
 #include "platform_native_common.hpp"
 
+#include <detail/file_io.hpp>
 #include <viewer/app.hpp>
 #include <viewer/archive_project_fs.hpp>
 #include <viewer/filesystem_project_fs.hpp>
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -23,6 +25,8 @@
 #include <print>
 #include <span>
 #include <string>
+#include <string_view>
+#include <utility>
 
 namespace nodehammer::viewer::platform {
 namespace {
@@ -44,6 +48,9 @@ bool isProjectArchivePath(const std::filesystem::path &p) {
 std::unique_ptr<ProjectFs> makeEmptyBag() { return std::make_unique<NativeBagProjectFs>(); }
 
 void NativePickerState::openFilePicker() { pending_file_picker_ = true; }
+void NativePickerState::openEventPicker(std::uint32_t request_id) {
+    pending_event_picker_ = request_id;
+}
 void NativePickerState::openFolderPicker() { pending_folder_picker_ = true; }
 void NativePickerState::openArchivePicker() { pending_archive_picker_ = true; }
 void NativePickerState::saveArchivePicker() { pending_save_archive_picker_ = true; }
@@ -52,6 +59,9 @@ void NativePickerState::drainPickers(App &app) {
     if (pending_file_picker_) {
         pending_file_picker_ = false;
         runFilePickerModal(app);
+    }
+    if (const auto id = std::exchange(pending_event_picker_, std::nullopt)) {
+        runEventPickerModal(app, *id);
     }
     if (pending_folder_picker_) {
         pending_folder_picker_ = false;
@@ -88,6 +98,29 @@ void NativePickerState::runFilePickerModal(App &app) {
         if (NFD::PathSet::GetPath(picked, i, path) == NFD_OKAY) {
             app.addProjectPath(std::filesystem::path{path.get()});
         }
+    }
+}
+
+void NativePickerState::runEventPickerModal(App &app, std::uint32_t request_id) {
+    try {
+        NFD::Guard nfd;
+        NFD::UniquePathU8 picked;
+        const nfdu8filteritem_t filter{"JSON events", "json"};
+        const auto result = NFD::OpenDialog(picked, &filter, 1);
+        if (result == NFD_ERROR) {
+            const auto *error = NFD::GetError();
+            app.onEventFileError(request_id, error ? error : "Cannot open the event file picker");
+        } else if (result == NFD_OKAY) {
+            const std::string_view path{picked.get()};
+            const auto bytes = detail::file_io::readFile(std::u8string(path.begin(), path.end()));
+            if (bytes.empty()) {
+                app.onEventFileError(request_id, "The event file is empty");
+            } else {
+                app.onEventFile(request_id, bytes);
+            }
+        }
+    } catch (const std::exception &error) {
+        app.onEventFileError(request_id, error.what());
     }
 }
 
@@ -133,6 +166,11 @@ void NativePickerState::runSaveArchivePickerModal(App &app) {
 void NativePickerState::runFilePickerModal(App &) {
     std::println(stderr, "viewer: built without a native file dialog; "
                          "drag files onto the window or pass --input on the CLI.");
+}
+
+void NativePickerState::runEventPickerModal(App &app, std::uint32_t request_id) {
+    app.onEventFileError(request_id,
+                         "Built without a native file dialog. Use --event-file instead.");
 }
 
 void NativePickerState::runFolderPickerModal(App &) {

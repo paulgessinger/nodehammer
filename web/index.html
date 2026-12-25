@@ -71,6 +71,11 @@
 
         function boot(manifest) {
             var params = new URLSearchParams(window.location.search);
+            // Only a standalone, explicitly opted-in local viewer can control a
+            // debugger. Publication defaults and embedded hosts cannot opt in.
+            var live = params.get('liveEvents') === '1' && window.top === window &&
+                ['http:', 'https:'].includes(window.location.protocol) &&
+                ['127.0.0.1', 'localhost'].includes(window.location.hostname);
 
             // Manifest defaults appear as virtual query params; explicit
             // URL params still take precedence.
@@ -170,6 +175,7 @@
             setStringOpt(viewerOpts, 'background', 'background');
             setBoolOpt(viewerOpts, 'embed', 'embed');
             var embed = viewerOpts.embed === true;
+            if (live && !embed) viewerOpts.liveEvents = true;
 
             // Camera state survives only when all six fields are present
             // (matches the C++ reader's mutual-requirement check).
@@ -220,8 +226,9 @@
                 // emscripten_fetch after the viewer starts so imgui can
                 // render a progress UI instead of blocking startup.
                 onRuntimeInitialized: function () {
-                    Module.ccall('nh_viewer_start', 'number', ['string'],
-                                 [JSON.stringify(viewerOpts)]);
+                    var result = Module.ccall('nh_viewer_start', 'number', ['string'],
+                                              [JSON.stringify(viewerOpts)]);
+                    if (result === 0 && viewerOpts.liveEvents) startLiveEvents(Module);
                 },
             };
             window.Module.setStatus('loading ' + bundleBase + '…');
@@ -239,6 +246,265 @@
             s.src = bundleBase + '.js';
             s.async = true;
             document.body.appendChild(s);
+        }
+
+        // One controlling tab, one outstanding event. Keep the payload out of
+        // JS JSON parsing so that 64-bit detector IDs reach the decoder intact.
+        function startLiveEvents(module) {
+            const viewer = crypto.randomUUID();
+            const defaults = { mode: 'same-origin', redirect: 'error', cache: 'no-store' };
+            const headers = { 'X-NH-Viewer': viewer };
+            const maxBytes = 32 * 1024 * 1024;
+            const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+            let current = null, closed = false, heartbeat, checking = false;
+            let download = null, ended = null, lastNext = null, waitingForControl = false;
+
+            function detach(error) {
+                module.ccall('nh_live_detach', null, ['string'], [error || '']);
+            }
+
+            function cancelDownload() {
+                download?.controller?.abort();
+                download = null;
+            }
+
+            function close(reason, error) {
+                if (closed) return;
+                closed = true;
+                clearInterval(heartbeat);
+                cancelDownload();
+                fetch('/disconnect', { ...defaults, method: 'POST', headers, keepalive: true })
+                    .catch(() => {}); // The server lease also covers a lost tab.
+                if (reason !== 'abort') detach(error);
+            }
+            function fail(error) {
+                close('error', 'Live event connection lost. ' + error.message);
+            }
+            window.addEventListener('pagehide', () => close('pagehide'), { once: true });
+            module.onAbort = () => close('abort');
+
+            async function request(path, step, action, body) {
+                const h = { ...headers };
+                if (step) {
+                    h['X-NH-Session'] = step.session;
+                    h['X-NH-Sequence'] = step.sequence;
+                    h['X-NH-Request'] = step.request;
+                }
+                if (action) h['X-NH-Action'] = action;
+                const wait = path === '/wait-event';
+                const afterNext = action === 'stop-after-next';
+                const poll = download;
+                const stale = () => closed || (wait && poll !== download) ||
+                    (step && (afterNext ? lastNext : current) !== step);
+                let response, reason = '';
+                for (let attempt = 0; attempt < 3; ++attempt) {
+                    if (stale()) return;
+                    const controller = new AbortController();
+                    if (wait) poll.controller = controller;
+                    // This deadline covers long-poll headers. A slow, healthy
+                    // download has a separate stall timeout below.
+                    const deadline = setTimeout(() => controller.abort(), wait ? 15000 : 3500);
+                    try {
+                        response = await fetch(path, {
+                            ...defaults, method: wait ? 'GET' : 'POST', headers: h, body,
+                            signal: controller.signal,
+                        });
+                        if (response.status === 409 || response.status === 503) {
+                            try {
+                                const { error } = await response.json();
+                                if (typeof error === 'string') reason = error.slice(0, 1024);
+                            } catch (_) { /* The HTTP status is still useful. */ }
+                        }
+                        break;
+                    } catch (error) {
+                        if (stale()) return;
+                        if (attempt === 2) throw error;
+                        await delay(500 * (attempt + 1));
+                    } finally {
+                        clearTimeout(deadline);
+                    }
+                }
+                if (stale()) return;
+                if (wait && heartbeat === undefined && response.status === 409 &&
+                    response.headers.get('X-NH-Controlled') === '1') {
+                    if (!waitingForControl) {
+                        waitingForControl = true;
+                        module.ccall('nh_live_control', null, ['string'],
+                                     [(reason || 'Viewer busy') + '. Waiting for control...']);
+                    }
+                    return response;
+                }
+                if (response.status === 409 && step && response.headers.get('X-NH-Stale') === '1') {
+                    // A concurrent heartbeat can observe the producer leaving
+                    // just after the server accepted our final action.
+                    if (afterNext || (path === '/heartbeat' && step.done)) return;
+                    detach();
+                    resume();
+                    return;
+                }
+                if (response.status !== 204 && !(wait && response.status === 200)) {
+                    throw new Error(path + ' returned HTTP ' + response.status +
+                                    (reason ? ' (' + reason + ')' : ''));
+                }
+                return response;
+            }
+
+            async function refresh() {
+                if (checking || closed || (current && current.done)) return;
+                checking = true;
+                try {
+                    await request('/heartbeat', current);
+                } catch (error) {
+                    fail(error);
+                } finally {
+                    checking = false;
+                }
+            }
+
+            async function readRecord(response, controller) {
+                const reader = response.body.getReader();
+                const chunks = [];
+                let size = 0;
+                for (;;) {
+                    const timer = setTimeout(() => controller.abort(), 30000);
+                    let chunk;
+                    try {
+                        chunk = await reader.read();
+                    } finally {
+                        clearTimeout(timer);
+                    }
+                    if (chunk.done) break;
+                    size += chunk.value.byteLength;
+                    if (size > maxBytes) throw new RangeError('Event is too large');
+                    chunks.push(chunk.value);
+                }
+                const length = response.headers.get('Content-Length');
+                if (length && !response.headers.get('Content-Encoding') && size !== Number(length)) {
+                    throw new Error('Incomplete event download');
+                }
+                return { chunks, size };
+            }
+
+            function resume() {
+                cancelDownload();
+                current = null;
+                const poll = download = {};
+                waitForEvent(poll).catch(error => {
+                    if (poll === download) fail(error);
+                });
+            }
+
+            async function waitForEvent(poll) {
+                let failures = 0;
+                while (poll === download) {
+                    const response = await request('/wait-event');
+                    if (!response || poll !== download) return;
+                    if (response.status === 409) {
+                        await delay(4000);
+                        continue;
+                    }
+                    if (heartbeat === undefined) {
+                        if (waitingForControl) module.ccall('nh_live_control', null, ['string'], ['']);
+                        heartbeat = setInterval(refresh, 3000);
+                    }
+                    if (response.status === 204) {
+                        const session = response.headers.get('X-NH-Ended');
+                        if (session && session !== ended) {
+                            ended = session;
+                            if (lastNext?.session === session) lastNext = null;
+                            module.ccall('nh_live_end', null, ['string'], [session]);
+                            if (current?.session === session) current = null;
+                        }
+                        // Bound traffic even if a misconfigured host immediately
+                        // returns empty responses instead of holding the poll.
+                        await delay(200);
+                        continue;
+                    }
+                    const session = response.headers.get('X-NH-Session');
+                    const sequence = response.headers.get('X-NH-Sequence');
+                    const token = response.headers.get('X-NH-Request');
+                    const format = response.headers.get('X-NH-Format');
+                    if (!session || !sequence || !token || !format ||
+                        Number(response.headers.get('Content-Length')) > maxBytes) {
+                        throw new Error('Invalid event headers');
+                    }
+                    // Re-fetching an interrupted payload retains the original
+                    // step and its Stop button. A new attempt gets a new handle.
+                    if (!current || current.request !== token || current.session !== session ||
+                        current.sequence !== sequence || current.format !== format) {
+                        if (current) detach();
+                        if (!module.ccall('nh_live_begin', 'number', ['string', 'string', 'string'],
+                                          [session, sequence, format])) {
+                            throw new Error('Invalid event headers');
+                        }
+                        ended = null;
+                        lastNext = null;
+                        current = { session, sequence, request: token, format,
+                                    done: false, presented: false, controls: Promise.resolve() };
+                        failures = 0;
+                    }
+                    let record;
+                    try {
+                        record = await readRecord(response, poll.controller);
+                    } catch (error) {
+                        if (poll !== download) return;
+                        if (error instanceof RangeError || ++failures === 3) throw error;
+                        await delay(500 * failures);
+                        continue;
+                    }
+                    if (poll !== download) return;
+                    const ptr = module._malloc(record.size || 1);
+                    if (!ptr) throw new Error('Cannot allocate event buffer');
+                    try {
+                        let offset = ptr;
+                        for (const chunk of record.chunks) {
+                            module.HEAPU8.set(chunk, offset);
+                            offset += chunk.byteLength;
+                        }
+                        module._nh_live_data(ptr, record.size);
+                    } finally {
+                        module._free(ptr);
+                    }
+                    download = null;
+                    return;
+                }
+            }
+
+            module.liveEventAction = function (action, message) {
+                if (action === 'stop-after-next') {
+                    // This can arrive during Next's POST, or later with just a
+                    // long poll outstanding. Keep its original step identity.
+                    const previous = current || lastNext;
+                    if (closed || !previous?.done || previous.stopQueued) return;
+                    previous.stopQueued = true;
+                    previous.controls.then(() => {
+                        if (previous === lastNext) return request('/advance', previous, action);
+                    }).catch(fail);
+                    return;
+                }
+                const step = current;
+                if (!step || closed || step.done) return;
+                step.done = action !== 'presented';
+                if (step.done) cancelDownload();
+                // A fast click may occur before the next connection poll.
+                // Serialize acknowledgements, including retries, before Next.
+                step.controls = step.controls.then(async () => {
+                    if (closed || current !== step) return;
+                    if ((action === 'presented' || action === 'next') && !step.presented) {
+                        if (!await request('/presented', step)) return;
+                        step.presented = true;
+                    }
+                    if (action === 'presented') return;
+                    const result = action === 'failed'
+                        ? await request('/presented', step, 'failed', message)
+                        : await request('/advance', step, action);
+                    if (result) {
+                        if (action === 'next') lastNext = step;
+                        resume();
+                    }
+                }).catch(fail);
+            };
+            resume();
         }
     </script>
 </body>

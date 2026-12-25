@@ -10,11 +10,14 @@ Use one event session for files, hosted datasets and live input. Keep the
 detector loaded across event changes. The [same NHE record](#4-nhe-records-and-indexed-files)
 can travel on its own or occupy a byte range in a recording.
 
-## Phase 1 event formats
+## Current implementation
 
-This section describes the implementation today. The remaining sections are
-design decisions and proposed interfaces. See the [viewer guide](event-viewer.md)
-for commands that work now.
+The [viewer guide](event-viewer.md) covers local files and the blocking
+debugger. Native and locally served WASM viewers share the JSON protocol in
+[section 6](#6-native-web-and-embedded-control). NHE, indexed playback,
+published event sources and monitoring remain proposals.
+
+### Phase 1 event formats
 
 | Input | Read | Write | Where it works |
 | --- | --- | --- | --- |
@@ -23,33 +26,26 @@ for commands that work now.
 | In-memory [EventScene](../include/nodehammer/event_scene.hpp) | Yes | [EventBuilder](connector.md#events-in-memory) | C++ producers and the viewer |
 
 The native viewer accepts `--event-file` with `open`, `shot` and `bench`.
-The default is Phoenix. Specify `--event-format edm4hep` for EDM4hep JSON.
-With the full UI on either platform, right-click a project JSON file to
-choose a reader. Events work without a detector. The ODD sensor demo uses
-synthetic in-memory associations. Persisting a [detector catalog](event-data-and-outlines.md#detector-element-catalog-in-nhb)
+The default is `--event-format auto`. With the full UI on either platform,
+open a local file or right-click a project JSON file. Events work without a
+detector. The ODD sensor demo uses synthetic in-memory associations.
+Persisting a [detector catalog](event-data-and-outlines.md#detector-element-catalog-in-nhb)
 and binding external events to it remain open work.
 
 The [JSON parser](../src/event/event_json.cpp) builds one intermediate event
-at a time. [EventSource](../src/viewer/event_source.hpp) retains all decoded
-events, and only the selected event has GPU batches. The [web server](../src/web/static_server.cpp)
-serves files. Hosted startup selects a project archive, and the
-[embed protocol](viewer-embed.md) controls the camera. Neither currently
-accepts a live event feed. NHE is at the [storage design and measurement](event-data-and-outlines.md#calorimeter-storage-experiment)
-stage in this tree.
+at a time, with bounded lookahead during format detection. For files,
+[EventSource](../src/viewer/event_source.hpp) retains all decoded events.
+Only the selected event has GPU batches. A live submission holds one event.
+See the [storage study](event-data-and-outlines.md#calorimeter-storage-experiment)
+for the measurements behind the proposed recording layout.
 
 ## 1. Opening events
 
-Keep the initial UI small. Retain the project context menu, event selector,
-collection controls and inspector. The only new file control worth adding
-before the broader UI redesign is **Open events…** in **View > Events**,
-using the existing picker. Layout, recent files and a richer source browser
-can wait.
-
-Opening a local event file should leave the detector project and its saved
-contents untouched. In a locked publication, the publisher can allow local
-overlays while keeping project edits disabled. A local overlay stays on the
-user's machine and out of shared URLs. **Unload** detaches it. A generic
-file drop with no clear event signature should keep its usual project behavior.
+**View > Events > Open events…** reads a transient overlay, including
+on a locked detector. The file stays local and out of the saved project
+and shared URL. **Unload** detaches it. Project entries use the existing
+context menu and `ProjectFs`. Generic file drops keep their usual behavior.
+Layout, recent files and a richer source browser can wait.
 
 ### Detect the JSON format from structure
 
@@ -70,10 +66,11 @@ Reuse the [EDM4hep envelope rules](../src/event/edm4hep_json.cpp) and
 can help, but producers can omit them. Trying the Phoenix reader first can
 silently turn EDM4hep collections into arbitrary event attributes.
 
-- An explicit format from the caller or publisher selects the decoder.
-  Make `auto` the proposed default and retain both explicit CLI overrides.
+- An explicit format from the caller selects the decoder. Both
+  `--event-format phoenix` and `--event-format edm4hep` override `auto`.
 - Inspect the event tree before the decoder consumes it. Reuse the existing
-  parse and bound lookahead for inconclusive input. Validate the selected
+  parse. Buffer up to 32 inconclusive events with a 1 MiB budget for
+  nodes, keys and strings. Validate the selected
   format throughout the file. Report conflicting signatures with the event
   key. Never retry malformed data through a more permissive reader.
 - For inconclusive input opened as events, offer the existing format choices
@@ -92,16 +89,18 @@ silently turn EDM4hep collections into arbitrary event attributes.
 | One event | Immutable `EventScene` | Source rows, units, identifiers, associations and optional detector references |
 | User's view | Viewer | Camera, cuts, collection styles, selection and GPU resources |
 
-Start by adapting the existing vector of events. A source may provide a
-known count, lookup by key, a readable range, or a request for the producer
-to advance. Show only meaningful controls. A file's **Previous** seeks in
-source order. A debugger's **Next** releases a producer. Replaying a cached
-event must never advance or rewind that producer.
+[EventSession](../src/viewer/event_session.hpp) adapts the existing vector
+of events and one outstanding [live step](../src/viewer/event_step.hpp).
+A file's **Previous** seeks in source order. A debugger's **Next** releases
+a producer. Future indexed sources can provide ranges and a bounded cache.
+Replaying a cached event must never advance or rewind that producer.
 
 Keep the displayed event until its replacement has decoded, validated and
-uploaded successfully. Tag requests with a source generation and request ID.
-Ignore late completions after a seek or detach. Prepare large events away
-from the render loop, then install GPU resources on the viewer thread.
+uploaded successfully. Request IDs invalidate late file reads after a seek
+or detach. Live commands retain the exact step handle. Native HTTP workers
+decode and prepare events before the viewer thread installs GPU resources.
+Browser downloads are asynchronous, but WASM still decodes JSON on the
+main thread. Moving large decodes to a worker remains open.
 On failure, identify the requested event and keep the previous one usable.
 
 Preserve the camera, detector cut and styles keyed by collection kind and
@@ -114,16 +113,18 @@ World-space objects can still draw when their frame is compatible.
 
 ## 3. Stepping through a running job
 
-Preserve the original blocking POST model. A producer can use an HTTP client
-directly. A proposed helper around the connector would allow this loop.
+A producer can use an HTTP client directly or the
+[C++ example helper](../examples/event_display/event_client.hpp) with
+the connector. Call this loop on the producer thread.
 
 ```cpp
 for (const auto &input : events) {
     auto scene = makeEventScene(input);
-    if (display.showAndWait(scene) == Action::Stop) {
+    if (display.showAndWait(scene) == nodehammer::example::Action::Stop) {
         break;
     }
 }
+display.finish();
 ```
 
 A session has one controlling viewer and at most one outstanding step.
@@ -246,36 +247,74 @@ paged indexes. Static browsing needs no running experiment or session server.
 
 ## 6. Native, web and embedded control
 
-Extend the [typed viewer mailbox](../src/viewer/viewer_connection.hpp)
-used for camera control. The viewer drains commands before its idle checks.
-Local UI actions and external commands should call the same session operations.
-Keep bulk event bytes outside the camera JSON messages.
+The viewer drains the [typed mailbox](../src/viewer/viewer_connection.hpp)
+before its idle checks. Camera messages and event commands share this
+mailbox. Raw event bytes stay outside the camera JSON protocol.
 
 | Mode | Transfer and control |
 | --- | --- |
 | Interactive application | Local files and project entries feed the session. Use `ProjectFs` for project entries. |
-| Published WASM | Manifest and URL select a source and event. The browser fetches bytes on demand. |
+| Published WASM | Local overlays work today. Manifest selection and on-demand event fetches are proposed. |
 | Native debugger | An opt-in local listener submits immutable handles to the running viewer through the mailbox. |
-| WASM debugger | Extend `viewer serve` with opt-in session endpoints. The browser renders locally. A remote job can use loopback and SSH forwarding. |
-| Embedded surface | The host supplies controls through the [embed bridge](viewer-embed.md). Bind the channel to the intended parent and origin before accepting event data. |
+| WASM debugger | `viewer serve --live-events` enables the session endpoints. The browser renders locally. A remote job can use loopback and SSH forwarding. |
+| Embedded surface | The [embed bridge](viewer-embed.md) controls the camera. Event control would need a channel bound to the intended parent and origin. |
 
-Keep HTTP available to producers without an SDK dependency. Start with the
-original long-poll exchange for WASM. These are illustrative routes within
-a versioned session, independent of the producer language.
+### Blocking JSON protocol
+
+The [native listener](../src/web/event_server.cpp) and
+[local web server](../src/web/static_server.cpp) expose the same
+[producer routes](../src/web/event_routes.cpp) on loopback when enabled.
+Both accept local processes. Browser requests to the producer routes are
+rejected. Start with the [standard-library Python producer](../examples/event_display/producer.py).
+
+Send `POST /event` with `Content-Type: application/json` and a single
+event map such as `{"run/42":{"Hits":{"Tracker":[[1,2,3]]}}}`.
+The limit is 32 MiB per submission. Use mm, GeV and ns.
+
+| Header | Value |
+| --- | --- |
+| `X-NH-Session` | Fresh job ID of 1–64 ASCII letters, digits, underscores or hyphens |
+| `X-NH-Sequence` | Strictly increasing positive unsigned 64-bit decimal step number |
+| `X-NH-Format` | `phoenix` or `edm4hep` |
+
+The request blocks until the viewer returns HTTP 200 with
+`{"action":"next"}` or `{"action":"stop"}`. After the final Next,
+send `POST /end` with the session and last sequence to release the viewer
+for another job. This returns 204. Stop already releases the session.
+If the viewer stops a job between requests, the last Next reply stays
+unchanged. A later sequence from that producer receives Stop immediately.
+
+Only one job can be active. A retry of the latest completed step can
+recover its reply. A pending duplicate, stale sequence or competing job
+receives 409. Correct a rejected payload (422) and resubmit the same
+sequence. Cancellation returns 503. A transport failure leaves the outcome
+unknown, so never interpret it as Next.
+
+### Browser control
+
+The standalone local tab uses a unique `X-NH-Viewer` ID. Each step
+response includes the producer headers and an opaque `X-NH-Request`
+attempt ID. Echo all three identifiers (session, sequence and attempt)
+on step actions so a delayed acknowledgement cannot release a replacement.
+Keep decimal numbers as strings in JavaScript.
 
 | Request | Purpose |
 | --- | --- |
-| `POST /event` | Submit one NHE record or an explicitly identified single-event JSON map. Wait for the matching action. |
-| `GET /wait-event?after=N` | Wait for a later sequence or session end. Return a descriptor for the pending step. |
-| `GET /events/N` | Fetch that step's immutable bytes. Re-fetching does not advance the producer. |
-| `POST /presented` | Acknowledge the displayed sequence, or report a display failure. |
-| `POST /advance` | Submit Next or Stop for the specified session and sequence. |
+| `GET /wait-event` | Long poll for up to five seconds. Return pending JSON bytes directly or 204 when idle. `X-NH-Ended` identifies a finished job. |
+| `POST /presented` | Acknowledge the displayed step, or report a failure with `X-NH-Action: failed`. |
+| `POST /advance` | Send `X-NH-Action` with `next`, `stop` or `cancelled`. Between events, send `stop-after-next` for the last acknowledged step. |
+| `POST /heartbeat` | Renew the three-minute lease after the first tab attaches. |
+| `POST /disconnect` | Release the controller and cancel a pending step. |
 
-Use the same session logic in the native listener, with in-process delivery
-to the viewer. Keep file serving usable without enabling control endpoints.
-Expose a viewer-ready notification independently of detector readiness.
-The existing `ScenePresented` depends on detector upload, so waiting for it
-before sending the first event would stall an event-only display.
+Losing the controller for three minutes cancels a pending submission. A
+second tab receives 409 with `X-NH-Controlled: 1` and retries until control
+is free. The server keeps retired job and tab IDs for the lifetime of the
+listener to prevent delayed requests from reclaiming a session.
+
+Native delivery uses the mailbox directly. Both viewers acknowledge
+event presentation independently of detector upload. The existing
+`ScenePresented` notification requires a detector and would block an
+event-only display.
 
 ## 7. Experiment integration and earlier design
 

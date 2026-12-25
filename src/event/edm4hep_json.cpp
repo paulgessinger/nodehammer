@@ -14,6 +14,10 @@ namespace {
 using namespace detail;
 using event_json::Json;
 
+bool versionField(std::string_view name) {
+    return name == "edm4hepVersion" || name == "podioVersion";
+}
+
 enum class Kind {
     Header,
     Hit,
@@ -76,7 +80,7 @@ class Reader : public event_json::ReadContext {
         std::vector<Json> data;
         for (auto &[name, envelope] : j.items()) {
             path = scene.key + "/" + name;
-            if (name == "edm4hepVersion" || name == "podioVersion") {
+            if (versionField(name)) {
                 scene.attributes.emplace_back(name, attribute(envelope));
                 continue;
             }
@@ -480,6 +484,35 @@ class Reader : public event_json::ReadContext {
 };
 
 } // namespace
+
+event_json::Signature event_json::probeEdm4hepCollection(std::string_view name, const Json &value) {
+    if (versionField(name) || !value.is_object()) {
+        return Signature::None;
+    }
+    const auto id = value.find("collID");
+    const auto type = value.find("collType");
+    const auto rows = value.find("collection");
+    if (id != value.end() && id->is_number_integer() && type != value.end() && type->is_string() &&
+        !type->get_ref<const std::string &>().empty() && rows != value.end() && rows->is_array()) {
+        return Signature::Complete;
+    }
+    // Two envelope fields, one scalar, suggest a broken collection. Phoenix
+    // can legitimately use any of these names for its own row arrays.
+    if ((id != value.end() && !id->is_array() && (type != value.end() || rows != value.end())) ||
+        (type != value.end() && !type->is_array() && (id != value.end() || rows != value.end()))) {
+        return Signature::Incomplete;
+    }
+    return Signature::None;
+}
+
+void event_json::readEdm4hepEvent(Json &j, EventData &scene, DiagnosticList &diags) {
+    Reader reader(diags);
+    try {
+        reader.event(j, scene);
+    } catch (const Json::exception &e) {
+        reader.fail(e.what());
+    }
+}
 
 Edm4hepResult fromEdm4hepJson(std::string_view json) {
     Edm4hepResult result;

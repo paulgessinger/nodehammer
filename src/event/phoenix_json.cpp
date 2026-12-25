@@ -29,6 +29,8 @@ void checkUnits(const event_json::Context &context, PhoenixUnits units) {
 struct Reader : event_json::ReadContext {
     PhoenixUnits units;
 
+    void event(Json &j, EventData &scene);
+
     template <std::size_t N> std::array<double, N> coordinates(const Json &a, double scale) const {
         if (!a.is_array() || a.size() != N) {
             fail("Expected " + std::to_string(N) + " coordinates");
@@ -234,16 +236,13 @@ struct Reader : event_json::ReadContext {
         const auto base = path;
         std::string type;
         [[maybe_unused]] const bool raw = !items.empty() && items.front().is_array();
-        if constexpr (std::is_same_v<T, EventHit>) {
-            if (!items.empty()) {
-                const auto &first = items.front();
-                type = first.is_array() ? "Point" : first.value("type", "Point");
-            }
-        }
         for (auto &j : items) {
             path = base + "[" + std::to_string(out.size()) + "]";
             auto &row = out.emplace_back();
             if constexpr (std::is_same_v<T, EventHit>) {
+                if (out.size() == 1) {
+                    type = raw ? "Point" : j.value("type", "Point");
+                }
                 if (j.is_array() != raw) {
                     fail("Inconsistent hit encoding");
                 }
@@ -619,39 +618,76 @@ struct Writer : event_json::Context {
 };
 
 // Decode link targets first, independent of their order in the source.
+template <class Visitor> void visitGroups(Visitor visit) {
+    visit("Hits", &EventData::hits);
+    visit("Tracks", &EventData::tracks);
+    visit("Vertices", &EventData::vertices);
+    visit("CaloClusters", &EventData::caloClusters);
+    visit("CaloCells", &EventData::caloCells);
+    visit("PlanarCaloCells", &EventData::planarCaloCells);
+    visit("IrregularCaloCells", &EventData::irregularCaloCells);
+    visit("Jets", &EventData::jets);
+    visit("MissingEnergy", &EventData::missingEnergy);
+    visit("Muons", &EventData::muons);
+    visit("Electrons", &EventData::electrons);
+    visit("Photons", &EventData::photons);
+}
+
 template <class IO, class Scene> void transferCollections(IO &io, Json &j, Scene &event) {
-    io.collections(j, event, "Hits", event.hits);
-    io.collections(j, event, "Tracks", event.tracks);
-    io.collections(j, event, "Vertices", event.vertices);
-    io.collections(j, event, "CaloClusters", event.caloClusters);
-    io.collections(j, event, "CaloCells", event.caloCells);
-    io.collections(j, event, "PlanarCaloCells", event.planarCaloCells);
-    io.collections(j, event, "IrregularCaloCells", event.irregularCaloCells);
-    io.collections(j, event, "Jets", event.jets);
-    io.collections(j, event, "MissingEnergy", event.missingEnergy);
-    io.collections(j, event, "Muons", event.muons);
-    io.collections(j, event, "Electrons", event.electrons);
-    io.collections(j, event, "Photons", event.photons);
+    visitGroups(
+        [&](const char *name, auto field) { io.collections(j, event, name, event.*field); });
+}
+
+void Reader::event(Json &j, EventData &scene) {
+    if ((j.contains("event number") && j.contains("eventNumber")) ||
+        (j.contains("run number") && j.contains("runNumber"))) {
+        fail("Ambiguous event or run number");
+    }
+    scene.eventNumber = id(j, j.contains("event number") ? "event number" : "eventNumber");
+    scene.runNumber = id(j, j.contains("run number") ? "run number" : "runNumber");
+    transferCollections(*this, j, scene);
+    scene.attributes = attributes(j);
 }
 
 } // namespace
+
+event_json::Signature event_json::probePhoenixGroup(std::string_view name, const Json &value) {
+    bool known = false;
+    visitGroups([&](const char *kind, auto) { known = known || name == kind; });
+    if (!known || (value.is_object() && value.empty())) {
+        return Signature::None;
+    }
+    const auto validCollection = [&](const Json &collection) {
+        if (name != "PlanarCaloCells") {
+            return collection.is_array();
+        }
+        return collection.contains("plane") && collection.at("plane").is_array() &&
+               collection.contains("cells") && collection.at("cells").is_array();
+    };
+    // A malformed EDM4hep envelope can begin with an array named "collection".
+    return value.is_object() && std::all_of(value.begin(), value.end(), validCollection)
+               ? Signature::Complete
+               : Signature::Incomplete;
+}
+
+void event_json::readPhoenixEvent(Json &j, EventData &scene, DiagnosticList &diags,
+                                  double energyScale) {
+    Reader reader{{{codes::kFatalPhoenixJson, scene.key}, diags}, {.energyToGeV = energyScale}};
+    checkUnits(reader, reader.units);
+    try {
+        reader.event(j, scene);
+    } catch (const Json::exception &e) {
+        reader.fail(e.what());
+    }
+}
 
 PhoenixResult fromPhoenixJson(std::string_view json, PhoenixUnits units) {
     PhoenixResult result;
     result.units = units;
     Reader reader{{{codes::kFatalPhoenixJson, "Phoenix JSON"}, result.diags}, units};
     checkUnits(reader, units);
-    event_json::readEventMap(json, reader, result.events, [&](Json &j, EventData &scene) {
-        if ((j.contains("event number") && j.contains("eventNumber")) ||
-            (j.contains("run number") && j.contains("runNumber"))) {
-            reader.fail("Ambiguous event or run number");
-        }
-        scene.eventNumber =
-            reader.id(j, j.contains("event number") ? "event number" : "eventNumber");
-        scene.runNumber = reader.id(j, j.contains("run number") ? "run number" : "runNumber");
-        transferCollections(reader, j, scene);
-        scene.attributes = reader.attributes(j);
-    });
+    event_json::readEventMap(json, reader, result.events,
+                             [&](Json &j, EventData &scene) { reader.event(j, scene); });
     return result;
 }
 

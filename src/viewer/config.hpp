@@ -4,6 +4,7 @@
 #include <viewer/render_quality.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -64,7 +65,11 @@ struct Config {
     /// Optional startup event source. The native path is independent of the
     /// detector project. An empty key selects the first event in file order.
     std::string event_file;
-    std::string event_format{"phoenix"};
+    std::string event_format{"auto"};
+    bool live_events{};
+    /// Cancel held HTTP requests from the window cleanup callback, including
+    /// on platforms where the application main loop never returns.
+    std::function<void()> stop_event_server;
     std::string event_key;
     bool event_demo{};
     bool event_outline_xray{};      ///< Show sensor outlines through detector material.

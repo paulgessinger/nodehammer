@@ -67,23 +67,35 @@ still draw. External JSON events do not carry this demo mapping.
 
 ## Load JSON
 
-In the native or web viewer, add a JSON file to **Project** and right-click
-the file. Choose **Open Phoenix events (GeV)**, **Open Phoenix events (MeV)**
-or **Open EDM4hep events**. Import reads the entire file into memory. Only
-the selected event has display geometry on the GPU. The arrows follow the
-file's key order, which can differ from numerical event order.
+Open **View > Events** and choose **Open events…**. In the native and web
+viewers the file stays local, even on a locked detector, and leaves the
+saved project unchanged. **Unload** removes the overlay. For a JSON file
+already in **Project**, right-click it and choose **Open events**.
+
+The viewer detects Phoenix or EDM4hep from the collections inside each
+event. If the file is inconclusive, choose a reader in **Events**. To
+override detection up front, use the arrow beside **Open events…** or the
+project file's context menu. Choose **Phoenix (GeV)**, **Phoenix (MeV)**
+or **EDM4hep**. Automatic detection assumes GeV. A file mixing both formats
+is rejected. A failed import keeps the previous event visible.
+
+Import reads the entire file into memory. Only the selected event has
+display geometry on the GPU. The arrows follow the file's key order,
+which can differ from numerical event order.
 
 You can navigate an event while the detector project is incomplete or still
 loading. The viewer keeps the saved detector camera and cut settings during
 an event-only session. Scripted captures with detector geometry require
 both `--input` and `--config` and wait for the detector to finish loading.
 
-The native `open`, `shot` and `bench` commands also accept a path. Phoenix
-is the default. Here is an example using the
+The native `open`, `shot` and `bench` commands accept `--event-file`.
+`--event-format` defaults to `auto`. Override it with `phoenix` or
+`edm4hep`. Only Phoenix accepts `--event-energy-scale`. For the
 [ATLAS AllCalo sample](event-data-and-outlines.md#rendering-stress-test-with-atlas-allcalo)
-saved as `atlas.json`. The energy scale converts MeV to GeV.
+saved as `atlas.json`, use 0.001 to convert MeV to GeV.
 
 ```bash
+nodehammer viewer open --event-file events.json
 nodehammer viewer open --event-file atlas.json --event-energy-scale 0.001 \
   --event-key 8504001/330000 --event-cut 1
 nodehammer viewer open --event-file events.json --event-format edm4hep
@@ -95,6 +107,71 @@ absolute energy in GeV. Negative deposits are blue. The command-line cut
 initializes the cell thresholds. The counts show how many source rows have
 display geometry before filtering. Changing events preserves controls for
 collections with the same kind and name.
+
+## Step through a running job
+
+Start one viewer in a terminal. For a native window, run
+
+```bash
+nodehammer viewer open --event-port 8080
+```
+
+For a browser, use the [bundle](../README.md#building). With a separate
+`just wasm` build, append `--web-assets build/emscripten/RelWithDebInfo`.
+If the browser does not open automatically, open the printed URL including
+`?liveEvents=1` in a single tab.
+
+```bash
+nodehammer viewer serve --live-events --port 8080
+```
+
+Both listeners use loopback and work without a detector. In a second
+terminal at the repository root, send two synthetic events with the
+[Python example](../examples/event_display/producer.py).
+
+```bash
+python3 examples/event_display/producer.py 8080
+```
+
+Inspect the first event in **View > Events**. The producer waits while you
+orbit, pick rows or change cuts. Once the event appears, choose **Next**
+to release one step. The next event keeps the camera and collection
+settings. **Stop** ends the session, even during loading. Closing the
+viewer cancels a pending step. When a job finishes or stops, you can
+start another producer against the same viewer.
+
+If a job crashes between events, choose **Stop** to free the viewer.
+The browser can connect after the first event is sent. Once connected,
+it renews a three-minute lease. A lost connection, sleeping computer or
+frozen tab that misses this window cancels the pending event. A replacement
+tab waits for control. Reload a disconnected tab to rejoin.
+
+To try a locked detector, run the browser viewer with the bundled ODD tracker.
+Select **cm** for **Detector units** after the first step arrives.
+
+```bash
+nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml \
+  serve --live-events --port 8080
+```
+
+To send your own event map, append `events.json` to the Python command for
+Phoenix or `events.json --format edm4hep` for EDM4hep. Live input uses GeV
+and accepts up to 32 MiB of JSON per event.
+
+For a C++20 producer, run the [example](../examples/event_display/producer.cpp)
+from a configured native tree.
+
+```bash
+cmake --build --preset conan-relwithdebinfo --target nodehammer_event_producer
+build/RelWithDebInfo/nodehammer_event_producer 8080
+```
+
+Replace `makeScene` with your framework's conversion to `EventScene`. Call
+[`showAndWait`](../examples/event_display/event_client.hpp) on the producer
+thread for each step. After the final **Next**, call `finish()` to release
+the session. The helper uses [Phoenix JSON](connector.md#phoenix-json) and
+raises `NH1401` for unsupported data such as track states and detector
+element references.
 
 ## Inspect an event object
 
@@ -138,4 +215,4 @@ Dragging to orbit keeps the selection.
 
 See [event data and detector outlines](event-data-and-outlines.md) for the
 data model and proposed detector catalog. The [event display design](event-display-design.md)
-describes planned format detection, framework stepping and hosted recordings.
+describes the live protocol and plans for hosted recordings.

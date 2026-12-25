@@ -1,6 +1,7 @@
 #include "event_panel.hpp"
 
 #include <viewer/event_source.hpp>
+#include <viewer/event_step.hpp>
 
 #include <glm/gtc/type_ptr.hpp>
 #include <imgui.h>
@@ -12,6 +13,70 @@
 
 namespace nodehammer::viewer::ui {
 namespace {
+
+void formatChoices(const std::function<void(std::string_view, std::optional<double>)> &choose) {
+    if (ImGui::Selectable("Phoenix (GeV)")) {
+        choose("phoenix", 1.);
+    }
+    if (ImGui::Selectable("Phoenix (MeV)")) {
+        choose("phoenix", 0.001);
+    }
+    if (ImGui::Selectable("EDM4hep")) {
+        choose("edm4hep", std::nullopt);
+    }
+}
+
+// Keep Stop reachable during decode, even before the first event arrives.
+bool liveControls(const ViewerUiContext &ctx, const UiActions &actions) {
+    if (!ctx.event_connection_error.empty()) {
+        ImGui::TextWrapped("%.*s", static_cast<int>(ctx.event_connection_error.size()),
+                           ctx.event_connection_error.data());
+        return false;
+    }
+    if (ctx.event_stopping) {
+        ImGui::TextDisabled("Session stopped");
+        return false;
+    }
+    if (!ctx.event_step) {
+        if (ctx.cfg.live_events) {
+            ImGui::TextDisabled("Waiting for producer...");
+        }
+        return false;
+    }
+    const auto &step = *ctx.event_step;
+    const auto status = step.status();
+    ImGui::TextDisabled("Live   Step %llu", static_cast<unsigned long long>(step.sequence));
+    ImGui::SetItemTooltip("Session %s", step.session.c_str());
+    if (status == StepStatus::Failed) {
+        ImGui::TextWrapped("%s", step.error().c_str());
+        return false;
+    }
+    if (status == StepStatus::Cancelled || status == StepStatus::Stop) {
+        ImGui::TextDisabled("%s", status == StepStatus::Stop ? "Stopped" : "Cancelled");
+        return false;
+    }
+    ImGui::PushID(&step);
+    ImGui::BeginDisabled(status != StepStatus::Presented);
+    if (ImGui::Button("Next")) {
+        actions.next_step();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Stop")) {
+        actions.stop_step();
+    }
+    ImGui::PopID();
+    if (status == StepStatus::Next) {
+        ImGui::TextDisabled("Waiting for producer...");
+    } else if (status == StepStatus::Loading) {
+        if (ctx.quality.debug_view == DebugView::Overdraw) {
+            ImGui::TextWrapped("Turn off Overdraw to display the event.");
+        } else {
+            ImGui::TextDisabled("Loading event...");
+        }
+    }
+    return true;
+}
 
 void eventSelector(const EventView &view, float scale, const UiActions &actions) {
     const auto &events = view.source.events;
@@ -178,24 +243,49 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
         return;
     }
     auto &view = *ctx.events;
-    if (ImGui::Button("Load ODD demo")) {
-        actions.demo_events();
+    const bool live = liveControls(ctx, actions);
+    if (!live) {
+        if (ImGui::Button("Open events…")) {
+            actions.pick_events("auto", std::nullopt);
+        }
+        ImGui::SameLine();
+        if (ImGui::ArrowButton("##choose_reader", ImGuiDir_Down)) {
+            ImGui::OpenPopup("Open events as");
+        }
+        ImGui::SetItemTooltip("Choose format and energy units");
+        if (ImGui::BeginPopup("Open events as")) {
+            formatChoices(actions.pick_events);
+            ImGui::EndPopup();
+        }
+        if (actions.resolve_format) {
+            ImGui::TextWrapped("Could not identify the event format. Choose a reader.");
+            formatChoices(actions.resolve_format);
+            if (ImGui::Button("Cancel")) {
+                actions.resolve_format({}, std::nullopt);
+            }
+        }
+        if (ImGui::Button("Load ODD demo")) {
+            actions.demo_events();
+        }
+        if (view.current.source.valid()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Unload")) {
+                actions.clear_events();
+                ImGui::End();
+                return;
+            }
+        }
     }
     if (!view.current.source.valid()) {
-        ImGui::Spacing();
-        ImGui::TextWrapped("Add a JSON file in Project. Right-click it to choose Phoenix (GeV or "
-                           "MeV) or EDM4hep.");
-        ImGui::End();
-        return;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Unload")) {
-        actions.clear_events();
         ImGui::End();
         return;
     }
     ImGui::Separator();
-    eventSelector(view, ctx.cfg.event_world_scale, actions);
+    if (live) {
+        ImGui::TextWrapped("%s", view.current.source.key().c_str());
+    } else {
+        eventSelector(view, ctx.cfg.event_world_scale, actions);
+    }
     if (ImGui::Button("Frame event")) {
         actions.frame_event();
     }

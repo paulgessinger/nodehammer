@@ -195,6 +195,9 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
             // modal before committing — read-only backends will surface a reject.
             if (actions.remove_key && ImGui::BeginPopupContextItem("##file_ctx")) {
                 if (actions.open_events && lowerExtension(node.name) == ".json") {
+                    if (ImGui::MenuItem("Open events")) {
+                        actions.open_events(node.key, "auto", std::nullopt);
+                    }
                     if (ImGui::MenuItem("Open Phoenix events (GeV)")) {
                         actions.open_events(node.key, "phoenix", 1.);
                     }
@@ -202,7 +205,7 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
                         actions.open_events(node.key, "phoenix", 0.001);
                     }
                     if (ImGui::MenuItem("Open EDM4hep events")) {
-                        actions.open_events(node.key, "edm4hep", 1.);
+                        actions.open_events(node.key, "edm4hep", std::nullopt);
                     }
                     ImGui::Separator();
                 }

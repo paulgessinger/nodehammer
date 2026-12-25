@@ -291,6 +291,8 @@ set(NH_CORE_SOURCES
     # Archive-internal project manifest (nodehammer.toml [project]) parser — pure
     # toml++, no GUI deps, so it lives in the lib and the unit tests link it.
     src/viewer/project_manifest.cpp
+    # Shared blocking handoff. Both the native server and WASM viewer use it.
+    src/viewer/event_step.cpp
     # The command line. `run.cpp` holds the entry point the public
     # include/nodehammer/cli.hpp declares; the rest are its subcommands.
     #
@@ -330,6 +332,7 @@ set(NH_APP_SOURCES
     src/viewer/camera.cpp
     src/viewer/event_render_data.cpp
     src/viewer/event_source.cpp
+    src/viewer/event_session.cpp
     src/viewer/outline_data.cpp
     src/viewer/event_outlines.cpp
     src/viewer/event_pick.cpp
@@ -488,6 +491,7 @@ if(NOT EMSCRIPTEN)
         src/viewer/filesystem_project_fs.cpp
         src/viewer/native_bag_project_fs.cpp
         src/web/static_server.cpp
+        src/web/event_routes.cpp
         src/web/stage.cpp
         src/web/open_browser.cpp
         # Packing mounts a FilesystemProjectFs, so it is gated here rather than
@@ -501,8 +505,17 @@ if(NOT EMSCRIPTEN)
         # subcommand — which is right, since it *is* the viewer.
         src/cli/cmd_viewer_web.cpp
     )
-    # Private: httplib.h is included by static_server.cpp and by nothing else,
-    # least of all a header. Header-only, so the shared library gains no link
+    # The native event listener depends on the viewer mailbox, which lives
+    # in the application archive, outside the installed headless library.
+    list(APPEND NH_APP_SOURCES src/web/event_server.cpp)
+    add_executable(nodehammer_event_producer examples/event_display/producer.cpp)
+    if(NOT NODEHAMMER_BUILD_TESTS)
+        set_target_properties(nodehammer_event_producer PROPERTIES EXCLUDE_FROM_ALL YES)
+    endif()
+    set_target_properties(nodehammer_event_producer PROPERTIES CXX_STANDARD 20)
+    target_link_libraries(nodehammer_event_producer PRIVATE
+        nodehammer::connector httplib::httplib nlohmann_json::nlohmann_json)
+    # Private: httplib.h stays inside the servers. The shared library gains no link
     # dependency and its package config gains no requirement.
     list(APPEND NH_CORE_PRIVATE_DEPS httplib::httplib)
 

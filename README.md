@@ -421,14 +421,21 @@ It leaves individually resolved layers and untagged meshes unchanged.
 
 ### Event display
 
-Run a [synthetic collision over the ODD tracker](docs/event-viewer.md) or load
-Phoenix and EDM4hep JSON from **Project**. Use **View > Events** to change
-the event, hide collections and adjust energy thresholds.
+Open **View > Events** and choose **Open events…** in the native or web viewer
+to overlay Phoenix or EDM4hep JSON without adding it to the detector project.
+The viewer detects the format. Use the arrow beside the button to choose a
+reader or select Phoenix input in MeV. You can also start with events alone
+or try a [synthetic collision over the ODD tracker](docs/event-viewer.md).
 
 ```bash
+build/RelWithDebInfo/nodehammer viewer open --event-file events.json
 build/RelWithDebInfo/nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml open \
   --event-demo --event-world-scale 0.1 --angle-cut --cut-start 340 --cut-end 205 --event-full-azimuth
 ```
+
+To [step through a running job](docs/event-viewer.md#step-through-a-running-job),
+start `viewer open --event-port 8080` or `viewer serve --live-events --port 8080`.
+The Python and C++ examples wait for **Next** or **Stop** after each event.
 
 ### …in a browser
 

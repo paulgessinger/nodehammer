@@ -414,6 +414,47 @@ EM_JS(void, nh_viewer_open_file_picker, (), {
 });
 // clang-format on
 
+// A local event overlay bypasses both the project upload batch and IndexedDB.
+// Carry the request ID across the asynchronous read, even for an error.
+// clang-format off
+EM_JS(void, nh_viewer_open_event_picker, (uint32_t request_id), {
+    var input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json';
+    input.hidden = true;
+    input.addEventListener('cancel', function() { input.remove(); });
+    input.addEventListener('change', async function() {
+        var file = input.files[0];
+        input.remove();
+        if (!file) {
+            return;
+        }
+        var bytes;
+        try {
+            // Avoid truncating a large file size at the wasm32 allocation boundary.
+            if (file.size > 0x7fffffff) {
+                throw new RangeError();
+            }
+            bytes = new Uint8Array(await file.arrayBuffer());
+        } catch (e) {
+            Module['_nh_viewer_event_file'](request_id, 0, 0);
+            return;
+        }
+        var ptr = Module['_malloc'](bytes.length || 1);
+        try {
+            if (ptr) {
+                Module['HEAPU8'].set(bytes, ptr);
+            }
+            Module['_nh_viewer_event_file'](request_id, ptr, bytes.length);
+        } finally {
+            Module['_free'](ptr);
+        }
+    });
+    document.body.appendChild(input);
+    input.click();
+});
+// clang-format on
+
 // Open a single `.nhproj` archive as a whole project. A transient
 // `<input type=file accept=.nhproj>` (dispatched inline off the click gesture),
 // then the archive bytes are pushed to C++ via `nh_viewer_open_archive`, which
@@ -605,6 +646,9 @@ void Platform::clearProjectBlob() { nh_viewer_idb_delete(kProjectBlobKey); }
 void Platform::fetchRuntimeForPublish() { nh_viewer_publish_fetch_runtime(); }
 
 void Platform::openFilePicker() { nh_viewer_open_file_picker(); }
+void Platform::openEventPicker(std::uint32_t request_id) {
+    nh_viewer_open_event_picker(request_id);
+}
 void Platform::openFolderPicker() {} // no folder picker on web today
 void Platform::openArchivePicker() { nh_viewer_open_archive_picker(); }
 void Platform::saveArchivePicker() {} // web archives persist via downloadArchive
@@ -684,6 +728,21 @@ EMSCRIPTEN_KEEPALIVE
 void nh_viewer_end_upload_batch(void * /*handle*/) {
     // No-op: each addBytes already updated the project; the build trigger
     // picks up the new state on the next frame poll.
+}
+
+EMSCRIPTEN_KEEPALIVE
+void nh_viewer_event_file(std::uint32_t request_id, const std::uint8_t *data, std::size_t size) {
+    auto *app = nodehammer::viewer::App::instance();
+    if (app == nullptr) {
+        return;
+    }
+    if (data == nullptr) {
+        app->onEventFileError(request_id, "Cannot read the event file into memory");
+    } else if (size == 0) {
+        app->onEventFileError(request_id, "The event file is empty");
+    } else {
+        app->onEventFile(request_id, std::as_bytes(std::span{data, size}));
+    }
 }
 
 EMSCRIPTEN_KEEPALIVE

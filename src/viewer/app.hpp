@@ -4,6 +4,7 @@
 #include <viewer/png_export.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <span>
@@ -72,6 +73,11 @@ class App {
 
     /// Select the startup event before run(). GPU resources are created on init.
     void setEvents(EventSource source);
+
+    /// Picker callbacks for transient overlays. Consume the bytes synchronously
+    /// and ignore responses for requests superseded while a read was pending.
+    void onEventFile(std::uint32_t request_id, std::span<const std::byte> bytes);
+    void onEventFileError(std::uint32_t request_id, std::string message);
 
     /// Hand the viewer a project. Each frame the App polls it; while
     /// Fetching it draws a progress / placeholder panel, and on Ready it

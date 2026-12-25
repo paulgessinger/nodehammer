@@ -48,6 +48,8 @@ add_executable(nodehammer_tests
     viewer/test_app_state.cpp
     viewer/test_event_render_data.cpp
     viewer/test_event_source.cpp
+    viewer/test_event_session.cpp
+    viewer/test_event_step.cpp
     viewer/test_outline_data.cpp
     viewer/test_event_outlines.cpp
     viewer/test_event_pick.cpp
@@ -81,6 +83,10 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(nodehammer_tests PRIVATE httplib::httplib)
 
     target_sources(nodehammer_tests PRIVATE
+        viewer/test_event_producer.cpp
+        web/test_event_server.cpp
+        web/test_event_routes.cpp
+        web/test_event_client.cpp
         viewer/test_filesystem_project_fs.cpp
         viewer/test_native_bag_project_fs.cpp
     )
@@ -185,6 +191,7 @@ if(NODEHAMMER_WITH_VIEWER AND NOT EMSCRIPTEN)
     endfunction()
 
     nh_add_viewer_usage_test(missing_event_file NH0901 viewer open --event-file no-such-events.json)
+    nh_add_viewer_usage_test(live_non_loopback NH0900 viewer serve --host 0.0.0.0 --live-events)
     nh_add_viewer_usage_test(negative_event_cut NH0900 viewer open --event-demo --event-cut -1)
     nh_add_viewer_usage_test(unknown_event_key NH0900 viewer open --event-demo --event-key absent)
     nh_add_viewer_usage_test(partial_camera NH0900 viewer open --camera-distance 5)

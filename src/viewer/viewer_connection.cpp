@@ -1,11 +1,36 @@
+#include <viewer/event_step.hpp>
 #include <viewer/viewer_connection.hpp>
 
 #include <utility>
 
 namespace nodehammer::viewer {
 
+void ViewerConnection::setEventOptions(const EventDisplayOptions &options) {
+    const std::lock_guard lock{mutex_};
+    event_options_ = options;
+}
+
+EventDisplayOptions ViewerConnection::eventOptions() {
+    const std::lock_guard lock{mutex_};
+    return event_options_;
+}
+
 void ViewerConnection::submit(commands::Command command) {
     const std::lock_guard lock{mutex_};
+    if (std::holds_alternative<commands::BeginEvent>(command)) {
+        // A producer can disconnect or reject input faster than a stalled
+        // viewer drains its mailbox. Release abandoned payloads before
+        // queuing the next attempt, preserving the order of camera commands.
+        std::erase_if(commands_, [](const auto &queued) {
+            if (const auto *show = std::get_if<commands::ShowEvent>(&queued)) {
+                return show->step && show->step->status() != StepStatus::Loading;
+            }
+            if (const auto *begin = std::get_if<commands::BeginEvent>(&queued)) {
+                return begin->step && begin->step->status() != StepStatus::Loading;
+            }
+            return false;
+        });
+    }
     commands_.push_back(std::move(command));
 }
 

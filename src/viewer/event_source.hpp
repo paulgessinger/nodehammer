@@ -40,8 +40,11 @@ struct EventView {
     /// Format metadata only when the selection changes.
     void select(std::optional<EventSelection> picked);
     void clearHiddenSelection();
+    void applyStyles(EventRenderData &result);
 
     [[nodiscard]] EventRenderData prepare(std::size_t next, const EventDisplayOptions &options);
+    [[nodiscard]] EventRenderData prepare(const EventSource &candidate, std::size_t next,
+                                          const EventDisplayOptions &options);
 
   private:
     struct LayerStyle {
@@ -54,8 +57,13 @@ struct EventView {
 
 /// Read the event map in source order. The scale converts Phoenix energies
 /// to GeV. EDM4hep already supplies GeV. An empty map cannot be displayed.
-[[nodiscard]] EventSource loadEvents(std::string_view json, std::string_view format,
-                                     double energy_scale = 1.0);
+[[nodiscard]] EventSource loadEvents(std::string_view json, std::string_view format = "auto",
+                                     std::optional<double> energy_scale = std::nullopt);
+
+/// A producer step must have exactly one event. Stop at a second key,
+/// before parsing its payload.
+[[nodiscard]] EventSource loadSingleEvent(std::string_view json, std::string_view format,
+                                          std::optional<double> energy_scale = std::nullopt);
 
 /// Two synthetic collisions and a close-up of ODD sensor associations.
 [[nodiscard]] EventSource demoEvents();

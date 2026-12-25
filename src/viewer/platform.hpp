@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -190,6 +191,10 @@ class Platform {
     /// (NFD's modal spawns a nested run loop on macOS / Windows).
     void openFilePicker();
 
+    /// Pick one JSON event file and deliver its bytes directly to the App.
+    /// The file never enters the project or its persistent working set.
+    void openEventPicker(std::uint32_t request_id);
+
     /// Request a "pick a folder" gesture. Native records a latch
     /// drained by `drainPickers()`; web is a no-op (no folder picker
     /// without `<input webkitdirectory>`, Stage 4+ concern). The App
@@ -210,11 +215,8 @@ class Platform {
     /// `downloadArchive`.
     void saveArchivePicker();
 
-    /// Run any pending picker modal latched by `openFilePicker` /
-    /// `openFolderPicker` / `openArchivePicker` / `saveArchivePicker`. Called once at end of frame
-    /// after the ImGui
-    /// pass has been rendered and committed. No-op on web — web
-    /// pickers dispatch inline at click time.
+    /// Run pending native picker modals once at end of frame after the ImGui
+    /// pass has been rendered and committed. Web pickers dispatch inline.
     void drainPickers();
 
   private:

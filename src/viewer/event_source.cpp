@@ -1,11 +1,9 @@
 #include <viewer/event_outlines.hpp>
 #include <viewer/event_source.hpp>
 
-#include "diagnostic_codes.hpp"
+#include "event/event_json.hpp"
 
-#include <nodehammer/edm4hep_json.hpp>
 #include <nodehammer/event_builder.hpp>
-#include <nodehammer/phoenix_json.hpp>
 
 #include <algorithm>
 #include <array>
@@ -28,14 +26,24 @@ void EventView::clearHiddenSelection() {
 }
 
 EventRenderData EventView::prepare(std::size_t next, const EventDisplayOptions &options) {
+    return prepare(source, next, options);
+}
+
+EventRenderData EventView::prepare(const EventSource &candidate, std::size_t next,
+                                   const EventDisplayOptions &options) {
     auto display = options;
-    const auto &event = source.events.at(next);
-    if (source.detector && event.key() == "demo/sensors") {
+    const auto &event = candidate.events.at(next);
+    if (candidate.detector && event.key() == "demo/sensors") {
         // The full-detector demo markers are bigger than a pixel module.
         display.hit_diameter = 3.5f;
         display.track_diameter = 0.9f;
     }
     auto result = prepareEvent(event, display);
+    applyStyles(result);
+    return result;
+}
+
+void EventView::applyStyles(EventRenderData &result) {
     // Keep only presentation settings across gaps in collection coverage.
     for (const auto &layer : current.layers) {
         styles_.insert_or_assign({layer.kind, layer.name},
@@ -49,28 +57,22 @@ EventRenderData EventView::prepare(std::size_t next, const EventDisplayOptions &
             layer.energy_cut = it->second.energy_cut;
         }
     }
-    return result;
 }
 
-EventSource loadEvents(std::string_view json, std::string_view format, double energy_scale) {
-    if (format == "phoenix") {
-        auto result = fromPhoenixJson(json, {.energyToGeV = energy_scale});
-        if (result.events.empty()) {
-            throw Error(codes::kFatalPhoenixJson, "No events in Phoenix JSON");
-        }
-        return {std::move(result.events), std::move(result.diags)};
-    }
-    if (format == "edm4hep") {
-        if (energy_scale != 1.0) {
-            throw Error(codes::kFatalEdm4hepJson, "EDM4hep energies are already in GeV");
-        }
-        auto result = fromEdm4hepJson(json);
-        if (result.events.empty()) {
-            throw Error(codes::kFatalEdm4hepJson, "No events in EDM4hep JSON");
-        }
-        return {std::move(result.events), std::move(result.diags)};
-    }
-    throw Error(codes::kFatalImportFormatUnknown, "Unknown event format", format);
+EventSource loadEvents(std::string_view json, std::string_view format,
+                       std::optional<double> energy_scale) {
+    EventSource source;
+    event_json::readEventFile(json, format, energy_scale, source.events, source.diags,
+                              event_json::EventCount::Map);
+    return source;
+}
+
+EventSource loadSingleEvent(std::string_view json, std::string_view format,
+                            std::optional<double> energy_scale) {
+    EventSource source;
+    event_json::readEventFile(json, format, energy_scale, source.events, source.diags,
+                              event_json::EventCount::Single);
+    return source;
 }
 
 namespace {

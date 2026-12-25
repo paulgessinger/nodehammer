@@ -81,6 +81,7 @@ struct EventDisplayOptions {
     float cluster_side{95.f};
     float length_per_gev{30.f};
     float cell_cut{};
+    bool operator==(const EventDisplayOptions &) const = default;
 };
 
 [[nodiscard]] EventRenderData prepareEvent(const EventScene &event,

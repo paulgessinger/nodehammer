@@ -182,6 +182,7 @@ void addViewerServeOptions(CLI::App &sub) {
     sub.add_option("--port", "Port to serve on (0 picks a free one)");
     sub.add_option("--host", "Address to bind (default 127.0.0.1)");
     sub.add_flag("--no-browser", "Print the URL, open nothing");
+    sub.add_flag("--live-events", "Enable the blocking event debugger on loopback");
     sub.add_option("--web-assets", "Directory holding the built wasm runtime");
 }
 
@@ -189,6 +190,11 @@ void runViewerServe(CLI::App &viewer, CLI::App &serve, const CliOptions &options
                     ir::ImporterRegistry &registry) {
     const Narrator say{options};
     runOrReport("viewer serve", [&] {
+        const auto host = optionText(serve, "--host", "127.0.0.1");
+        const bool live = serve.count("--live-events") > 0;
+        if (live && host != "127.0.0.1" && host != "localhost") {
+            throw Error{codes::kFatalCliUsage, "--live-events requires 127.0.0.1 or localhost"};
+        }
         web::LadderInputs inputs{};
         inputs.explicitDir = optionText(serve, "--web-assets");
         inputs.embedderDir = options.webAssets;
@@ -218,10 +224,10 @@ void runViewerServe(CLI::App &viewer, CLI::App &serve, const CliOptions &options
         stage.geometry = optionText(viewer, "--input");
         const web::StagedRoot staged = web::stageRoot(stage);
 
-        const std::string host = optionText(serve, "--host", "127.0.0.1");
         web::ServeOptions serveOptions{};
         serveOptions.root = staged.dir;
         serveOptions.host = host;
+        serveOptions.live_events = live;
         serveOptions.port = static_cast<unsigned short>(
             serve.count("--port") > 0 ? serve.get_option("--port")->as<int>() : 0);
         web::ServerHandle server = web::serve(serveOptions);
@@ -240,9 +246,10 @@ void runViewerServe(CLI::App &viewer, CLI::App &serve, const CliOptions &options
         // archive path there: it is the one thing a caller wants back, and a
         // script that starts a server in the background and needs to know where
         // it landed should not have to find it inside a banner.
-        std::println("{}", server.url());
+        const auto url = server.url() + (live ? "/?liveEvents=1" : "");
+        std::println("{}", url);
 
-        if (serve.count("--no-browser") == 0 && !web::openInBrowser(server.url())) {
+        if (serve.count("--no-browser") == 0 && !web::openInBrowser(url)) {
             say("could not open a browser; the URL above still works");
         }
         say("Ctrl-C to stop.");

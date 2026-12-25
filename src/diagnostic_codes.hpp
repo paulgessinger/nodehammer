@@ -206,5 +206,7 @@ inline constexpr std::string_view kInfoUntypedEventCollection = "NH1405";
 inline constexpr std::string_view kFatalEventBuilder = "NH1406";
 inline constexpr std::string_view kFatalEmptyEventScene = "NH1407";
 inline constexpr std::string_view kWarnNullEventValue = "NH1408";
+inline constexpr std::string_view kFatalEventFormatUnknown = "NH1409";
+inline constexpr std::string_view kFatalEventJson = "NH1410";
 
 } // namespace nodehammer::codes

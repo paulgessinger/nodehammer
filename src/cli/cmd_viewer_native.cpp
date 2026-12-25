@@ -8,7 +8,9 @@
 #include <viewer/config.hpp>
 #include <viewer/event_source.hpp>
 #include <viewer/filesystem_project_fs.hpp>
+#include <viewer/viewer_connection.hpp>
 #include <viewer/watched_filesystem_project_fs.hpp>
+#include <web/event_server.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -122,7 +124,7 @@ WindowOptions addWindowOptions(CLI::App &sub,
     sub.add_flag("--event-demo", cfg->event_demo, "Show synthetic ODD collisions and sensor hits")
         ->excludes(win.eventFileOpt);
     sub.add_option("--event-format", cfg->event_format, "Input event format")
-        ->check(CLI::IsMember({"phoenix", "edm4hep"}))
+        ->check(CLI::IsMember({"auto", "phoenix", "edm4hep"}))
         ->capture_default_str()
         ->needs(win.eventFileOpt);
     sub.add_option("--event-key", cfg->event_key, "Select an event by key (default: first)");
@@ -220,6 +222,13 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
 
     const auto openWin = addWindowOptions(*openSub, cfg, initialCamera, cameraYawDeg,
                                           cameraPitchDeg, cullModeStr, backgroundStr);
+    auto *eventPort = openSub
+                          ->add_option("--event-port", "Listen for blocking event POSTs on "
+                                                       "127.0.0.1 (0 picks a free port)")
+                          ->type_name("PORT")
+                          ->check(CLI::Range(0, 65535))
+                          ->excludes(openWin.eventFileOpt)
+                          ->excludes(openSub->get_option("--event-demo"));
     const auto shotWin = addWindowOptions(*shotSub, cfg, initialCamera, cameraYawDeg,
                                           cameraPitchDeg, cullModeStr, backgroundStr);
     const auto benchWin = addWindowOptions(*benchSub, cfg, initialCamera, cameraYawDeg,
@@ -262,7 +271,7 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
     // window option are resolved the same way whether a person is going to look
     // at the result or a file is.
     const auto runNative = [viewer, cfg, initialCamera, cameraYawDeg, cameraPitchDeg, cullModeStr,
-                            backgroundStr, screenshot,
+                            backgroundStr, screenshot, eventPort,
                             benchScale](NativeMode mode, const WindowOptions &win,
                                         const std::string &outPath) {
         // The only command that never had one. Every other `cmd_*.cpp` has run
@@ -358,7 +367,7 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
                 throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
                                         "--event-key requires --event-file or --event-demo"};
             }
-            if (*win.eventEnergyScaleOpt && cfg->event_format != "phoenix") {
+            if (*win.eventEnergyScaleOpt && cfg->event_format == "edm4hep") {
                 throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
                                         "--event-energy-scale applies only to Phoenix JSON"};
             }
@@ -395,7 +404,8 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
             }
 
             // An event-only session has no implicit detector project.
-            if (projectPath.empty() && inputPath.empty() && !hasEvents) {
+            cfg->live_events = eventPort->count() != 0;
+            if (projectPath.empty() && inputPath.empty() && !hasEvents && !cfg->live_events) {
                 std::error_code cwd_ec;
                 const auto cwd = std::filesystem::current_path(cwd_ec);
                 if (cwd_ec) {
@@ -406,14 +416,27 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
                 projectPath = cwd.string();
             }
 
-            nodehammer::viewer::App::Handle application(*cfg);
+            nodehammer::web::EventServer eventServer;
+            auto windowConfig = *cfg;
+            if (cfg->live_events) {
+                windowConfig.connection = std::make_shared<nodehammer::viewer::ViewerConnection>();
+                windowConfig.connection->setEventOptions(
+                    {.world_scale = cfg->event_world_scale, .cell_cut = cfg->event_cut});
+                eventServer =
+                    nodehammer::web::serveEvents(windowConfig.connection, eventPort->as<int>());
+                windowConfig.stop_event_server = [&eventServer] { eventServer.stop(); };
+                std::println(stderr, "viewer: listening for events at http://127.0.0.1:{}/event",
+                             eventServer.port());
+            }
+            nodehammer::viewer::App::Handle application(std::move(windowConfig));
             if (cfg->event_demo) {
                 application->setEvents(nodehammer::viewer::demoEvents());
             } else if (*win.eventFileOpt) {
                 const auto bytes = nodehammer::detail::file_io::readFile(cfg->event_file);
                 application->setEvents(nodehammer::viewer::loadEvents(
                     {reinterpret_cast<const char *>(bytes.data()), bytes.size()}, cfg->event_format,
-                    cfg->event_energy_scale));
+                    *win.eventEnergyScaleOpt ? std::optional{cfg->event_energy_scale}
+                                             : std::nullopt));
             }
             if (mode == NativeMode::Shot) {
                 application->requestScreenshot(outPath, *screenshot);
