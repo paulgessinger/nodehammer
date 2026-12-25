@@ -1,4 +1,5 @@
 #include "cli_common.hpp"
+#include "web_event_options.hpp"
 
 #include "web/open_browser.hpp"
 #include "web/runtime_locator.hpp"
@@ -183,6 +184,7 @@ void addViewerServeOptions(CLI::App &sub) {
     sub.add_option("--host", "Address to bind (default 127.0.0.1)");
     sub.add_flag("--no-browser", "Print the URL, open nothing");
     sub.add_flag("--live-events", "Enable the blocking event debugger on loopback");
+    nodehammer::cli::addWebEventOptions(sub)->excludes(sub.get_option("--live-events"));
     sub.add_option("--web-assets", "Directory holding the built wasm runtime");
 }
 
@@ -217,6 +219,7 @@ void runViewerServe(CLI::App &viewer, CLI::App &serve, const CliOptions &options
         web::StageOptions stage{};
         stage.importers = &registry;
         stage.runtime = runtime.dir;
+        nodehammer::cli::setWebEventOptions(serve, stage);
         stage.target = staging.path();
         stage.title = optionText(viewer, "--title");
         stage.project = optionText(viewer, "path");

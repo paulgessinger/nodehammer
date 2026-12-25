@@ -20,7 +20,9 @@ bool EventSession::busy() const {
 }
 
 bool EventSession::attached() const {
-    return busy() || (step_ && !stopping() && step_->status() == StepStatus::Next);
+    return busy() || (step_ && !stopping() &&
+                      (step_->status() == StepStatus::Next ||
+                       (step_->monitor && step_->status() == StepStatus::Failed)));
 }
 
 std::uint32_t EventSession::request() { return ++request_; }
@@ -30,6 +32,7 @@ bool EventSession::current(std::uint32_t id) const { return id == request_ && !a
 void EventSession::install(EventSource source, std::size_t index, EventRenderData data) {
     view.source = std::move(source);
     view.index = index;
+    view.loading_index.reset();
     view.current = std::move(data);
     view.fields.clear();
     view.visible_outlines = 0;
@@ -45,6 +48,8 @@ bool EventSession::open(std::uint32_t id, EventSource source, std::size_t index,
     auto data = view.prepare(source, index, options);
     upload(data);
     install(std::move(source), index, std::move(data));
+    paused_ = false;
+    deferred_.reset();
     step_.reset();
     installed_ = false;
     return true;
@@ -55,9 +60,13 @@ void EventSession::select(std::size_t index, const EventDisplayOptions &options,
     auto data = view.prepare(index, options);
     upload(data);
     view.current = std::move(data);
-    view.index = index;
     view.fields.clear();
-    ++request_;
+    // Rebuilding the current event in new units must not invalidate an
+    // outstanding file read. Only an actual navigation changes the request.
+    if (view.index != index) {
+        view.index = index;
+        ++request_;
+    }
 }
 
 void EventSession::clear() {
@@ -66,6 +75,8 @@ void EventSession::clear() {
             stop(step_);
         }
     }
+    paused_ = false;
+    deferred_.reset();
     step_.reset();
     clearView();
 }
@@ -77,16 +88,22 @@ void EventSession::clearView() {
 }
 
 void EventSession::stop(const std::shared_ptr<EventStep> &step) {
-    if (step && step == step_ && (step->stop() || step->stopAfterNext())) {
+    if (step && step == step_ &&
+        (step->stop() || step->stopAfterNext() || step->stopAfterFailure())) {
         // Cover a submission already in flight when the user clicked Stop.
         stopped_session_ = step->session;
+        deferred_.reset();
+        paused_ = false;
     }
 }
 
 void EventSession::end(std::string_view session) {
     // A previous job's end can be queued behind the first step of a new job.
     // Keep the last event and its selection available for inspection.
-    if (step_ && step_->session == session && step_->status() == StepStatus::Next) {
+    if (step_ && step_->session == session &&
+        (step_->status() == StepStatus::Next || (step_->monitor && !busy()))) {
+        paused_ = false;
+        deferred_.reset();
         step_.reset();
         installed_ = false;
         stopped_session_.reset();
@@ -96,6 +113,8 @@ void EventSession::end(std::string_view session) {
 void EventSession::disconnect(std::string message) {
     if (step_) {
         step_->cancel();
+        paused_ = false;
+        deferred_.reset();
         step_.reset();
     }
     installed_ = false;
@@ -104,11 +123,17 @@ void EventSession::disconnect(std::string message) {
 }
 
 bool EventSession::begin(std::shared_ptr<EventStep> step) {
-    if (!step || step->status() != StepStatus::Loading || step == step_) {
+    // Decode can finish before the mailbox is drained. Monitor failures
+    // retain the session controls so the user can still stop the publisher.
+    if (!step || step == step_ ||
+        (step->status() != StepStatus::Loading &&
+         !(step->monitor && step->status() == StepStatus::Failed))) {
         return false;
     }
     if (stopped_session_ == step->session) {
-        step->stop();
+        if (!step->stop()) {
+            step->stopAfterFailure();
+        }
         return false;
     }
     if (busy()) {
@@ -118,6 +143,10 @@ bool EventSession::begin(std::shared_ptr<EventStep> step) {
     ++request_;
     stopped_session_.reset();
     connection_error_.clear();
+    if (!step->monitor || !step_ || step_->session != step->session) {
+        paused_ = false;
+    }
+    deferred_.reset();
     step_ = std::move(step);
     installed_ = false;
     return true;
@@ -127,6 +156,12 @@ bool EventSession::show(commands::ShowEvent event, const EventDisplayOptions &op
                         const Upload &upload) {
     auto &[step, source, data, prepared_options] = event;
     if (!step || step != step_ || installed_ || step->status() != StepStatus::Loading) {
+        return false;
+    }
+    if (step->monitor && paused_ && view.current.source.valid()) {
+        // Pause can land after /advance but before the next delivery.
+        // Pin the inspected event and retain at most this one pending step.
+        deferred_ = std::move(event);
         return false;
     }
     if (source.events.size() != 1) {
@@ -152,9 +187,28 @@ bool EventSession::show(commands::ShowEvent event, const EventDisplayOptions &op
     }
 }
 
+void EventSession::pause(bool paused) {
+    if (!step_ || !step_->monitor) {
+        return;
+    }
+    paused_ = paused;
+    if (!paused && step_->status() == StepStatus::Presented) {
+        step_->next();
+    }
+}
+
+std::optional<commands::ShowEvent> EventSession::resumePending() {
+    if (paused_) {
+        return std::nullopt;
+    }
+    return std::exchange(deferred_, std::nullopt);
+}
+
 void EventSession::presented() {
     if (installed_) {
-        step_->presented();
+        if (step_->presented() && step_->monitor && !paused_) {
+            step_->next();
+        }
         installed_ = false;
     }
 }

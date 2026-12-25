@@ -52,7 +52,7 @@ TEST_CASE("Event client posts one Phoenix scene per step and respects Stop", "[w
             res.set_content(posts.size() == 1 ? R"({"action":"next"})" : R"({"action":"stop"})",
                             "application/json");
         });
-        EventClient client(viewer.port, 3s);
+        EventClient client(viewer.port, 3s, nodehammer::example::Format::Phoenix);
         nodehammer::EventBuilder unsupported{"run/42"};
         unsupported.hits("H").add({.element = nodehammer::DetectorElementKey{"sensor", 1}});
         const auto unrepresentable = unsupported.finish();
@@ -107,7 +107,7 @@ TEST_CASE("Event client cannot advance after a failed or ambiguous reply", "[web
                 res.set_content(reply, "application/json");
             }
         });
-        EventClient client(viewer.port, 3s);
+        EventClient client(viewer.port, 3s, nodehammer::example::Format::Phoenix);
         const auto scene = nodehammer::EventBuilder{"event"}.finish();
         REQUIRE(client.showAndWait(scene) == Action::Next);
         const auto expected = status == 409 ? "HTTP 409" : "Unexpected";
@@ -133,7 +133,7 @@ TEST_CASE("Event client retries rejected input and ends after the final Next", "
                 res.set_content(R"({"action":"next"})", "application/json");
             }
         });
-        EventClient client(viewer.port, 3s);
+        EventClient client(viewer.port, 3s, nodehammer::example::Format::Phoenix);
         const auto scene = nodehammer::EventBuilder{"event"}.finish();
         REQUIRE(client.showAndWait(scene) == Action::Next);
         SECTION("abandon an event that cannot be serialized") {
@@ -158,4 +158,31 @@ TEST_CASE("Event client retries rejected input and ends after the final Next", "
         CHECK_THROWS_AS((void)client.showAndWait(scene), std::logic_error);
     }
     CHECK(requests == expected);
+}
+
+TEST_CASE("Default C++ client sends the same NHE record used for replay", "[web][event]") {
+    std::vector<std::string> bodies;
+    std::string type, format;
+    nodehammer::EventBuilder event{"run/42"};
+    event.hits("H").add({.element = nodehammer::DetectorElementKey{"sensor", UINT64_MAX}});
+    const auto scene = event.finish();
+    const auto bytes = nodehammer::encodeEventRecord(scene);
+    {
+        Loopback viewer([&](const httplib::Request &req, httplib::Response &res) {
+            type = req.get_header_value("Content-Type");
+            format = req.get_header_value("X-NH-Format");
+            bodies.push_back(req.body);
+            res.set_content(bodies.size() == 1 ? R"({"action":"next"})" : R"({"action":"stop"})",
+                            "application/json");
+        });
+        EventClient client(viewer.port, 3s);
+        REQUIRE(client.showAndWait(scene) == Action::Next);
+        REQUIRE(client.showRecordAndWait(bytes) == Action::Stop);
+    }
+    REQUIRE(bodies.size() == 2);
+    CHECK(bodies.front() == bodies.back());
+    CHECK(bodies.front() ==
+          std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+    CHECK(type == "application/x-nhe");
+    CHECK(format == "nhe");
 }

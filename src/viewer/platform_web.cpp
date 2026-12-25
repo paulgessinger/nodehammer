@@ -1,5 +1,11 @@
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
 #include <viewer/app.hpp>
 #include <viewer/archive_project_fs.hpp>
+#include <viewer/event_source.hpp>
 #include <viewer/platform.hpp>
 #include <viewer/project_fs.hpp>
 #include <viewer/zip_working_set.hpp>
@@ -414,19 +420,30 @@ EM_JS(void, nh_viewer_open_file_picker, (), {
 });
 // clang-format on
 
+EM_JS(void, nh_seek_event,
+      (uint32_t token, uint32_t request, double offset, uint32_t length, uint32_t span),
+      { Module['seekEvent'](token, request, offset, length, span); });
+
+EM_JS(void, nh_release_events, (uint32_t token), { Module['releaseEvents'](token); });
+
 // A local event overlay bypasses both the project upload batch and IndexedDB.
 // Carry the request ID across the asynchronous read, even for an error.
 // clang-format off
 EM_JS(void, nh_viewer_open_event_picker, (uint32_t request_id), {
     var input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.json';
+    input.accept = '.json,.nhe';
     input.hidden = true;
     input.addEventListener('cancel', function() { input.remove(); });
     input.addEventListener('change', async function() {
         var file = input.files[0];
         input.remove();
         if (!file) {
+            return;
+        }
+        request_id = Module['ccall']('nh_events_begin', 'number', [], []);
+        if (/\.nhe$/i.test(file.name) && Module['openEventFile']) {
+            Module['openEventFile'](file,request_id);
             return;
         }
         var bytes;
@@ -728,6 +745,77 @@ EMSCRIPTEN_KEEPALIVE
 void nh_viewer_end_upload_batch(void * /*handle*/) {
     // No-op: each addBytes already updated the project; the build trigger
     // picks up the new state on the next frame poll.
+}
+
+EMSCRIPTEN_KEEPALIVE
+std::uint32_t nh_events_begin() {
+    auto *app = nodehammer::viewer::App::instance();
+    return app ? app->beginPublishedEvents() : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void nh_events_error(std::uint32_t request, const char *message) {
+    if (auto *app = nodehammer::viewer::App::instance()) {
+        app->onEventFileError(request, message);
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+void nh_events_receive(std::uint32_t request, std::uint32_t token, double total, const char *key,
+                       const char *position, const std::uint8_t *data, std::size_t length,
+                       std::size_t window) {
+    using namespace nodehammer;
+    auto *app = viewer::App::instance();
+    if (!app) {
+        return;
+    }
+    try {
+        std::optional<std::size_t> ordinal;
+        if (position && *position) {
+            const auto *end = position + std::strlen(position);
+            const auto [ptr, ec] = std::from_chars(position, end, ordinal.emplace());
+            if (ec != std::errc{} || ptr != end) {
+                throw std::invalid_argument("Invalid event ordinal");
+            }
+        }
+        const auto bytes = std::as_bytes(std::span{data, length});
+        if (token) {
+            if (!(total >= eventFooterSize && total <= 9007199254740991. &&
+                  total == std::floor(total))) {
+                throw std::invalid_argument("Unsupported event recording size");
+            }
+            auto recording = std::make_shared<viewer::BrowserRecording>();
+            auto keep =
+                std::shared_ptr<void>(nullptr, [token](void *) { nh_release_events(token); });
+            recording->fetch = [token, keep, window](std::uint32_t id,
+                                                     std::span<const EventIndexEntry> entries) {
+                // Optional lookahead keeps only stored bytes, validated one
+                // record at a time. Never expand a large single request.
+                const auto &entry = entries.front();
+                auto length = entry.length;
+                for (const auto &candidate :
+                     entries.first(std::min(entries.size(), std::clamp<std::size_t>(window, 1, 8)))
+                         .subspan(1)) {
+                    if (length + candidate.length > (16u << 20)) {
+                        break;
+                    }
+                    length += candidate.length;
+                }
+                nh_seek_event(token, id, static_cast<double>(entry.offset),
+                              static_cast<std::uint32_t>(entry.length),
+                              static_cast<std::uint32_t>(length));
+            };
+            recording->index = decodeEventIndex(bytes, static_cast<std::uint64_t>(total));
+            app->onEventIndex(request, std::move(recording), key, ordinal);
+        } else {
+            app->onPublishedEvent(request, bytes, key, ordinal, total < 0);
+        }
+    } catch (const std::exception &error) {
+        if (token) {
+            nh_release_events(token);
+        }
+        app->onEventFileError(request, error.what());
+    }
 }
 
 EMSCRIPTEN_KEEPALIVE

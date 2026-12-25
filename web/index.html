@@ -176,6 +176,13 @@
             setBoolOpt(viewerOpts, 'embed', 'embed');
             var embed = viewerOpts.embed === true;
             if (live && !embed) viewerOpts.liveEvents = true;
+            const published = !live && manifest.events && typeof manifest.events.source === 'string';
+            if (manifest.events?.worldScale !== undefined) viewerOpts.eventWorldScale = manifest.events.worldScale;
+            if (published) {
+                viewerOpts.publishedEvents = true;
+                viewerOpts.eventFormat = manifest.events.format;
+                viewerOpts.eventEnergyScale = manifest.events.energyScale;
+            }
 
             // Camera state survives only when all six fields are present
             // (matches the C++ reader's mutual-requirement check).
@@ -228,7 +235,17 @@
                 onRuntimeInitialized: function () {
                     var result = Module.ccall('nh_viewer_start', 'number', ['string'],
                                               [JSON.stringify(viewerOpts)]);
-                    if (result === 0 && viewerOpts.liveEvents) startLiveEvents(Module);
+                    if (result === 0) {
+                        installEventFiles(Module, Number(params.get('eventWindow')));
+                        if (viewerOpts.liveEvents) startLiveEvents(Module);
+                        if (published) {
+                            const override = params.has('event') || params.has('eventIndex');
+                            const ordinal = override ? params.get('eventIndex') || '' : String(manifest.events.initialIndex ?? '');
+                            const key = (override ? params.get('event') : manifest.events.initialEvent) || '';
+                            Module.openEventFile(new URL(manifest.events.source,window.location.href),
+                                Module.ccall('nh_events_begin', 'number', [], []), key, ordinal);
+                        }
+                    }
                 },
             };
             window.Module.setStatus('loading ' + bundleBase + '…');
@@ -248,6 +265,162 @@
             document.body.appendChild(s);
         }
 
+        // Shared by local File slices and a published HTTP recording. C++
+        // validates the index, ordinal and record identity before installation.
+        function installEventFiles(module, requestedWindow = 1) {
+            const count = Number.isInteger(requestedWindow) && requestedWindow >= 1 ?
+                Math.min(requestedWindow, 8) : 1;
+            const sources = new Map(), limit = 64 * 1024 * 1024, footer = 32;
+            let serial = 0, pending;
+            const report = (request, error) => {
+                if (error.name !== 'AbortError') module.ccall('nh_events_error', null,
+                    ['number','string'], [request, error.message || 'Event read failed']);
+            };
+            function send(id, token, size, key, ordinal, bytes) {
+                const ptr = module._malloc(bytes.length || 1);
+                if (!ptr) throw new Error('Insufficient memory for event data');
+                try {
+                    module.HEAPU8.set(bytes, ptr);
+                    module.ccall('nh_events_receive', null,
+                        ['number','number','number','string','string','number','number','number'],
+                        [id, token, size, key, ordinal, ptr, bytes.length, count]);
+                } finally {
+                    module._free(ptr);
+                }
+            }
+            function begin() {
+                if (pending) pending.abort();
+                pending = new AbortController();
+                return pending.signal;
+            }
+            async function bounded(response, max) {
+                if (Number(response.headers.get('Content-Length')) > max) {
+                    await response.body?.cancel();
+                    throw new Error('Large event recordings require HTTP byte ranges');
+                }
+                const reader = response.body.getReader();
+                const chunks = [];
+                let total = 0;
+                for (;;) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    total += value.length;
+                    if (total > max) {
+                        await reader.cancel();
+                        throw new Error('Event download exceeds its byte budget');
+                    }
+                    chunks.push(value);
+                }
+                const bytes = new Uint8Array(total);
+                let offset = 0;
+                for (const chunk of chunks) {
+                    bytes.set(chunk, offset);
+                    offset += chunk.length;
+                }
+                return bytes;
+            }
+            function open(input) {
+                const remote = input instanceof URL;
+                let size = remote ? null : input.size, tag, cached;
+                async function part(first, length, signal) {
+                    const suffix = first === null;
+                    const start = () => suffix ? size - length : first;
+                    if (cached) return cached.subarray(start(), start() + length);
+                    if (!remote) {
+                        if (start() < 0 || !Number.isSafeInteger(size)) throw new Error('Invalid event file size');
+                        const bytes = new Uint8Array(await input.slice(start(), start()+length).arrayBuffer());
+                        if (bytes.length !== length) throw new Error('Incomplete file slice');
+                        return bytes;
+                    }
+                    const range = suffix ? 'bytes=-' + length : 'bytes=' + first + '-' + (first + length - 1);
+                    const headers = { Range: range };
+                    if (tag) headers['If-Range'] = tag;
+                    const reply = await fetch(input, { headers, signal, cache: 'no-store' });
+                    if (reply.status === 200 && suffix) {
+                        cached = await bounded(reply,limit);
+                        size = cached.length;
+                        if (size < length) throw new Error('Truncated recording');
+                        return cached.subarray(start());
+                    }
+                    const bounds = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(reply.headers.get('Content-Range'));
+                    const etag = reply.headers.get('ETag');
+                    const encoding = reply.headers.get('Content-Encoding');
+                    if (suffix && etag && !etag.startsWith('W/')) tag = etag;
+                    if (suffix && bounds) size = Number(bounds[3]);
+                    if (reply.status !== 206 || !bounds || !Number.isSafeInteger(size) ||
+                        Number(bounds[1]) !== start() || Number(bounds[2]) !== start()+length-1 ||
+                        Number(bounds[3]) !== size || (tag && etag !== tag) || (encoding && encoding !== 'identity')) {
+                        await reply.body?.cancel();
+                        throw new Error('Invalid or changed HTTP event range');
+                    }
+                    const bytes = await bounded(reply,length);
+                    if (bytes.length !== length) throw new Error('Truncated event range');
+                    return bytes;
+                }
+                return { part, size: () => size };
+            }
+            module.releaseEvents = token => sources.delete(token);
+            module.seekEvent = async function (token, request, first, length, span = length) {
+                try {
+                    const source = sources.get(token);
+                    if (!source) return;
+                    const signal = begin();
+                    const cached = source.window;
+                    let record;
+                    if (cached && first >= cached.start && first+length <= cached.start+cached.bytes.length) {
+                        // Defer a cache hit too. Installation must never re-enter
+                        // the panel that is drawing the current event.
+                        await Promise.resolve();
+                        record = cached.bytes.subarray(first-cached.start, first-cached.start+length);
+                    } else {
+                        source.window = null;
+                        const bytes = await source.part(first, span, signal);
+                        if (signal.aborted) return;
+                        if (span > length) source.window = { start: first, bytes };
+                        record = bytes.subarray(0, length);
+                    }
+                    if (!signal.aborted) send(request, 0, -1, '', '', record);
+                } catch (error) { report(request,error); }
+            };
+            module.openEventFile = async function (input, request, key = '', ordinal = '') {
+                const signal = begin();
+                let token;
+                try {
+                    if (input instanceof URL && !/\.nhe$/i.test(input.pathname)) {
+                        const reply = await fetch(input, { signal, cache: 'no-store' });
+                        if (!reply.ok) throw new Error('Event dataset returned HTTP ' + reply.status);
+                        const data = await bounded(reply,limit);
+                        if (!signal.aborted) send(request,0,0,key,ordinal,data);
+                        return;
+                    }
+                    const source = open(input);
+                    const end = await source.part(null,footer,signal);
+                    const view = new DataView(end.buffer,end.byteOffset,end.byteLength);
+                    if (view.getUint32(0) !== 0x4e485431) {
+                        if (source.size() > 128*1024*1024+28) throw new Error('Missing recording footer');
+                        const single = await source.part(0,source.size(),signal);
+                        if (!signal.aborted) send(request,0,0,key,ordinal,single);
+                        return;
+                    }
+                    const offset = Number(view.getBigUint64(8,true));
+                    const length = Number(view.getBigUint64(16,true));
+                    if (!Number.isSafeInteger(offset) || length < 4 || length > limit ||
+                        offset !== source.size()-footer-length) throw new Error('Invalid NHE footer bounds');
+                    const index = await source.part(offset,length,signal);
+                    if (signal.aborted) return;
+                    const tail = new Uint8Array(length+footer);
+                    tail.set(index);
+                    tail.set(end,length);
+                    token = ++serial;
+                    sources.set(token,source);
+                    send(request,token,source.size(),key,ordinal,tail);
+                } catch (error) {
+                    if (token) sources.delete(token);
+                    report(request,error);
+                }
+            };
+        }
+
         // One controlling tab, one outstanding event. Keep the payload out of
         // JS JSON parsing so that 64-bit detector IDs reach the decoder intact.
         function startLiveEvents(module) {
@@ -257,7 +430,7 @@
             const maxBytes = 32 * 1024 * 1024;
             const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
             let current = null, closed = false, heartbeat, checking = false;
-            let download = null, ended = null, lastNext = null, waitingForControl = false;
+            let download = null, ended = null, lastReleased = null, waitingForControl = false;
 
             function detach(error) {
                 module.ccall('nh_live_detach', null, ['string'], [error || '']);
@@ -290,12 +463,12 @@
                     h['X-NH-Sequence'] = step.sequence;
                     h['X-NH-Request'] = step.request;
                 }
-                if (action) h['X-NH-Action'] = action;
+                if (action) h['X-NH-Action'] = action === 'stop-after-failure' ? 'stop' : action;
                 const wait = path === '/wait-event';
-                const afterNext = action === 'stop-after-next';
+                const afterRelease = action === 'stop-after-next' || action === 'stop-after-failure';
                 const poll = download;
                 const stale = () => closed || (wait && poll !== download) ||
-                    (step && (afterNext ? lastNext : current) !== step);
+                    (step && (afterRelease ? lastReleased : current) !== step);
                 let response, reason = '';
                 for (let attempt = 0; attempt < 3; ++attempt) {
                     if (stale()) return;
@@ -337,7 +510,7 @@
                 if (response.status === 409 && step && response.headers.get('X-NH-Stale') === '1') {
                     // A concurrent heartbeat can observe the producer leaving
                     // just after the server accepted our final action.
-                    if (afterNext || (path === '/heartbeat' && step.done)) return;
+                    if (afterRelease || (path === '/heartbeat' && step.done)) return;
                     detach();
                     resume();
                     return;
@@ -411,7 +584,7 @@
                         const session = response.headers.get('X-NH-Ended');
                         if (session && session !== ended) {
                             ended = session;
-                            if (lastNext?.session === session) lastNext = null;
+                            if (lastReleased?.session === session) lastReleased = null;
                             module.ccall('nh_live_end', null, ['string'], [session]);
                             if (current?.session === session) current = null;
                         }
@@ -424,6 +597,7 @@
                     const sequence = response.headers.get('X-NH-Sequence');
                     const token = response.headers.get('X-NH-Request');
                     const format = response.headers.get('X-NH-Format');
+                    const monitor = response.headers.get('X-NH-Monitor') === '1';
                     if (!session || !sequence || !token || !format ||
                         Number(response.headers.get('Content-Length')) > maxBytes) {
                         throw new Error('Invalid event headers');
@@ -433,13 +607,13 @@
                     if (!current || current.request !== token || current.session !== session ||
                         current.sequence !== sequence || current.format !== format) {
                         if (current) detach();
-                        if (!module.ccall('nh_live_begin', 'number', ['string', 'string', 'string'],
-                                          [session, sequence, format])) {
+                        if (!module.ccall('nh_live_begin', 'number', ['string', 'string', 'string','number'],
+                                          [session, sequence, format, monitor ? 1 : 0])) {
                             throw new Error('Invalid event headers');
                         }
                         ended = null;
-                        lastNext = null;
-                        current = { session, sequence, request: token, format,
+                        lastReleased = null;
+                        current = { session, sequence, request: token, format, monitor,
                                     done: false, presented: false, controls: Promise.resolve() };
                         failures = 0;
                     }
@@ -471,14 +645,14 @@
             }
 
             module.liveEventAction = function (action, message) {
-                if (action === 'stop-after-next') {
-                    // This can arrive during Next's POST, or later with just a
+                if (action === 'stop-after-next' || action === 'stop-after-failure') {
+                    // This can arrive during an acknowledgement or later with a
                     // long poll outstanding. Keep its original step identity.
-                    const previous = current || lastNext;
+                    const previous = current || lastReleased;
                     if (closed || !previous?.done || previous.stopQueued) return;
                     previous.stopQueued = true;
                     previous.controls.then(() => {
-                        if (previous === lastNext) return request('/advance', previous, action);
+                        if (previous === lastReleased) return request('/advance', previous, action);
                     }).catch(fail);
                     return;
                 }
@@ -499,7 +673,7 @@
                         ? await request('/presented', step, 'failed', message)
                         : await request('/advance', step, action);
                     if (result) {
-                        if (action === 'next') lastNext = step;
+                        if (action === 'next' || (step.monitor && action === 'failed')) lastReleased = step;
                         resume();
                     }
                 }).catch(fail);

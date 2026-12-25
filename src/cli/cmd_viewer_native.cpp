@@ -87,6 +87,7 @@ enum class NativeMode { Open, Shot, Bench };
 struct WindowOptions {
     CLI::Option *eventFileOpt = nullptr;
     CLI::Option *eventEnergyScaleOpt = nullptr;
+    CLI::Option *eventWorldScaleOpt = nullptr;
     CLI::Option *cullModeOpt = nullptr;
     CLI::Option *pauseWhenUnfocusedOpt = nullptr;
     CLI::Option *autoOrbitOpt = nullptr;
@@ -118,14 +119,16 @@ WindowOptions addWindowOptions(CLI::App &sub,
                                const std::shared_ptr<std::string> &cullModeStr,
                                const std::shared_ptr<std::string> &backgroundStr) {
     WindowOptions win;
-    win.eventFileOpt =
-        sub.add_option("--event-file", cfg->event_file, "Native path to a JSON event file")
-            ->type_name("PATH");
+    win.eventFileOpt = sub.add_option("--event-file", cfg->event_file,
+                                      "Path to an NHE recording or JSON event file")
+                           ->type_name("PATH");
     sub.add_flag("--event-demo", cfg->event_demo, "Show synthetic ODD collisions and sensor hits")
         ->excludes(win.eventFileOpt);
     sub.add_option("--event-format", cfg->event_format, "Input event format")
-        ->check(CLI::IsMember({"auto", "phoenix", "edm4hep"}))
+        ->check(CLI::IsMember({"auto", "phoenix", "edm4hep", "nhe"}))
         ->capture_default_str()
+        ->needs(win.eventFileOpt);
+    sub.add_option("--event-index", cfg->event_index, "Zero-based event ordinal")
         ->needs(win.eventFileOpt);
     sub.add_option("--event-key", cfg->event_key, "Select an event by key (default: first)");
     win.eventEnergyScaleOpt = sub.add_option("--event-energy-scale", cfg->event_energy_scale,
@@ -136,9 +139,9 @@ WindowOptions addWindowOptions(CLI::App &sub,
                  "Keep the full event visible through a detector cutaway");
     sub.add_flag("--event-outline-xray", cfg->event_outline_xray,
                  "Show event-linked detector outlines through material");
-    sub.add_option("--event-world-scale", cfg->event_world_scale,
-                   "Detector world units per mm (use 0.1 for ODD)")
-        ->capture_default_str();
+    win.eventWorldScaleOpt = sub.add_option("--event-world-scale", cfg->event_world_scale,
+                                            "Detector world units per mm (use 0.1 for ODD)")
+                                 ->capture_default_str();
     sub.add_option("--event-cut", cfg->event_cut, "Minimum absolute calorimeter cell energy")
         ->type_name("GEV")
         ->capture_default_str();
@@ -362,6 +365,7 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
                 cfg->title = title;
             }
 
+            cfg->event_world_scale_explicit = win.eventWorldScaleOpt->count() > 0;
             const bool hasEvents = *win.eventFileOpt || cfg->event_demo;
             if (!hasEvents && !cfg->event_key.empty()) {
                 throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
@@ -432,9 +436,8 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
             if (cfg->event_demo) {
                 application->setEvents(nodehammer::viewer::demoEvents());
             } else if (*win.eventFileOpt) {
-                const auto bytes = nodehammer::detail::file_io::readFile(cfg->event_file);
-                application->setEvents(nodehammer::viewer::loadEvents(
-                    {reinterpret_cast<const char *>(bytes.data()), bytes.size()}, cfg->event_format,
+                application->setEvents(nodehammer::viewer::openEventPath(
+                    cfg->event_file, cfg->event_format,
                     *win.eventEnergyScaleOpt ? std::optional{cfg->event_energy_scale}
                                              : std::nullopt));
             }

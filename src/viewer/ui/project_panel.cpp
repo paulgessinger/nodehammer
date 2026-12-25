@@ -194,6 +194,10 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
             // App, which asks the backend (planRemove) and shows a confirmation
             // modal before committing — read-only backends will surface a reject.
             if (actions.remove_key && ImGui::BeginPopupContextItem("##file_ctx")) {
+                if (actions.open_events && lowerExtension(node.name) == ".nhe" &&
+                    ImGui::MenuItem("Open events")) {
+                    actions.open_events(node.key, "nhe", std::nullopt);
+                }
                 if (actions.open_events && lowerExtension(node.name) == ".json") {
                     if (ImGui::MenuItem("Open events")) {
                         actions.open_events(node.key, "auto", std::nullopt);

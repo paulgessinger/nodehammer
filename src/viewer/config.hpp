@@ -66,7 +66,9 @@ struct Config {
     /// detector project. An empty key selects the first event in file order.
     std::string event_file;
     std::string event_format{"auto"};
+    std::optional<std::size_t> event_index;
     bool live_events{};
+    bool published_events{};
     /// Cancel held HTTP requests from the window cleanup callback, including
     /// on platforms where the application main loop never returns.
     std::function<void()> stop_event_server;
@@ -75,8 +77,9 @@ struct Config {
     bool event_outline_xray{};      ///< Show sensor outlines through detector material.
     bool event_full_azimuth{};      ///< Keep event geometry when cutting away the detector.
     double event_energy_scale{1.0}; ///< GeV per Phoenix input energy unit.
-    float event_world_scale{1.f};   ///< Detector world units per mm.
-    float event_cut{};              ///< Minimum absolute cell energy in GeV.
+    bool event_world_scale_explicit{};
+    float event_world_scale{1.f}; ///< Detector world units per mm.
+    float event_cut{};            ///< Minimum absolute cell energy in GeV.
     /// Resolved before the asynchronous fetch, even for unlocked publications.
     std::string web_archive_url;
 };

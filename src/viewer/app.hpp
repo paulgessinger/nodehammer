@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace nodehammer::ir::render {
 struct Scene;
@@ -18,6 +20,7 @@ namespace nodehammer::viewer {
 
 class ProjectFs;
 struct EventSource;
+struct BrowserRecording;
 
 /// Top-level viewer lifecycle. Owns the sokol_app window/event loop, the
 /// sokol_gfx render context, and the ImGui state. Native and emscripten
@@ -76,6 +79,12 @@ class App {
 
     /// Picker callbacks for transient overlays. Consume the bytes synchronously
     /// and ignore responses for requests superseded while a read was pending.
+    std::uint32_t beginPublishedEvents();
+    void onEventIndex(std::uint32_t request, std::shared_ptr<const BrowserRecording> recording,
+                      std::string_view key, std::optional<std::size_t> ordinal);
+    void onPublishedEvent(std::uint32_t request, std::span<const std::byte> bytes,
+                          std::string_view key, std::optional<std::size_t> ordinal, bool indexed);
+    void onEventPath(std::uint32_t request_id, const std::filesystem::path &path);
     void onEventFile(std::uint32_t request_id, std::span<const std::byte> bytes);
     void onEventFileError(std::uint32_t request_id, std::string message);
 

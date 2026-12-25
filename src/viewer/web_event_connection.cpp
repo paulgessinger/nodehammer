@@ -26,18 +26,19 @@ namespace {
 
 class WebEventConnection final : public ViewerConnection {
   public:
-    bool begin(std::string_view session, std::string_view sequence, std::string_view format) {
+    bool begin(std::string_view session, std::string_view sequence, std::string_view format,
+               bool monitor) {
         // Keep the original decimal sequence on the JS side for replies. JS
         // numbers cannot represent all the identifiers in the protocol.
         std::uint64_t number{};
         const auto end = sequence.data() + sequence.size();
         const auto [ptr, ec] = std::from_chars(sequence.data(), end, number);
         if (session.empty() || ec != std::errc{} || ptr != end || number == 0 ||
-            (format != "phoenix" && format != "edm4hep")) {
+            (format != "phoenix" && format != "edm4hep" && format != "nhe")) {
             return false;
         }
         format_ = format;
-        step_ = std::make_shared<EventStep>(std::string(session), number);
+        step_ = std::make_shared<EventStep>(std::string(session), number, monitor);
         reported_ = StepStatus::Loading;
         reported_stop_ = false;
         submit(commands::BeginEvent{step_});
@@ -79,7 +80,8 @@ class WebEventConnection final : public ViewerConnection {
         }
         const auto status = step_->status();
         const bool changed = status != reported_;
-        if (!changed && status != StepStatus::Next) {
+        if (!changed && status != StepStatus::Next &&
+            !(step_->monitor && status == StepStatus::Failed)) {
             return;
         }
         reported_ = status;
@@ -104,7 +106,13 @@ class WebEventConnection final : public ViewerConnection {
             nh_live_action("stop", "");
             break;
         case StepStatus::Failed:
-            nh_live_action("failed", step_->error().c_str());
+            if (changed) {
+                nh_live_action("failed", step_->error().c_str());
+            }
+            if (step_->monitor && !reported_stop_ && step_->stopRequested()) {
+                reported_stop_ = true;
+                nh_live_action("stop-after-failure", "");
+            }
             break;
         case StepStatus::Cancelled:
             nh_live_action("cancelled", "");
@@ -132,10 +140,10 @@ std::shared_ptr<ViewerConnection> makeWebEventConnection() {
 
 extern "C" {
 EMSCRIPTEN_KEEPALIVE
-int nh_live_begin(const char *session, const char *sequence, const char *format) {
+int nh_live_begin(const char *session, const char *sequence, const char *format, int monitor) {
     auto connection = nodehammer::viewer::active_connection.lock();
     return connection && session && sequence && format &&
-           connection->begin(session, sequence, format);
+           connection->begin(session, sequence, format, monitor != 0);
 }
 
 EMSCRIPTEN_KEEPALIVE

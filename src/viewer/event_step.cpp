@@ -11,8 +11,8 @@ bool pending(StepStatus status) {
 
 } // namespace
 
-EventStep::EventStep(std::string session_id, std::uint64_t sequence_number)
-    : session(std::move(session_id)), sequence(sequence_number) {}
+EventStep::EventStep(std::string session_id, std::uint64_t sequence_number, bool monitoring)
+    : session(std::move(session_id)), sequence(sequence_number), monitor(monitoring) {}
 
 StepStatus EventStep::status() const {
     const std::lock_guard lock{mutex_};
@@ -66,6 +66,15 @@ bool EventStep::stopAfterNext() {
     return true;
 }
 
+bool EventStep::stopAfterFailure() {
+    const std::lock_guard lock{mutex_};
+    if (!monitor || status_ != StepStatus::Failed) {
+        return false;
+    }
+    stop_requested_ = true;
+    return true;
+}
+
 bool EventStep::stopRequested() const {
     const std::lock_guard lock{mutex_};
     return stop_requested_;
@@ -79,26 +88,49 @@ StepStatus EventStep::waitFor(std::chrono::milliseconds timeout) const {
 
 EventProducer::~EventProducer() { shutdown(); }
 
+// Caller holds mutex_. A failed decode may arrive before the viewer receives
+// BeginEvent. Stop on the last visible frame still belongs to this monitor.
+bool EventProducer::stopping() const {
+    return (loading_ && loading_->stopRequested()) ||
+           (latest_ && (!loading_ || loading_->rejected()) && latest_->stopRequested());
+}
+
 void EventProducer::retire() {
-    final_ = loading_ ? loading_ : latest_;
-    const auto last_next = final_->status() == StepStatus::Next ? final_->sequence : 0;
-    retired_.emplace(final_->session, Receipt{last_next, final_->stopRequested()});
+    // A rejected last sample did not supersede the last accepted frame.
+    final_ = loading_ && (!loading_->rejected() || !latest_) ? loading_ : latest_;
+    const auto status = final_->status();
+    const auto last_next = status == StepStatus::Next ? final_->sequence : 0;
+    const auto stopped = stopping() || (final_->monitor && status == StepStatus::Stop);
+    retired_.emplace(final_->session, Receipt{last_next, final_->monitor, stopped});
     loading_.reset();
     latest_.reset();
 }
 
-Submission EventProducer::submit(std::string session, std::uint64_t sequence) {
+bool EventProducer::released(const std::string &session) {
+    const std::lock_guard lock{mutex_};
+    const auto &current = loading_ ? loading_ : latest_;
+    return retired_.contains(session) || (current && current->session == session && stopping());
+}
+
+Submission EventProducer::submit(std::string session, std::uint64_t sequence, bool monitor) {
     const std::lock_guard lock{mutex_};
     // No HTTP request is outstanding between steps. Honour the viewer's
     // Stop before admitting either the old producer or its replacement.
-    if (!loading_ && latest_ && latest_->stopRequested()) {
+    if (stopping()) {
         retire();
     }
-    if (final_ && final_->session == session && final_->sequence == sequence) {
-        return {Admission::Retry, final_};
+    const auto receipt = retired_.find(session);
+    if (monitor && receipt != retired_.end() && receipt->second.monitor &&
+        receipt->second.stopped) {
+        return {Admission::Stopped, {}};
     }
-    if (const auto it = retired_.find(session); it != retired_.end()) {
-        if (it->second.stopped_after_next && sequence > it->second.last_next) {
+    if (final_ && final_->session == session && final_->sequence == sequence) {
+        return final_->monitor == monitor ? Submission{Admission::Retry, final_}
+                                          : Submission{Admission::WrongSession, {}};
+    }
+    if (receipt != retired_.end()) {
+        if (!monitor && !receipt->second.monitor && receipt->second.stopped &&
+            sequence > receipt->second.last_next) {
             return {Admission::Stopped, {}};
         }
         return {Admission::Closed, {}};
@@ -109,21 +141,26 @@ Submission EventProducer::submit(std::string session, std::uint64_t sequence) {
         // retry may still recover that reply without reopening the session.
         if (current->session == session && current->sequence == sequence &&
             (!closed_ || status == StepStatus::Next || status == StepStatus::Stop)) {
-            return {Admission::Retry, current};
+            return current->monitor == monitor ? Submission{Admission::Retry, current}
+                                               : Submission{Admission::WrongSession, {}};
         }
         if (closed_) {
             return {Admission::Closed, {}};
         }
         // Stop can arrive directly at a step during decoding. Observe that
         // action before comparing a subsequent job with the old binding.
-        if (!pending(status) && status != StepStatus::Next) {
+        if (!pending(status) && status != StepStatus::Next && !current->rejected()) {
             retire();
-            if (retired_.contains(session)) {
-                return {Admission::Closed, {}};
+            if (const auto it = retired_.find(session); it != retired_.end()) {
+                return {monitor && it->second.monitor && it->second.stopped ? Admission::Stopped
+                                                                            : Admission::Closed,
+                        {}};
             }
+        } else if (current->monitor != monitor) {
+            return {Admission::WrongSession, {}};
         } else if (current->session == session && sequence < current->sequence) {
             return {Admission::Stale, {}};
-        } else if (latest_ && latest_->session != session) {
+        } else if ((latest_ || current->rejected()) && current->session != session) {
             return {Admission::WrongSession, {}};
         } else if (pending(status)) {
             return {Admission::Busy, {}};
@@ -131,7 +168,7 @@ Submission EventProducer::submit(std::string session, std::uint64_t sequence) {
     } else if (closed_) {
         return {Admission::Closed, {}};
     }
-    loading_ = std::make_shared<EventStep>(std::move(session), sequence);
+    loading_ = std::make_shared<EventStep>(std::move(session), sequence, monitor);
     return {Admission::Accepted, loading_};
 }
 
@@ -150,17 +187,41 @@ bool EventProducer::reject(const std::shared_ptr<EventStep> &step, std::string m
         !step->finish(StepStatus::Failed, std::move(message), true)) {
         return false;
     }
-    loading_.reset();
+    // A monitor continues after a bad sample. Retain its sequence reservation
+    // until the next publication so another job cannot steal the viewer.
+    if (!step->monitor) {
+        loading_.reset();
+    }
     return true;
 }
 
-EndResult EventProducer::end(const std::string &session, std::uint64_t sequence) {
+EndResult EventProducer::end(const std::string &session, std::uint64_t sequence,
+                             bool expire_monitor) {
     const std::lock_guard lock{mutex_};
     if (const auto it = retired_.find(session); it != retired_.end()) {
-        return it->second.last_next != 0 && it->second.last_next == sequence ? EndResult::Retry
-                                                                             : EndResult::Conflict;
+        // A monitor's last publication can be in the dropped queue. Any
+        // delayed end for that job is harmless. Blocking jobs stay exact.
+        return it->second.monitor || (it->second.last_next != 0 && it->second.last_next == sequence)
+                   ? EndResult::Retry
+                   : EndResult::Conflict;
     }
-    if (closed_ || loading_ || !latest_ || latest_->session != session ||
+    const auto &current = loading_ ? loading_ : latest_;
+    if (!closed_ && current && current->monitor && current->session == session) {
+        if (expire_monitor) {
+            current->cancel();
+        } else {
+            const auto status = current->status();
+            // A cancelled or failed display may have dropped the last
+            // queued publication before its publisher sent the end request.
+            if (pending(status) || ((status == StepStatus::Next || current->rejected()) &&
+                                    !stopping() && current->sequence != sequence)) {
+                return EndResult::Conflict;
+            }
+        }
+        retire();
+        return EndResult::Ended;
+    }
+    if (expire_monitor || closed_ || loading_ || !latest_ || latest_->session != session ||
         latest_->sequence != sequence || latest_->status() != StepStatus::Next) {
         return EndResult::Conflict;
     }
@@ -170,9 +231,14 @@ EndResult EventProducer::end(const std::string &session, std::uint64_t sequence)
 
 void EventProducer::disconnect() {
     const std::lock_guard lock{mutex_};
-    if (const auto &current = loading_ ? loading_ : latest_) {
+    if (const auto current = loading_ ? loading_ : latest_) {
         current->cancel();
+        // Record an acknowledged Stop before marking a disconnected monitor
+        // as unavailable to its worker. Disconnect alone is not user Stop.
         retire();
+        if (current->monitor) {
+            current->stopAfterNext();
+        }
     }
 }
 

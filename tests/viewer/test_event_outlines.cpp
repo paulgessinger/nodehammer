@@ -2,6 +2,8 @@
 #include <viewer/event_source.hpp>
 
 #include <ir/semantic/flatbuffer.hpp>
+#include <nodehammer/event_record.hpp>
+#include <nodehammer/nhb.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -135,6 +137,57 @@ TEST_CASE("Event outlines accept a hole without inventing a measurement") {
     EventOutlines outlines{ElementCatalog{sensor(), {{{"P", 27}, 0}}}};
     outlines.prepare(data);
     data.selection = EventSelection{0, 0};
+    const auto instances = outlines.visible(data);
+    REQUIRE(instances.size() == 1);
+    CHECK(instances.front().selected);
+}
+
+TEST_CASE("External NHE outlines bind to the exact annotated ODD source and scale") {
+    const auto path = std::filesystem::path{NODEHAMMER_FIXTURES_DIR}.parent_path() / "odd.nhb.zst";
+    const auto original = readNhb(path).scene;
+    constexpr std::uint64_t id = 9007199254740993ULL;
+    DetectorCatalog bindings{.worldUnitsPerMillimeter = 0.1,
+                             .alignment = "alignment-A",
+                             .elements = {{"pixel", id, 5255}}};
+    const auto detector = toNhbZstd(withDetectorCatalog(original, bindings));
+    const auto scene = std::make_shared<Scene>(sceneFromBytes(detector));
+    EventBuilder event{"external"};
+    event.setDetectorRevision(detectorRevision(detector));
+    const auto hit = event.hits("Pixels").add({.position = Vec3{32.51222, -2.69750, -482.25},
+                                               .element = DetectorElementKey{"pixel", id}});
+    event.tracks("Fitted").add().addHit(hit);
+    auto data =
+        prepareEvent(decodeEventRecord(encodeEventRecord(event.finish())), {.world_scale = 0.1f});
+    REQUIRE(data.has_elements);
+    REQUIRE(data.instance_count == 1);
+    std::string note;
+    CHECK(eventDetectorScale(data.source, *scene) == 0.1f);
+    CHECK_FALSE(eventDetectorScale(EventBuilder{"missing"}.finish(), *scene));
+    CHECK_FALSE(matchEventDetector(data.source, *scene, nullptr, 0, 1.f, note));
+    CHECK_FALSE(note.empty());
+    CHECK_FALSE(
+        matchEventDetector(EventBuilder{"missing"}.finish(), *scene, nullptr, 0, 0.1f, note));
+    CHECK_FALSE(matchEventDetector(data.source, *sensor(), nullptr, 0, 0.1f, note));
+    bindings.alignment = "alignment-B";
+    const auto realigned = sceneFromBytes(toNhb(withDetectorCatalog(original, bindings)));
+    CHECK_FALSE(eventDetectorScale(data.source, realigned));
+    CHECK_FALSE(matchEventDetector(data.source, realigned, nullptr, 0, 0.1f, note));
+    CHECK_FALSE(note.empty());
+    bindings.alignment = "alignment-A";
+    bindings.elements.front().ordinal = 5259;
+    const auto remapped = sceneFromBytes(toNhb(withDetectorCatalog(original, bindings)));
+    CHECK_FALSE(matchEventDetector(data.source, remapped, nullptr, 0, 0.1f, note));
+    auto moved = *scene;
+    moved.root.localTransform[3][0] += 1.;
+    const auto restored = sceneFromBytes(sceneToBytes(moved));
+    CHECK_FALSE(matchEventDetector(data.source, restored, nullptr, 0, 0.1f, note));
+    REQUIRE(matchEventDetector(data.source, *scene, nullptr, 0, 0.1f, note));
+    CHECK(note.empty());
+    EventOutlines outlines{eventCatalog(scene, nullptr)};
+    outlines.prepare(data);
+    REQUIRE(outlines.size() == 1);
+    CHECK(outlines.unresolved() == 0);
+    data.selection = EventSelection{1, 0};
     const auto instances = outlines.visible(data);
     REQUIRE(instances.size() == 1);
     CHECK(instances.front().selected);

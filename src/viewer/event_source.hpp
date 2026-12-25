@@ -4,11 +4,14 @@
 #include <viewer/event_render_data.hpp>
 
 #include <nodehammer/diagnostics.hpp>
+#include <nodehammer/event_recording.hpp>
 #include <nodehammer/event_scene.hpp>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -18,10 +21,26 @@ namespace nodehammer::viewer {
 
 struct EventDetector;
 
+/// Browser sources retain only their checked index and the current event.
+/// Callback lifetime pins the matching File or immutable HTTP resource.
+struct BrowserRecording {
+    EventIndex index;
+    std::function<void(std::uint32_t, std::span<const EventIndexEntry>)> fetch;
+};
+
 struct EventSource {
     std::vector<EventScene> events;
     DiagnosticList diags;
     std::shared_ptr<const EventDetector> detector{};
+    std::shared_ptr<const EventRecording> recording{};
+    std::shared_ptr<const BrowserRecording> browser{};
+    std::size_t ordinal{};
+
+    [[nodiscard]] std::size_t size() const;
+    [[nodiscard]] std::string key(std::size_t i) const;
+    [[nodiscard]] std::size_t find(std::string_view key,
+                                   std::optional<std::size_t> position = {}) const;
+    [[nodiscard]] EventScene read(std::size_t i) const;
 };
 
 /// Only the selected event has display geometry. Copying a source handle
@@ -30,6 +49,7 @@ struct EventView {
     EventSource source;
     EventRenderData current;
     std::size_t index{};
+    std::optional<std::size_t> loading_index{};
     bool show_detector{true};
     bool dark_background{true};
     bool show_outlines{true};
@@ -54,6 +74,11 @@ struct EventView {
     };
     std::map<std::pair<EventKind, std::string>, LayerStyle> styles_;
 };
+
+/// Seek recordings from disk. Interpret a single record without a footer too.
+[[nodiscard]] EventSource openEventPath(const std::filesystem::path &path,
+                                        std::string_view format = "auto",
+                                        std::optional<double> energy_scale = {});
 
 /// Read the event map in source order. The scale converts Phoenix energies
 /// to GeV. EDM4hep already supplies GeV. An empty map cannot be displayed.

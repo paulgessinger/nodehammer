@@ -66,6 +66,7 @@ struct UiActions {
     std::function<void()> frame_scene;
     std::function<void()> demo_events, clear_events, frame_event;
     std::function<void()> next_step, stop_step;
+    std::function<void(bool)> pause_events;
     std::function<void(std::string_view, std::optional<double>)> pick_events, resolve_format;
     std::function<void()> event_style_changed, event_visibility_changed;
     std::function<void()> clear_event_selection;
@@ -182,6 +183,7 @@ struct ViewerUiContext {
     EventView *events{nullptr};
     std::shared_ptr<const EventStep> event_step;
     bool event_stopping{false};
+    bool events_paused{};
     std::string_view event_connection_error;
     bool has_detector{false};
     std::uint32_t event_draws{}, event_instances{};

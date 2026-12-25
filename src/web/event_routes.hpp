@@ -5,6 +5,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <string_view>
 
 namespace httplib {
 struct Request;
@@ -14,19 +15,23 @@ class Server;
 
 namespace nodehammer::web {
 
-/// One blocking producer endpoint shared by the native listener and viewer
-/// serve. A native viewer installs a delivery callback. The browser uses HTTP
-/// to receive the step and acknowledge presentation and user actions.
+/// One producer at a time. Blocking submissions hold their socket. Monitoring
+/// copies the payload before returning and never owns the publisher's socket.
 class EventRoutes {
   public:
-    using Deliver =
-        std::function<void(viewer::EventProducer &, const std::shared_ptr<viewer::EventStep> &,
-                           const httplib::Request &)>;
+    struct Input {
+        std::string_view format, bytes;
+        const httplib::Request *connection{};
+    };
+    using Deliver = std::function<void(viewer::EventProducer &,
+                                       const std::shared_ptr<viewer::EventStep> &, Input)>;
     using Ended = std::function<void(std::string)>;
 
     explicit EventRoutes(httplib::Server &server, Deliver deliver = {},
                          std::chrono::milliseconds lease = std::chrono::minutes(3),
-                         Ended ended = {});
+                         Ended ended = {},
+                         std::chrono::milliseconds monitor_idle = std::chrono::minutes(3),
+                         std::chrono::milliseconds monitor_drain = std::chrono::seconds(10));
     ~EventRoutes();
 
     /// Cancel held requests before joining the server's workers. The routes
@@ -35,12 +40,17 @@ class EventRoutes {
 
   private:
     struct Browser;
+    struct Monitor;
     viewer::EventProducer producer_;
     std::unique_ptr<Browser> browser_;
     Ended ended_;
+    Deliver deliver_;
+    std::unique_ptr<Monitor> monitor_;
 
-    void postEvent(const httplib::Request &request, httplib::Response &response,
-                   const Deliver &deliver);
+    void postEvent(const httplib::Request &request, httplib::Response &response);
+    viewer::StepStatus poll(const std::shared_ptr<viewer::EventStep> &step);
+    viewer::EndResult end(const std::string &session, std::uint64_t sequence,
+                          bool expire_monitor = false);
 };
 
 } // namespace nodehammer::web

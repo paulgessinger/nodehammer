@@ -45,30 +45,46 @@ bool liveControls(const ViewerUiContext &ctx, const UiActions &actions) {
     }
     const auto &step = *ctx.event_step;
     const auto status = step.status();
-    ImGui::TextDisabled("Live   Step %llu", static_cast<unsigned long long>(step.sequence));
+    if (step.monitor && ctx.events_paused) {
+        ImGui::TextDisabled("Monitor paused");
+    } else {
+        ImGui::TextDisabled("%s   Step %llu", step.monitor ? "Monitor" : "Live",
+                            static_cast<unsigned long long>(step.sequence));
+    }
     ImGui::SetItemTooltip("Session %s", step.session.c_str());
     if (status == StepStatus::Failed) {
         ImGui::TextWrapped("%s", step.error().c_str());
-        return false;
+        if (!step.monitor) {
+            return false;
+        }
     }
     if (status == StepStatus::Cancelled || status == StepStatus::Stop) {
         ImGui::TextDisabled("%s", status == StepStatus::Stop ? "Stopped" : "Cancelled");
         return false;
     }
-    ImGui::PushID(&step);
-    ImGui::BeginDisabled(status != StepStatus::Presented);
-    if (ImGui::Button("Next")) {
-        actions.next_step();
+    // Monitoring can replace a step between mouse-down and mouse-up.
+    // Keep a stable control ID for the lifetime of the publishing job.
+    if (step.monitor) {
+        ImGui::PushID(step.session.c_str());
+        if (ImGui::Button(ctx.events_paused ? "Resume" : "Pause")) {
+            actions.pause_events(!ctx.events_paused);
+        }
+    } else {
+        ImGui::PushID(&step);
+        ImGui::BeginDisabled(status != StepStatus::Presented);
+        if (ImGui::Button("Next")) {
+            actions.next_step();
+        }
+        ImGui::EndDisabled();
     }
-    ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button("Stop")) {
         actions.stop_step();
     }
     ImGui::PopID();
-    if (status == StepStatus::Next) {
+    if (!step.monitor && status == StepStatus::Next) {
         ImGui::TextDisabled("Waiting for producer...");
-    } else if (status == StepStatus::Loading) {
+    } else if (status == StepStatus::Loading && !ctx.events_paused) {
         if (ctx.quality.debug_view == DebugView::Overdraw) {
             ImGui::TextWrapped("Turn off Overdraw to display the event.");
         } else {
@@ -79,8 +95,9 @@ bool liveControls(const ViewerUiContext &ctx, const UiActions &actions) {
 }
 
 void eventSelector(const EventView &view, float scale, const UiActions &actions) {
-    const auto &events = view.source.events;
-    auto next = view.index;
+    const auto &events = view.source;
+    const auto target = view.loading_index.value_or(view.index);
+    auto next = target;
     ImGui::BeginDisabled(next == 0);
     if (ImGui::ArrowButton("##previous", ImGuiDir_Left)) {
         --next;
@@ -95,17 +112,30 @@ void eventSelector(const EventView &view, float scale, const UiActions &actions)
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1.f);
     if (ImGui::BeginCombo("##event", view.current.source.key().c_str())) {
-        for (std::size_t i = 0; i < events.size(); ++i) {
-            ImGui::PushID(static_cast<int>(i));
-            if (ImGui::Selectable(events[i].key().c_str(), i == view.index)) {
-                next = i;
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(events.size()));
+        clipper.IncludeItemByIndex(static_cast<int>(target));
+        while (clipper.Step()) {
+            for (auto i = static_cast<std::size_t>(clipper.DisplayStart);
+                 i < static_cast<std::size_t>(clipper.DisplayEnd); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                if (ImGui::Selectable(events.key(i).c_str(), i == target)) {
+                    next = i;
+                }
+                ImGui::PopID();
             }
-            ImGui::PopID();
         }
         ImGui::EndCombo();
     }
-    if (next != view.index) {
+    if (next != target) {
         actions.select_event(next, scale);
+    }
+    if (events.recording || events.browser) {
+        ImGui::TextDisabled("NHE   %zu / %zu", view.index + 1, events.size());
+        if (view.loading_index) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("Loading %zu...", *view.loading_index + 1);
+        }
     }
     const auto &scene = view.current.source;
     ImGui::TextDisabled("Run %s    Event %s", scene.runNumber().value_or("-").c_str(),

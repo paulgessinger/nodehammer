@@ -25,6 +25,7 @@ void teachMimeTypes(httplib::Server &server) {
     server.set_file_extension_and_mimetype_mapping("wasm", "application/wasm");
     server.set_file_extension_and_mimetype_mapping("nhproj", "application/zip");
     server.set_file_extension_and_mimetype_mapping("zst", "application/zstd");
+    server.set_file_extension_and_mimetype_mapping("nhe", "application/x-nhe");
     server.set_file_extension_and_mimetype_mapping("nhb", "application/octet-stream");
     server.set_file_extension_and_mimetype_mapping("toml", "text/plain");
 }

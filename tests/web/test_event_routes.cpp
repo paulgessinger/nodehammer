@@ -6,6 +6,7 @@
 #include <httplib.h>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <chrono>
 #include <future>
@@ -78,6 +79,32 @@ Receipt pollEvent(httplib::Client &tab, const std::string &sequence,
     return {sequence, request, session, controller};
 }
 
+struct TimedServer {
+    httplib::Server server;
+    std::promise<void> ended;
+    web::EventRoutes routes;
+    int port;
+    std::thread listener;
+
+    explicit TimedServer(std::chrono::milliseconds lease = 5s)
+        : routes(
+              server, {}, lease, [this](const std::string &) { ended.set_value(); }, 500ms, 150ms),
+          port(server.bind_to_any_port("127.0.0.1")) {
+        if (port > 0) {
+            listener = std::thread([this] { server.listen_after_bind(); });
+            server.wait_until_ready();
+        }
+    }
+
+    ~TimedServer() {
+        routes.shutdown();
+        server.stop();
+        if (listener.joinable()) {
+            listener.join();
+        }
+    }
+};
+
 } // namespace
 
 TEST_CASE("Live routes require explicit loopback service", "[web][event]") {
@@ -85,6 +112,7 @@ TEST_CASE("Live routes require explicit loopback service", "[web][event]") {
     auto http = clientAt(plain.port());
     status(http.Get("/wait-event", viewer()), 404);
     status(http.Post("/event", producer(firstSequence), sample, "application/json"), 404);
+    status(http.Post("/publish", producer(firstSequence), sample, "application/json"), 404);
     status(http.Post("/heartbeat", viewer()), 404);
     CHECK_THROWS_AS(
         web::serve({.root = NODEHAMMER_FIXTURES_DIR, .host = "0.0.0.0", .live_events = true}),
@@ -118,6 +146,9 @@ TEST_CASE("Live browser controls only the matching producer step", "[web][event]
     status(tab.Post("/presented", viewer(first)), 204);
     status(tab.Post("/heartbeat", viewer(first)), 204);
     status(tab.Post("/event", producer(firstSequence), sample, "application/json"), 409);
+    status(tab.Post("/publish", producer(firstSequence), sample, "application/json"), 409);
+    status(tab.Post("/publish", producer(secondSequence, "other"), sample, "application/json"),
+           409);
     CHECK(result.wait_for(0ms) == std::future_status::timeout);
     status(tab.Post("/advance", viewer(first, "next")), 204);
     const auto next = result.get();
@@ -137,6 +168,241 @@ TEST_CASE("Live browser controls only the matching producer step", "[web][event]
     const auto stop = another.get();
     status(stop, 200);
     CHECK(stop->body == R"({"action":"stop"})");
+}
+
+TEST_CASE("Browser monitoring holds the displayed frame and drains just the latest publication",
+          "[web][event]") {
+    auto server = web::serve({.root = NODEHAMMER_FIXTURES_DIR, .live_events = true});
+    auto tab = clientAt(server.port());
+    const auto publish = [&](const std::string &sequence, const std::string &body = sample) {
+        return tab.Post("/publish", producer(sequence), body, "application/json");
+    };
+    status(publish("1"), 202);
+    const auto first = pollEvent(tab, "1");
+    const auto retry = tab.Get("/wait-event", viewer());
+    status(retry, 200);
+    CHECK(retry->get_header_value("X-NH-Monitor") == "1");
+    status(tab.Post("/presented", viewer(first)), 204);
+    status(publish("2"), 202);
+    constexpr auto latest = R"({"A":{"Hits":{"Tracker":[[7,8,9]]}}})";
+    status(publish("4", latest), 202);
+    status(publish("3"), 409);
+    status(publish("4"), 202);
+    CHECK(pollEvent(tab, "1").request == first.request);
+    status(tab.Post("/event", producer("1"), sample, "application/json"), 409);
+    status(tab.Post("/event", producer("2", "other"), sample, "application/json"), 409);
+    status(tab.Post("/publish", producer("2", "other"), sample, "application/json"), 409);
+    SECTION("End drains the last accepted publication") {
+        status(tab.Post("/end", producer("2")), 409);
+        status(tab.Post("/end", producer("4")), 202);
+        status(tab.Post("/end", producer("4")), 202);
+        status(publish("5"), 409);
+        status(tab.Post("/advance", viewer(first, "next")), 204);
+        const auto last = pollEvent(tab, "4", latest);
+        status(tab.Post("/advance", viewer(first, "next")), 204);
+        status(tab.Post("/presented", viewer(last)), 204);
+        status(tab.Post("/advance", viewer(last, "next")), 204);
+        const auto idle = tab.Get("/wait-event", viewer());
+        status(idle, 204);
+        CHECK(idle->get_header_value("X-NH-Ended") == "debug");
+        status(tab.Post("/end", producer("4")), 204);
+        auto job = send(server, "1", sample, "other");
+        const auto fresh = pollEvent(tab, "1", sample, "other");
+        const auto blocking = tab.Get("/wait-event", viewer());
+        status(blocking, 200);
+        CHECK_FALSE(blocking->has_header("X-NH-Monitor"));
+        status(tab.Post("/advance", viewer(fresh, "stop")), 204);
+        status(job.get(), 200);
+    }
+    SECTION("Disconnect cancels both displayed and queued work") {
+        status(tab.Post("/disconnect", viewer()), 204);
+        status(tab.Post("/end", producer("4")), 204);
+        status(tab.Post("/end", producer("1")), 204);
+        status(publish("5"), 503);
+        status(tab.Post("/publish", producer("1", "other"), sample, "application/json"), 202);
+        const auto next = pollEvent(tab, "1", sample, "other", "tab-2");
+        status(tab.Post("/advance", viewer(next, "stop")), 204);
+    }
+    SECTION("Viewer Stop survives a new monitor and delayed end requests") {
+        status(tab.Post("/advance", viewer(first, "stop")), 204);
+        status(tab.Post("/publish", producer("1", "other"), sample, "application/json"), 202);
+        const auto next = pollEvent(tab, "1", sample, "other");
+        const auto stopped = publish("5");
+        status(stopped, 200);
+        CHECK(stopped->body == R"({"action":"stop"})");
+        status(tab.Post("/end", producer("4")), 204);
+        status(tab.Post("/end", producer("4")), 204);
+        status(tab.Post("/heartbeat", viewer(next)), 204);
+        status(tab.Post("/advance", viewer(next, "stop")), 204);
+    }
+    SECTION("Display failure retires the monitor and drops its queue") {
+        status(tab.Post("/presented", viewer(first, "failed"), "lost display", "text/plain"), 204);
+        status(tab.Post("/end", producer("4")), 204);
+        status(publish("5"), 503);
+        status(tab.Post("/publish", producer("1", "other"), sample, "application/json"), 202);
+        const auto next = pollEvent(tab, "1", sample, "other");
+        status(tab.Post("/advance", viewer(next, "stop")), 204);
+    }
+    SECTION("A new job can claim a draining viewer while the old monitor is paused") {
+        status(tab.Post("/end", producer("4")), 202);
+        auto job = send(server, "1", sample, "fresh");
+        // A paused step remains readable until the server admits the new job.
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (job.wait_for(1ms) == std::future_status::timeout &&
+               std::chrono::steady_clock::now() < deadline) {
+            const auto response = tab.Post("/heartbeat", viewer(first));
+            REQUIRE(response);
+            if (response->status == 409) {
+                break;
+            }
+        }
+        const auto fresh = pollEvent(tab, "1", sample, "fresh");
+        status(tab.Post("/advance", viewer(first, "next")), 409);
+        status(tab.Post("/end", producer("4")), 204);
+        CHECK(job.wait_for(0ms) == std::future_status::timeout);
+        status(tab.Post("/advance", viewer(fresh, "stop")), 204);
+        status(job.get(), 200);
+    }
+}
+
+TEST_CASE("A rejected monitor sample preserves the last frame and newer work", "[web][event]") {
+    auto server = web::serve({.root = NODEHAMMER_FIXTURES_DIR, .live_events = true});
+    auto tab = clientAt(server.port());
+    const auto publish = [&](const std::string &sequence, const std::string &body = sample) {
+        return tab.Post("/publish", producer(sequence), body, "application/json");
+    };
+    status(publish("1"), 202);
+    const auto first = pollEvent(tab, "1");
+    status(tab.Post("/presented", viewer(first)), 204);
+    status(tab.Post("/advance", viewer(first, "next")), 204);
+    status(publish("2", "{"), 202);
+    const auto bad = pollEvent(tab, "2", "{");
+    std::string last = "2";
+    SECTION("Newer publication waiting for the viewer") {
+        last = "3";
+        status(publish(last), 202);
+    }
+    SECTION("Final publication rejected during drain") {}
+    status(tab.Post("/end", producer(last)), 202);
+    status(tab.Post("/presented", viewer(bad, "failed"), "not JSON", "text/plain"), 204);
+    if (last == "3") {
+        const auto fresh = pollEvent(tab, last);
+        status(tab.Post("/presented", viewer(fresh)), 204);
+        status(tab.Post("/advance", viewer(fresh, "next")), 204);
+    }
+    const auto idle = tab.Get("/wait-event", viewer());
+    status(idle, 204);
+    CHECK(idle->get_header_value("X-NH-Ended") == "debug");
+    status(tab.Post("/end", producer(last)), 204);
+    status(tab.Post("/publish", producer("1", "fresh"), sample, "application/json"), 202);
+    const auto fresh = pollEvent(tab, "1", sample, "fresh");
+    status(tab.Post("/advance", viewer(fresh, "stop")), 204);
+}
+
+TEST_CASE("Stop on a rejected monitor request applies only to its session", "[web][event]") {
+    auto server = web::serve({.root = NODEHAMMER_FIXTURES_DIR, .live_events = true});
+    auto tab = clientAt(server.port());
+    status(tab.Post("/publish", producer("1"), "{", "application/json"), 202);
+    const auto bad = pollEvent(tab, "1", "{");
+    status(tab.Post("/presented", viewer(bad, "failed"), "invalid JSON", "text/plain"), 204);
+    SECTION("Rejected request is still current") {}
+    SECTION("A new sample was just promoted in the same session") {
+        status(tab.Post("/publish", producer("2"), sample, "application/json"), 202);
+        pollEvent(tab, "2");
+    }
+    status(tab.Post("/advance", viewer(bad, "stop")), 204);
+    status(tab.Post("/advance", viewer(bad, "stop")), 204);
+    const auto stopped = tab.Post("/publish", producer("3"), sample, "application/json");
+    status(stopped, 200);
+    CHECK(stopped->body == R"({"action":"stop"})");
+    status(tab.Post("/publish", producer("1", "fresh"), sample, "application/json"), 202);
+    const auto fresh = pollEvent(tab, "1", sample, "fresh");
+    status(tab.Post("/advance", viewer(bad, "stop")), 409);
+    status(tab.Post("/end", producer("2")), 204);
+    status(tab.Post("/heartbeat", viewer(fresh)), 204);
+    status(tab.Post("/advance", viewer(fresh, "stop")), 204);
+}
+
+TEST_CASE("Acknowledged Stop between steps survives browser disconnect or expiry", "[web][event]") {
+    const bool monitor = GENERATE(false, true);
+    TimedServer test{250ms};
+    REQUIRE(test.port > 0);
+    auto tab = clientAt(test.port);
+    std::future<httplib::Result> job;
+    if (monitor) {
+        status(tab.Post("/publish", producer("1"), sample, "application/json"), 202);
+    } else {
+        job = std::async(std::launch::async, [port = test.port] {
+            return clientAt(port).Post("/event", producer("1"), sample, "application/json");
+        });
+    }
+    const auto first = pollEvent(tab, "1");
+    status(tab.Post("/presented", viewer(first)), 204);
+    status(tab.Post("/advance", viewer(first, "next")), 204);
+    if (!monitor) {
+        status(job.get(), 200);
+    }
+    status(tab.Post("/advance", viewer(first, "stop-after-next")), 204);
+    SECTION("Page closed") { status(tab.Post("/disconnect", viewer()), 204); }
+    SECTION("Controller lease elapsed") {
+        std::this_thread::sleep_for(350ms);
+        status(tab.Post("/heartbeat", viewer()), 409);
+    }
+    const auto reply =
+        tab.Post(monitor ? "/publish" : "/event", producer("2"), sample, "application/json");
+    status(reply, 200);
+    CHECK(reply->body == R"({"action":"stop"})");
+    status(tab.Post("/end", producer("1")), 204);
+}
+
+TEST_CASE("Monitor drains are bounded and an idle publisher yields only to a new job",
+          "[web][event]") {
+    TimedServer test;
+    REQUIRE(test.port > 0);
+    auto tab = clientAt(test.port);
+    status(tab.Post("/publish", producer("1"), sample, "application/json"), 202);
+    auto ended = test.ended.get_future();
+    SECTION("End before any viewer arrives") {
+        status(tab.Post("/end", producer("1")), 202);
+        // No incoming requests should be needed to release the server.
+        REQUIRE(ended.wait_for(2s) == std::future_status::ready);
+    }
+    SECTION("Paused viewer outlives the drain") {
+        const auto first = pollEvent(tab, "1");
+        status(tab.Post("/presented", viewer(first)), 204);
+        status(tab.Post("/end", producer("1")), 202);
+        REQUIRE(ended.wait_for(2s) == std::future_status::ready);
+        status(tab.Post("/heartbeat", viewer(first)), 409);
+    }
+    SECTION("Publisher goes quiet between samples") {
+        const auto first = pollEvent(tab, "1");
+        status(tab.Post("/presented", viewer(first)), 204);
+        status(tab.Post("/advance", viewer(first, "next")), 204);
+        REQUIRE(ended.wait_for(650ms) == std::future_status::timeout);
+        SECTION("A slow publisher resumes in the same session") {
+            status(tab.Post("/publish", producer("2"), sample, "application/json"), 202);
+            const auto next = pollEvent(tab, "2");
+            status(tab.Post("/presented", viewer(next)), 204);
+            status(tab.Post("/advance", viewer(next, "next")), 204);
+            status(tab.Post("/end", producer("2")), 204);
+        }
+        SECTION("Another job claims the idle viewer") {
+            status(tab.Post("/publish", producer("1", "fresh"), sample, "application/json"), 202);
+            const auto next = pollEvent(tab, "1", sample, "fresh");
+            status(tab.Post("/publish", producer("2"), sample, "application/json"), 503);
+            status(tab.Post("/end", producer("2")), 204);
+            status(tab.Post("/heartbeat", viewer(next)), 204);
+            status(tab.Post("/advance", viewer(next, "stop")), 204);
+            return;
+        }
+    }
+    const auto idle = tab.Get("/wait-event", viewer());
+    status(idle, 204);
+    CHECK(idle->get_header_value("X-NH-Ended") == "debug");
+    status(tab.Post("/end", producer("1")), 204);
+    status(tab.Post("/publish", producer("1", "fresh"), sample, "application/json"), 202);
+    const auto next = pollEvent(tab, "1", sample, "fresh");
+    status(tab.Post("/advance", viewer(next, "stop")), 204);
 }
 
 TEST_CASE("Live browser decode rejection and cancellation release producers", "[web][event]") {

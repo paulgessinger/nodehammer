@@ -105,19 +105,14 @@ void NativePickerState::runEventPickerModal(App &app, std::uint32_t request_id) 
     try {
         NFD::Guard nfd;
         NFD::UniquePathU8 picked;
-        const nfdu8filteritem_t filter{"JSON events", "json"};
+        const nfdu8filteritem_t filter{"Event recordings and JSON", "nhe,json"};
         const auto result = NFD::OpenDialog(picked, &filter, 1);
         if (result == NFD_ERROR) {
             const auto *error = NFD::GetError();
             app.onEventFileError(request_id, error ? error : "Cannot open the event file picker");
         } else if (result == NFD_OKAY) {
             const std::string_view path{picked.get()};
-            const auto bytes = detail::file_io::readFile(std::u8string(path.begin(), path.end()));
-            if (bytes.empty()) {
-                app.onEventFileError(request_id, "The event file is empty");
-            } else {
-                app.onEventFile(request_id, bytes);
-            }
+            app.onEventPath(request_id, std::u8string(path.begin(), path.end()));
         }
     } catch (const std::exception &error) {
         app.onEventFileError(request_id, error.what());

@@ -10,8 +10,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 
@@ -138,25 +140,26 @@ struct EventRoutes::Browser {
         }
     }
 
-    viewer::EndResult end(const std::string &session, std::uint64_t sequence) {
+    viewer::EndResult end(const std::string &session, std::uint64_t sequence, bool expire_monitor) {
         const std::lock_guard lock{mutex};
         checkLease();
-        const auto result = producer.end(session, sequence);
+        const auto result = producer.end(session, sequence, expire_monitor);
         if (result == viewer::EndResult::Ended) {
             ended = session;
+            std::string{}.swap(body);
             announce = true;
             changed.notify_all();
         }
         return result;
     }
 
-    viewer::Submission offer(const httplib::Request &request, const std::string &session,
-                             std::uint64_t sequence) {
+    viewer::Submission offer(Input input, const std::string &session, std::uint64_t sequence,
+                             bool monitor = false) {
         const std::lock_guard lock{mutex};
         // Expire the previous tab before reserving work for its successor.
         // No deadline applies while waiting for the first page to load.
         checkLease();
-        auto submission = producer.submit(session, sequence);
+        auto submission = producer.submit(session, sequence, monitor);
         if (submission.admission != Admission::Accepted) {
             return submission;
         }
@@ -165,8 +168,8 @@ struct EventRoutes::Browser {
         try {
             previous = std::move(current);
             current = {submission.step, std::to_string(++generation)};
-            format = request.get_header_value("X-NH-Format");
-            body = request.body;
+            format = input.format;
+            body = input.bytes;
             announce = false;
             ended.clear();
         } catch (...) {
@@ -231,7 +234,11 @@ struct EventRoutes::Browser {
                 response.set_header("X-NH-Sequence", std::to_string(current.step->sequence));
                 response.set_header("X-NH-Request", current.id);
                 response.set_header("X-NH-Format", format);
-                response.set_content(body, "application/json");
+                if (current.step->monitor) {
+                    response.set_header("X-NH-Monitor", "1");
+                }
+                response.set_content(body,
+                                     format == "nhe" ? "application/x-nhe" : "application/json");
             } else if (!ended.empty()) {
                 response.set_header("X-NH-Ended", ended);
                 announce = false;
@@ -270,6 +277,15 @@ struct EventRoutes::Browser {
                         (producer.accept(step) && step->presented()))) {
                 return;
             }
+        } else if (action == "stop" && step->monitor && step->rejected() && current.step &&
+                   current.step->monitor && current.step->session == step->session) {
+            // A newer sample may have arrived just after the tab reported
+            // the failed decode. This Stop applies only to the same job.
+            const auto &target = current.step;
+            if (target->status() == StepStatus::Stop || target->stop() || target->stopAfterNext() ||
+                target->stopAfterFailure()) {
+                return;
+            }
         } else if ((action == "stop-after-next" && current.step == step && step->stopAfterNext()) ||
                    (action == "next" && (status == StepStatus::Next || step->next())) ||
                    (action == "stop" && (status == StepStatus::Stop || step->stop())) ||
@@ -280,9 +296,221 @@ struct EventRoutes::Browser {
     }
 };
 
+// One worker handles monitoring independently of HTTP request lifetimes.
+// The active payload is stable through presentation and pause. Only the
+// undisplayed successor may be replaced. Blocking events bypass this queue.
+struct EventRoutes::Monitor {
+    struct Packet {
+        std::uint64_t sequence;
+        std::string format, bytes;
+    };
+
+    using Clock = std::chrono::steady_clock;
+    EventRoutes &routes;
+    const std::chrono::milliseconds idle, drain;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::thread worker;
+    bool closed{}, draining{};
+    Clock::time_point deadline{};
+    std::shared_ptr<EventStep> active;
+    std::optional<Packet> native, latest;
+
+    Monitor(EventRoutes &owner, std::chrono::milliseconds idle_timeout,
+            std::chrono::milliseconds drain_timeout)
+        : routes(owner), idle(idle_timeout), drain(drain_timeout) {}
+
+    // Called with mutex held. Browser control takes only the browser lock,
+    // never this one. Native CPU preparation runs outside both locks.
+    Admission start(const std::string &session, Packet packet) {
+        const auto [admission, step] =
+            routes.browser_ ? routes.browser_->offer({packet.format, packet.bytes}, session,
+                                                     packet.sequence, true)
+                            : routes.producer_.submit(session, packet.sequence, true);
+        if (admission == Admission::Accepted) {
+            active = step;
+            if (routes.deliver_) {
+                native = std::move(packet);
+            }
+            changed.notify_one();
+        } else if (admission == Admission::Retry) {
+            if (step->status() == StepStatus::Stop) {
+                return Admission::Stopped;
+            }
+            if (step->status() != StepStatus::Next || step->stopRequested()) {
+                return Admission::Closed;
+            }
+        }
+        return admission;
+    }
+
+    void clear() {
+        active.reset();
+        native.reset();
+        latest.reset();
+        draining = false;
+    }
+
+    std::uint64_t lastSequence() const { return latest ? latest->sequence : active->sequence; }
+
+    // Keep ownership even between samples, including after a rejected decode.
+    // A slow publisher can resume after the idle period until another job
+    // claims the viewer. An explicit end always has a bounded grace period.
+    // Delayed requests from already retired jobs must never evict a new one.
+    void checkSession(const std::string &incoming = {}) {
+        if (!active) {
+            return;
+        }
+        const auto status = active->status();
+        if (active->stopRequested() ||
+            (!pending(status) && status != StepStatus::Next && !active->rejected()) ||
+            routes.producer_.released(active->session)) {
+            clear();
+            return;
+        }
+        const bool elapsed = Clock::now() >= deadline;
+        if ((draining && elapsed) ||
+            ((draining || elapsed) && !incoming.empty() && incoming != active->session &&
+             !routes.producer_.released(incoming))) {
+            routes.end(active->session, lastSequence(), true);
+            clear();
+        }
+    }
+
+    viewer::Submission debug(const std::string &session, std::uint64_t sequence, Input input) {
+        const std::lock_guard lock{mutex};
+        checkSession(session);
+        return routes.browser_ ? routes.browser_->offer(input, session, sequence)
+                               : routes.producer_.submit(session, sequence);
+    }
+
+    Admission publish(const std::string &session, std::uint64_t sequence, Input input) {
+        const std::lock_guard lock{mutex};
+        if (closed) {
+            return Admission::Closed;
+        }
+        checkSession(session);
+        if (active) {
+            if (active->session != session) {
+                if (routes.producer_.released(session)) {
+                    // Recover the old Stop even while a new monitor is live.
+                    return routes.producer_.submit(session, sequence, true).admission;
+                }
+                return Admission::WrongSession;
+            }
+            if (sequence == lastSequence()) {
+                return Admission::Retry;
+            }
+            if (draining || sequence < lastSequence()) {
+                return Admission::Stale;
+            }
+            latest = Packet{sequence, std::string(input.format), std::string(input.bytes)};
+            deadline = Clock::now() + idle;
+            changed.notify_one();
+            return Admission::Accepted;
+        }
+        if (!worker.joinable()) {
+            worker = std::thread([this] { run(); });
+        }
+        deadline = Clock::now() + idle;
+        return start(session, {sequence, std::string(input.format), std::string(input.bytes)});
+    }
+
+    viewer::EndResult end(const std::string &session, std::uint64_t sequence) {
+        const std::lock_guard lock{mutex};
+        checkSession();
+        if (active && active->session == session) {
+            if (lastSequence() != sequence) {
+                return viewer::EndResult::Conflict;
+            }
+            if (latest || pending(active->status())) {
+                // A retry never extends the grace period.
+                if (!draining) {
+                    draining = true;
+                    deadline = Clock::now() + drain;
+                    changed.notify_one();
+                }
+                return viewer::EndResult::Draining;
+            }
+            clear();
+        }
+        return routes.end(session, sequence);
+    }
+
+    void run() {
+        std::unique_lock lock{mutex};
+        for (;;) {
+            changed.wait(lock, [&] { return closed || active; });
+            if (closed) {
+                return;
+            }
+            const auto step = active;
+            auto work = std::exchange(native, std::nullopt);
+            lock.unlock();
+            try {
+                if (work && step->status() == StepStatus::Loading) {
+                    routes.deliver_(routes.producer_, step, {work->format, work->bytes});
+                }
+            } catch (const std::exception &error) {
+                if (!routes.producer_.reject(step, error.what())) {
+                    step->fail(error.what());
+                }
+            } catch (...) {
+                step->cancel();
+            }
+            work.reset();
+            const auto status = routes.poll(step);
+            lock.lock();
+            if (closed || active != step) {
+                continue;
+            }
+            try {
+                checkSession();
+                if (!active || pending(status)) {
+                    continue;
+                }
+                if (latest) {
+                    auto packet = std::move(*latest);
+                    latest.reset();
+                    if (start(step->session, std::move(packet)) == Admission::Accepted) {
+                        continue;
+                    }
+                } else if (draining) {
+                    routes.end(step->session, step->sequence);
+                } else {
+                    // There is no outstanding socket between samples. Keep
+                    // checking the lease and Stop even if the publisher died.
+                    changed.wait_for(lock, 100ms);
+                    continue;
+                }
+            } catch (...) {
+                // Let a fresh job attach after allocation or mailbox failure.
+                step->stopAfterNext();
+            }
+            clear();
+        }
+    }
+
+    void shutdown() {
+        {
+            const std::lock_guard lock{mutex};
+            if (closed) {
+                return;
+            }
+            closed = true;
+            changed.notify_all();
+        }
+        if (worker.joinable()) {
+            worker.join();
+        }
+    }
+};
+
 EventRoutes::EventRoutes(httplib::Server &server, Deliver deliver, std::chrono::milliseconds lease,
-                         Ended ended)
-    : ended_(std::move(ended)) {
+                         Ended ended, std::chrono::milliseconds monitor_idle,
+                         std::chrono::milliseconds monitor_drain)
+    : ended_(std::move(ended)), deliver_(std::move(deliver)),
+      monitor_(std::make_unique<Monitor>(*this, monitor_idle, monitor_drain)) {
     // cpp-httplib defaults to SO_REUSEPORT where available. Two listeners on
     // the same port would distribute one job's steps across different viewers.
     server.set_socket_options([](socket_t socket) {
@@ -296,7 +524,7 @@ EventRoutes::EventRoutes(httplib::Server &server, Deliver deliver, std::chrono::
     server.set_keep_alive_max_count(1);
     // At most one producer and one poll can block concurrently.
     server.new_task_queue = [] { return new httplib::ThreadPool(4, 8, 16); };
-    if (!deliver) {
+    if (!deliver_) {
         browser_ = std::make_unique<Browser>(producer_, lease);
         const auto control = [this](const httplib::Request &req, httplib::Response &res) {
             browser_->control(req, res);
@@ -304,13 +532,13 @@ EventRoutes::EventRoutes(httplib::Server &server, Deliver deliver, std::chrono::
         server.Get("/wait-event", control);
         server.Post("/(presented|advance|heartbeat|disconnect)", control);
     }
-    server.Post("/(event|end)", [this, deliver = std::move(deliver)](
-                                    const httplib::Request &request, httplib::Response &response) {
-        postEvent(request, response, deliver);
-    });
+    server.Post("/(event|end|publish)",
+                [this](const httplib::Request &request, httplib::Response &response) {
+                    postEvent(request, response);
+                });
 }
 
-EventRoutes::~EventRoutes() = default;
+EventRoutes::~EventRoutes() { shutdown(); }
 
 void EventRoutes::shutdown() {
     if (browser_) {
@@ -319,10 +547,20 @@ void EventRoutes::shutdown() {
     } else {
         producer_.shutdown();
     }
+    monitor_->shutdown();
 }
 
-void EventRoutes::postEvent(const httplib::Request &request, httplib::Response &response,
-                            const Deliver &deliver) {
+viewer::EndResult EventRoutes::end(const std::string &session, std::uint64_t sequence,
+                                   bool expire_monitor) {
+    const auto result = browser_ ? browser_->end(session, sequence, expire_monitor)
+                                 : producer_.end(session, sequence, expire_monitor);
+    if (result == viewer::EndResult::Ended && ended_) {
+        ended_(session);
+    }
+    return result;
+}
+
+void EventRoutes::postEvent(const httplib::Request &request, httplib::Response &response) {
     // This endpoint is for a local process. Do not accept requests made by a
     // webpage, including a page served by a different port on localhost.
     if (request.has_header("Origin") || request.has_header("Sec-Fetch-Site")) {
@@ -344,32 +582,47 @@ void EventRoutes::postEvent(const httplib::Request &request, httplib::Response &
         if (!request.body.empty()) {
             return error(response, 400, "Expected an empty end request");
         }
-        const auto result =
-            browser_ ? browser_->end(session, sequence) : producer_.end(session, sequence);
+        const auto result = monitor_->end(session, sequence);
         if (result == viewer::EndResult::Conflict) {
             return error(response, 409, "Session can only end after the matching Next");
         }
-        if (result == viewer::EndResult::Ended && ended_) {
-            ended_(session);
-        }
-        response.status = 204;
+        response.status = result == viewer::EndResult::Draining ? 202 : 204;
         return;
     }
     const auto type = request.get_header_value("Content-Type");
-    if (request.get_header_value_count("Content-Type") != 1 ||
-        type.substr(0, type.find(';')) != "application/json") {
-        return error(response, 415, "Expected application/json");
-    }
     const auto format = request.get_header_value("X-NH-Format");
+    const auto expected = format == "nhe" ? "application/x-nhe" : "application/json";
+    if (request.get_header_value_count("Content-Type") != 1 ||
+        type.substr(0, type.find(';')) != expected) {
+        return error(response, 415, std::string("Expected ") + expected);
+    }
     if (request.get_header_value_count("X-NH-Format") != 1 ||
-        (format != "phoenix" && format != "edm4hep")) {
-        return error(response, 400, "Expected phoenix or edm4hep in X-NH-Format");
+        (format != "phoenix" && format != "edm4hep" && format != "nhe")) {
+        return error(response, 400, "Expected nhe, phoenix or edm4hep in X-NH-Format");
+    }
+
+    const Input input{format, request.body, &request};
+    if (request.path == "/publish") {
+        const auto admission = monitor_->publish(session, sequence, input);
+        if (admission == Admission::Accepted || admission == Admission::Retry) {
+            response.status = 202;
+            return;
+        }
+        if (admission == Admission::Stopped) {
+            response.set_content(R"({"action":"stop"})", "application/json");
+            return;
+        }
+        if (admission == Admission::Closed) {
+            return error(response, 503, "Monitor session closed");
+        }
+        return error(response, 409,
+                     admission == Admission::Stale ? "Stale publication or monitor ending"
+                                                   : "Viewer is attached to another session");
     }
 
     // Only the original request may occupy a worker while the user inspects
     // this event. A retry can recover a lost reply without a second advance.
-    const auto [admission, step] = browser_ ? browser_->offer(request, session, sequence)
-                                            : producer_.submit(session, sequence);
+    const auto [admission, step] = monitor_->debug(session, sequence, input);
     switch (admission) {
     case Admission::Retry:
         return respond(response, *step);
@@ -397,8 +650,8 @@ void EventRoutes::postEvent(const httplib::Request &request, httplib::Response &
     };
 
     try {
-        if (deliver) {
-            deliver(producer_, step, request);
+        if (deliver_) {
+            deliver_(producer_, step, input);
         }
     } catch (const Error &e) {
         return reject(e.what());
@@ -409,24 +662,26 @@ void EventRoutes::postEvent(const httplib::Request &request, httplib::Response &
         throw;
     }
 
-    // Inspection can continue while the producer socket and viewer lease
-    // remain live. Next, Stop and shutdown wake this wait directly.
-    for (;;) {
-        const auto status = step->waitFor(100ms);
-        if (browser_) {
-            const std::lock_guard lock{browser_->mutex};
-            browser_->checkLease();
-            if (!pending(status) && browser_->current.step == step) {
-                std::string{}.swap(browser_->body);
-            }
-        }
-        if (!pending(status)) {
-            return respond(response, *step);
-        }
+    while (pending(poll(step))) {
         if (request.is_connection_closed()) {
             step->cancel();
         }
     }
+    respond(response, *step);
+}
+
+StepStatus EventRoutes::poll(const std::shared_ptr<EventStep> &step) {
+    // Next, Stop and shutdown wake this wait directly. A timeout allows
+    // either mode to check its own source, plus the browser lease.
+    const auto status = step->waitFor(100ms);
+    if (browser_) {
+        const std::lock_guard lock{browser_->mutex};
+        browser_->checkLease();
+        if (!pending(status) && browser_->current.step == step) {
+            std::string{}.swap(browser_->body);
+        }
+    }
+    return status;
 }
 
 } // namespace nodehammer::web

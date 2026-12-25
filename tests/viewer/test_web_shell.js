@@ -8,13 +8,13 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../../web/index.html'), 'utf8');
 const script = new vm.Script(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
 
-async function viewerOptions(query, defaults = {}, origin = 'https://example.org/app/', framed = false) {
+async function viewerOptions(query, defaults = {}, origin = 'https://example.org/app/', framed = false, events) {
     let options;
     const page = {
         location: new URL(origin + query),
         URL, URLSearchParams, console,
         navigator: {},
-        fetch: async () => ({ ok: true, json: async () => ({ defaults }) }),
+        fetch: async () => ({ ok: true, json: async () => ({ defaults, events }) }),
         document: {
             getElementById: () => ({ style: {} }),
             createElement: () => ({}),
@@ -132,6 +132,57 @@ async function liveClient(reply) {
     return { module, calls, requests, payloads, listeners, timers, paths: () => requests.map(r => r.url) };
 }
 
+test('published event options reach the viewer in embed mode', async () => {
+    const events = { source: 'hits.json', worldScale: 0.1, format: 'phoenix', energyScale: 0.001 };
+    assert.deepEqual(await viewerOptions('?embed=1', {}, undefined, true, events), {
+        embed: true, publishedEvents: true, eventWorldScale: 0.1,
+        eventFormat: 'phoenix', eventEnergyScale: 0.001,
+    });
+});
+
+test('a rejected monitor sample retains a usable Stop while waiting for the next sample', async () => {
+    let polls = 0;
+    const client = await liveClient(url => {
+        if (url !== '/wait-event') return { status: 204 };
+        if (++polls > 1) return pending();
+        const sample = record('9');
+        sample.headers.set('X-NH-Monitor', '1');
+        return sample;
+    });
+    client.module.liveEventAction('failed', 'bad sample');
+    await tick();
+    client.module.liveEventAction('stop-after-failure');
+    await tick();
+    assert.deepEqual(client.paths(), ['/wait-event', '/presented', '/wait-event', '/advance']);
+    assert.equal(client.requests[3].headers['X-NH-Action'], 'stop');
+    assert.equal(client.requests[3].headers['X-NH-Request'], 'request-9');
+    assert.equal(client.requests[2].signal.aborted, false);
+});
+
+test('a monitor acknowledges presentation before automatic advance', async () => {
+    let polls = 0, ack;
+    const client = await liveClient(url => {
+        if (url === '/wait-event') {
+            if (++polls > 1) return pending();
+            const event = record('8');
+            event.headers.set('X-NH-Monitor', '1');
+            event.headers.set('X-NH-Format', 'nhe');
+            return event;
+        }
+        if (url === '/presented') return new Promise(resolve => { ack = resolve; });
+        return { status: 204 };
+    });
+    assert.deepEqual(client.calls, [['nh_live_begin', 'job', '8', 'nhe', 1]]);
+    client.module.liveEventAction('presented');
+    client.module.liveEventAction('next');
+    await tick();
+    assert.deepEqual(client.paths(), ['/wait-event', '/presented']);
+    ack({ status: 204 });
+    await tick();
+    assert.deepEqual(client.paths(), ['/wait-event', '/presented', '/advance', '/wait-event']);
+    assert.equal(client.requests[2].headers['X-NH-Action'], 'next');
+});
+
 test('live events preserve bytes and serialize presented before a fast Next', async () => {
     let ack, polls = 0;
     const client = await liveClient(url => {
@@ -139,7 +190,7 @@ test('live events preserve bytes and serialize presented before a fast Next', as
         if (url === '/presented') return new Promise(resolve => { ack = resolve; });
         return { status: 204 };
     });
-    assert.deepEqual(client.calls, [['nh_live_begin', 'job', sequence, 'phoenix']]);
+    assert.deepEqual(client.calls, [['nh_live_begin', 'job', sequence, 'phoenix', 0]]);
     assert.deepEqual(client.payloads, [payload]);
     assert.deepEqual(client.paths(), ['/wait-event']);
     client.module.liveEventAction('next');
@@ -206,7 +257,7 @@ test('a stale Stop between events does not disturb an existing poll or newer ste
     await tick();
     assert.equal(polls, 2);
     assert.deepEqual(client.calls, [
-        ['nh_live_begin', 'job', '1', 'phoenix'], ['nh_live_begin', 'job', '2', 'phoenix'],
+        ['nh_live_begin', 'job', '1', 'phoenix', 0], ['nh_live_begin', 'job', '2', 'phoenix', 0],
     ]);
 });
 
@@ -229,7 +280,7 @@ test('an initially busy viewer waits without heartbeats and clears its message o
     }
     assert.match(client.calls[0][1], /Another tab controls this session/);
     assert.deepEqual(client.calls.slice(1), [
-        ['nh_live_control', ''], ['nh_live_begin', 'job', sequence, 'phoenix'],
+        ['nh_live_control', ''], ['nh_live_begin', 'job', sequence, 'phoenix', 0],
     ]);
     assert.deepEqual(client.paths(), ['/wait-event', '/wait-event', '/wait-event']);
     assert.equal(typeof client.listeners.heartbeat, 'function');
@@ -265,7 +316,7 @@ test('Stop during download releases one step and ignores late bytes', async () =
     assert.deepEqual(client.paths(), ['/wait-event', '/advance', '/wait-event']);
     assert.equal(client.requests[1].headers['X-NH-Action'], 'stop');
     assert.equal(client.requests[0].signal.aborted, true);
-    assert.deepEqual(client.calls.at(-1), ['nh_live_begin', 'new-job', '1', 'phoenix']);
+    assert.deepEqual(client.calls.at(-1), ['nh_live_begin', 'new-job', '1', 'phoenix', 0]);
     assert.deepEqual(client.payloads, [payload]);
 });
 
@@ -300,7 +351,7 @@ test('a stalled body retries with a fresh progress deadline and the same pending
     await tick();
     await tick();
     assert.deepEqual(client.paths(), ['/wait-event', '/wait-event']);
-    assert.deepEqual(client.calls, [['nh_live_begin', 'job', '1', 'phoenix']]);
+    assert.deepEqual(client.calls, [['nh_live_begin', 'job', '1', 'phoenix', 0]]);
     assert.deepEqual(client.payloads, [payload]);
     assert.equal(client.timers.size, 0);
 });
@@ -360,9 +411,9 @@ test('the end of a job is reported once while the tab waits for another producer
     await tick();
     await tick();
     assert.deepEqual(client.calls, [
-        ['nh_live_begin', 'job', '1', 'phoenix'],
+        ['nh_live_begin', 'job', '1', 'phoenix', 0],
         ['nh_live_end', 'job'],
-        ['nh_live_begin', 'job2', '1', 'phoenix'],
+        ['nh_live_begin', 'job2', '1', 'phoenix', 0],
     ]);
     client.module.liveEventAction('cancelled');
     await tick();
@@ -398,8 +449,8 @@ test('a stale producer heartbeat detaches the old step and discards its late bod
     assert.equal(client.requests[1].headers['X-NH-Sequence'], '1');
     assert.equal(client.requests[1].headers['X-NH-Request'], 'request-1');
     assert.deepEqual(client.calls, [
-        ['nh_live_begin', 'job', '1', 'phoenix'], ['nh_live_detach', ''],
-        ['nh_live_begin', 'job', '2', 'phoenix'],
+        ['nh_live_begin', 'job', '1', 'phoenix', 0], ['nh_live_detach', ''],
+        ['nh_live_begin', 'job', '2', 'phoenix', 0],
     ]);
     assert.deepEqual(client.payloads, [payload]);
 });
@@ -458,4 +509,119 @@ test('connection failures retry a bounded number of times', async () => {
     assert.equal(client.calls.length, 1);
     assert.equal(client.calls[0][0], 'nh_live_detach');
     assert.match(client.calls[0][1], /offline/);
+});
+
+function eventReader(fetch) {
+    const received = [], errors = [], ranges = [];
+    const module = {
+        HEAPU8: new Uint8Array(4096), _malloc: () => 1, _free() {},
+        ccall(name, type, types, args) {
+            if (name === 'nh_events_error') { errors.push(args[1]); return; }
+            assert.equal(name, 'nh_events_receive');
+            const [request, token, size, key, ordinal, ptr, length] = args;
+            received.push({request, token, size, key, ordinal,
+                bytes: Buffer.from(this.HEAPU8.subarray(ptr, ptr+length))});
+        },
+    };
+    const page = { location: new URL('http://localhost/'), URL, AbortController,
+        fetch: (url, opts) => {
+            if (url === '/nh_manifest.json') return pending();
+            ranges.push(opts.headers?.Range);
+            return fetch(url,opts);
+        } };
+    page.window = page;
+    script.runInNewContext(page);
+    page.installEventFiles(module);
+    return { module, received, errors, ranges };
+}
+
+function recordingTail(offset) {
+    const tail = Buffer.alloc(36);
+    tail.write('NHI1NHT1');
+    tail.writeBigUInt64LE(BigInt(offset),12);
+    tail.writeBigUInt64LE(4n,20);
+    return tail;
+}
+
+const recordingUrl = new URL('https://example.org/run.nhe');
+
+test('NHE fetches only footer, index and requested range above 4 GiB', async () => {
+    const offset = 2 ** 32 + 3;
+    const tail = recordingTail(offset);
+    const slices = [[offset+4,tail.subarray(4)], [offset,tail.subarray(0,4)], [offset-3,Buffer.from('abc')]];
+    const {module, received, errors, ranges} = eventReader(async (url,opts) => {
+        const [start, bytes] = slices.shift();
+        if (start <= offset) assert.equal(opts.headers['If-Range'],'"version-1"');
+        return new Response(bytes,{status:206,headers:{ETag:'"version-1"',
+            'Content-Range':'bytes '+start+'-'+(start+bytes.length-1)+'/'+(offset+36)}});
+    });
+    await module.openEventFile(recordingUrl,1,'r/e','');
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(received[0].bytes,tail);
+    assert.equal(received[0].key,'r/e');
+    await module.seekEvent(received[0].token,2,offset-3,3);
+    assert.deepEqual(ranges,['bytes=-32','bytes=4294967299-4294967302','bytes=4294967296-4294967298']);
+    assert.equal(received[1].bytes.toString(),'abc');
+    module.releaseEvents(received[0].token);
+    await module.seekEvent(received[0].token,3,offset-3,3);
+    assert.equal(ranges.length,3);
+});
+
+test('a contiguous range serves adjacent seeks without another file read', async () => {
+    const file = new Blob([Buffer.from('abcdefghi'), recordingTail(9)]);
+    const slices = [];
+    const source = { size: file.size, slice(start, end) {
+        slices.push([start, end]);
+        return file.slice(start, end);
+    } };
+    const {module, received, errors} = eventReader(() => pending());
+    await module.openEventFile(source, 1);
+    const {token} = received[0];
+    await module.seekEvent(token, 2, 0, 3, 9);
+    await module.seekEvent(token, 3, 3, 3, 6);
+    await module.seekEvent(token, 4, 6, 3);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(slices, [[13,45],[9,13],[0,9]]);
+    assert.deepEqual(received.slice(1).map(item => item.bytes.toString()), ['abc','def','ghi']);
+});
+
+test('NHE reads local File slices and a bounded full response from small static hosts', async () => {
+    const file = Buffer.concat([Buffer.from('abc'),recordingTail(3)]);
+    for (const local of [false,true]) {
+        const {module,received,errors,ranges} = eventReader(async () => new Response(file));
+        await module.openEventFile(local ? new Blob([file]) : recordingUrl,3,'','1');
+        assert.deepEqual(errors,[]);
+        assert.equal(received[0].ordinal,'1');
+        await module.seekEvent(received[0].token,4,0,3);
+        assert.equal(received[1].bytes.toString(),'abc');
+        assert.equal(ranges.length,local ? 0 : 1);
+    }
+});
+
+test('NHE refuses changed ranges, truncated data, excessive fallback and bad bounds', async () => {
+    const tail = recordingTail(3);
+    for (const bad of [
+        new Response(tail.subarray(4),{status:206,headers:{'Content-Range':'bytes 0-31/39'}}),
+        new Response(tail.subarray(5),{status:206,headers:{'Content-Range':'bytes 7-38/39'}}),
+        new Response(tail,{headers:{'Content-Length':1e9}}),
+        new Response(recordingTail(2**54)),
+    ]) {
+        const {module,received,errors} = eventReader(async () => bad);
+        await module.openEventFile(recordingUrl,4);
+        assert.equal(received.length,0);
+        assert.equal(errors.length,1);
+    }
+});
+
+test('a later event request invalidates an out-of-order local read', async () => {
+    const {module,received} = eventReader(async () => new Response('{"new":{}}'));
+    let release;
+    const slow = {size:36, slice:() => ({arrayBuffer:() => new Promise(resolve => { release = resolve; })})};
+    const old = module.openEventFile(slow,6);
+    await module.openEventFile(new URL('https://example.org/run.json'),7);
+    release(new Uint8Array(32).buffer);
+    await tick();
+    if (release) release(new Uint8Array(36).buffer);
+    await old;
+    assert.deepEqual(received.map(r=>r.request),[7]);
 });

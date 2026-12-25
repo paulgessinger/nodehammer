@@ -5,12 +5,13 @@
 #include <viewer/outline_data.hpp>
 
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace nodehammer::viewer {
 
-// Temporary, in-memory producer data. A fixture fingerprint guards this demo
-// until geometry annotations and a persistent revision ID are available.
+// The built-in demo predates annotated geometry. Only the exact bundled
+// fixture may supply its synthetic ordinals.
 struct EventDetector {
     std::uint64_t geometry_hash{};
     float world_scale{};
@@ -20,12 +21,28 @@ struct EventDetector {
     }
 };
 
+/// Only matching geometry can supply the event's display scale.
+[[nodiscard]] std::optional<float> eventDetectorScale(const EventScene &event,
+                                                      const ir::semantic::Scene &scene);
+
+/// Check the exact input revision and units before resolving any element.
+/// A mismatch disables outlines without hiding independent world-space data.
+[[nodiscard]] bool matchEventDetector(const EventScene &event, const ir::semantic::Scene &scene,
+                                      const EventDetector *demo, std::uint64_t geometry_hash,
+                                      float world_scale, std::string &note);
+
+[[nodiscard]] ir::semantic::ElementCatalog
+eventCatalog(std::shared_ptr<const ir::semantic::Scene> scene, const EventDetector *demo);
+
 /// Only the current event's contributors are retained. Local meshes are
 /// shared across events for the lifetime of one detector catalog.
 class EventOutlines {
   public:
     explicit EventOutlines(ir::semantic::ElementCatalog catalog);
     void prepare(const EventRenderData &data);
+    [[nodiscard]] bool matchesSource(const ir::semantic::Scene &scene) const {
+        return &catalog_.scene() == &scene;
+    }
     [[nodiscard]] std::vector<OutlineInstance> visible(const EventRenderData &data) const;
 
     [[nodiscard]] const auto &meshes() const { return meshes_; }

@@ -21,11 +21,10 @@ namespace {
 EventRoutes::Deliver nativeDelivery(std::shared_ptr<viewer::ViewerConnection> connection) {
     return [connection = std::move(connection)](viewer::EventProducer &producer,
                                                 const std::shared_ptr<viewer::EventStep> &step,
-                                                const httplib::Request &request) {
+                                                EventRoutes::Input input) {
         connection->submit(viewer::commands::BeginEvent{step});
-        auto source =
-            viewer::loadSingleEvent(request.body, request.get_header_value("X-NH-Format"));
-        if (request.is_connection_closed()) {
+        auto source = viewer::loadSingleEvent(input.bytes, input.format);
+        if (input.connection && input.connection->is_connection_closed()) {
             step->cancel();
             return;
         }
@@ -34,7 +33,7 @@ EventRoutes::Deliver nativeDelivery(std::shared_ptr<viewer::ViewerConnection> co
         }
         const auto options = connection->eventOptions();
         auto data = viewer::prepareEvent(source.events.front(), options);
-        if (request.is_connection_closed()) {
+        if (input.connection && input.connection->is_connection_closed()) {
             step->cancel();
             return;
         }

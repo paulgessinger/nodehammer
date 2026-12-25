@@ -1,5 +1,6 @@
 #pragma once
 
+#include <nodehammer/event_record.hpp>
 #include <nodehammer/phoenix_json.hpp>
 
 #include <httplib.h>
@@ -15,13 +16,15 @@
 namespace nodehammer::example {
 
 enum class Action { Next, Stop };
+enum class Format { Nhe, Phoenix };
 
 /// One loopback session per reconstruction job. Call from a single producer
 /// thread. Only this example needs cpp-httplib and nlohmann/json headers.
 class EventClient {
   public:
-    explicit EventClient(int port, std::chrono::seconds inspection_timeout = std::chrono::hours(24))
-        : http_("127.0.0.1", port) {
+    explicit EventClient(int port, std::chrono::seconds inspection_timeout = std::chrono::hours(24),
+                         Format format = Format::Nhe)
+        : http_("127.0.0.1", port), format_(format) {
         if (port < 1 || port > 65535 || inspection_timeout.count() <= 0) {
             throw std::invalid_argument("Invalid viewer port or inspection timeout");
         }
@@ -34,19 +37,36 @@ class EventClient {
         if (next_sequence_ == 0) {
             throw std::logic_error("The event session has ended");
         }
-        // Phoenix cannot represent detector references, track states or all
-        // associations. Propagate NH1401 before sending anything in that case.
-        const auto body = toPhoenixJson(event);
+        if (format_ == Format::Phoenix) {
+            return post(toPhoenixJson(event), false);
+        }
+        const auto bytes = encodeEventRecord(event);
+        return post({reinterpret_cast<const char *>(bytes.data()), bytes.size()}, true);
+    }
+    /// Push an indexed file's exact record bytes without a decode/encode cycle.
+    [[nodiscard]] Action showRecordAndWait(std::span<const std::byte> bytes) {
+        if (next_sequence_ == 0) {
+            throw std::logic_error("The event session has ended");
+        }
+        if (eventRecordSize(bytes) != bytes.size()) {
+            throw std::invalid_argument("Invalid NHE record length");
+        }
+        return post({reinterpret_cast<const char *>(bytes.data()), bytes.size()}, true);
+    }
+
+  private:
+    Action post(std::string_view body, bool binary) {
         if (body.size() > 32 * 1024 * 1024) {
-            throw std::length_error("Phoenix JSON exceeds the viewer's 32 MiB event limit");
+            throw std::length_error("Event exceeds the viewer's 32 MiB event limit");
         }
         // A lost response leaves the outcome unknown. A rejected payload
         // can be corrected and retried with the same sequence number.
         const auto sequence = std::exchange(next_sequence_, 0);
         const httplib::Headers headers{{"X-NH-Session", session_},
                                        {"X-NH-Sequence", std::to_string(sequence)},
-                                       {"X-NH-Format", "phoenix"}};
-        const auto reply = http_.Post("/event", headers, body, "application/json");
+                                       {"X-NH-Format", binary ? "nhe" : "phoenix"}};
+        const auto reply = http_.Post("/event", headers, body.data(), body.size(),
+                                      binary ? "application/x-nhe" : "application/json");
         if (!reply) {
             throw std::runtime_error("Viewer POST failed: " + httplib::to_string(reply.error()));
         }
@@ -68,6 +88,7 @@ class EventClient {
         throw std::runtime_error("Unexpected viewer response: " + reply->body);
     }
 
+  public:
     /// Call after the final Next, including when abandoning a rejected event.
     /// Stop and unknown outcomes never send /end. Cleanup is explicit to
     /// keep network requests out of the destructor.
@@ -86,6 +107,7 @@ class EventClient {
 
   private:
     httplib::Client http_;
+    Format format_;
     std::string session_;
     std::uint64_t next_sequence_{1};
 };

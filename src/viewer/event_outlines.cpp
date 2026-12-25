@@ -4,6 +4,7 @@
 #include <viewer/event_inspector.hpp>
 
 #include <algorithm>
+#include <format>
 #include <limits>
 #include <optional>
 #include <set>
@@ -62,6 +63,44 @@ Rows selectedRows(const EventRenderData &data) {
 }
 
 } // namespace
+
+std::optional<float> eventDetectorScale(const EventScene &event, const ir::semantic::Scene &scene) {
+    if (event.valid() && scene.detector && !scene.detector->revision.empty() &&
+        event.detectorRevision() == scene.detector->revision) {
+        return static_cast<float>(scene.detector->worldUnitsPerMillimeter);
+    }
+    return std::nullopt;
+}
+
+bool matchEventDetector(const EventScene &event, const ir::semantic::Scene &scene,
+                        const EventDetector *demo, std::uint64_t geometry_hash, float world_scale,
+                        std::string &note) {
+    note.clear();
+    if (demo) {
+        if (!demo->matches(geometry_hash, world_scale)) {
+            note = "Sensor outlines need the bundled odd.nhb.zst and cm units.";
+        }
+    } else if (!scene.detector || scene.detector->revision.empty()) {
+        note = "No detector catalog in this geometry.";
+    } else if (const auto revision = event.valid() ? event.detectorRevision() : std::nullopt;
+               !revision) {
+        note = "Event has no detector revision.";
+    } else if (*revision != scene.detector->revision) {
+        note = "Event and detector revisions differ.";
+    } else if (static_cast<float>(scene.detector->worldUnitsPerMillimeter) != world_scale) {
+        note = std::format("Sensor outlines require {} detector units per mm.",
+                           scene.detector->worldUnitsPerMillimeter);
+    }
+    return note.empty();
+}
+
+ir::semantic::ElementCatalog eventCatalog(std::shared_ptr<const ir::semantic::Scene> scene,
+                                          const EventDetector *demo) {
+    if (demo) {
+        return ir::semantic::ElementCatalog{std::move(scene), demo->bindings};
+    }
+    return ir::semantic::ElementCatalog{std::move(scene)};
+}
 
 EventOutlines::EventOutlines(ir::semantic::ElementCatalog catalog) : catalog_(std::move(catalog)) {}
 

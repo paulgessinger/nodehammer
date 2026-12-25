@@ -45,6 +45,9 @@ class EventSession {
     [[nodiscard]] bool busy() const;
     [[nodiscard]] bool attached() const;
     void presented();
+    void pause(bool paused);
+    [[nodiscard]] bool paused() const { return paused_; }
+    std::optional<commands::ShowEvent> resumePending();
 
   private:
     std::uint32_t request_{};
@@ -52,6 +55,8 @@ class EventSession {
     std::optional<std::string> stopped_session_;
     std::string connection_error_;
     bool installed_{};
+    bool paused_{};
+    std::optional<commands::ShowEvent> deferred_;
 
     void install(EventSource source, std::size_t index, EventRenderData data);
 };

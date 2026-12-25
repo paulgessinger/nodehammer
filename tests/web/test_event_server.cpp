@@ -1,6 +1,8 @@
 #include "web/event_server.hpp"
 
 #include <nodehammer/diagnostics.hpp>
+#include <nodehammer/event_builder.hpp>
+#include <nodehammer/event_record.hpp>
 #include <viewer/event_step.hpp>
 #include <viewer/viewer_connection.hpp>
 
@@ -82,6 +84,73 @@ TEST_CASE("Event server reserves its port for one viewer", "[web][event]") {
     CHECK_THROWS_AS(nodehammer::web::serveEvents(connection, server.port()), nodehammer::Error);
 }
 
+TEST_CASE("Native monitoring accepts bursts without a held producer socket", "[web][event]") {
+    auto connection = std::make_shared<ViewerConnection>();
+    auto server = nodehammer::web::serveEvents(connection, 0);
+    const auto publish = [&](const std::string &sequence) {
+        auto client = makeClient(server);
+        const auto sent = client.Post("/publish", headers(sequence), event, "application/json");
+        REQUIRE(sent);
+        REQUIRE(sent->status == 202);
+    };
+    publish("1");
+    const auto first = receive(*connection).step;
+    REQUIRE(first->monitor);
+    REQUIRE(first->presented());
+    publish("2");
+    publish("3");
+    nodehammer::EventBuilder builder{"A"};
+    builder.hits("Tracker").add({.position = nodehammer::Vec3{7, 8, 9}});
+    const auto record = nodehammer::encodeEventRecord(builder.finish());
+    const auto sent = makeClient(server).Post("/publish", headers("5", "nhe"),
+                                              reinterpret_cast<const char *>(record.data()),
+                                              record.size(), "application/x-nhe");
+    REQUIRE(sent);
+    REQUIRE(sent->status == 202);
+    // Even a retry with a different payload must not replace the first copy.
+    publish("5");
+    auto retry = makeClient(server);
+    checkReply(retry.Post("/publish", headers("4"), event, "application/json"), 409);
+    checkReply(retry.Post("/event", headers("1"), event, "application/json"), 409);
+    CHECK(connection->takeCommands().empty());
+    REQUIRE(first->next());
+    const auto last = receive(*connection);
+    REQUIRE(last.step->monitor);
+    CHECK(last.step->sequence == 5);
+    CHECK(last.data.layers.at(0).batches.at(0).instances.at(0).transform[3].z == 9.f);
+    REQUIRE(last.step->presented());
+    publish("6");
+    SECTION("Stop discards the queued event and a fresh debugging job can attach") {
+        REQUIRE(last.step->stop());
+        checkReply(retry.Post("/publish", headers("7"), event, "application/json"), 200, "stop");
+        const auto ended = retry.Post("/end", headers("6"));
+        REQUIRE(ended);
+        CHECK(ended->status == 204);
+        auto other = headers("1");
+        other.erase("X-NH-Session");
+        other.emplace("X-NH-Session", "debug");
+        auto job = std::async(std::launch::async, [&] {
+            return retry.Post("/event", other, event, "application/json");
+        });
+        const auto fresh = receive(*connection).step;
+        REQUIRE_FALSE(fresh->monitor);
+        CHECK(fresh->session == "debug");
+        checkReply(makeClient(server).Post("/publish", headers("8"), event, "application/json"),
+                   200, "stop");
+        const auto again = makeClient(server).Post("/end", headers("6"));
+        REQUIRE(again);
+        CHECK(again->status == 204);
+        CHECK(job.wait_for(0ms) == std::future_status::timeout);
+        REQUIRE(fresh->stop());
+        checkReply(job.get(), 200, "stop");
+    }
+    SECTION("Server shutdown cancels a paused monitor") {
+        server.stop();
+        CHECK(last.step->status() == StepStatus::Cancelled);
+    }
+    CHECK(connection->takeCommands().empty());
+}
+
 TEST_CASE("Finishing a native job releases its viewer through the mailbox", "[web][event]") {
     auto connection = std::make_shared<ViewerConnection>();
     auto server = nodehammer::web::serveEvents(connection, 0);
@@ -99,6 +168,53 @@ TEST_CASE("Finishing a native job releases its viewer through the mailbox", "[we
     const auto commands = connection->takeCommands();
     REQUIRE(commands.size() == 1);
     CHECK(std::get<commands::EndEvents>(commands.front()).session == "run-1");
+}
+
+TEST_CASE("A rejected native monitor sample permits Stop or a later valid sample", "[web][event]") {
+    auto connection = std::make_shared<ViewerConnection>();
+    auto server = nodehammer::web::serveEvents(connection, 0);
+    auto http = makeClient(server);
+    const auto initial = http.Post("/publish", headers("1"), event, "application/json");
+    REQUIRE(initial);
+    REQUIRE(initial->status == 202);
+    const auto visible = receive(*connection).step;
+    REQUIRE(visible->presented());
+    REQUIRE(visible->next());
+    const auto bad = http.Post("/publish", headers("2"), "{", "application/json");
+    REQUIRE(bad);
+    REQUIRE(bad->status == 202);
+    std::shared_ptr<EventStep> failed;
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!failed && std::chrono::steady_clock::now() < deadline) {
+        for (auto &command : connection->takeCommands()) {
+            failed = std::get<commands::BeginEvent>(command).step;
+        }
+        std::this_thread::yield();
+    }
+    REQUIRE(failed);
+    REQUIRE(failed->waitFor(2s) == StepStatus::Failed);
+    REQUIRE(failed->rejected());
+    checkReply(http.Post("/event", headers("3"), event, "application/json"), 409);
+    SECTION("Stop on the last visible frame") { REQUIRE(visible->stopAfterNext()); }
+    SECTION("Stop on the failed attempt preserves its error") {
+        REQUIRE(failed->stopAfterFailure());
+        CHECK(failed->status() == StepStatus::Failed);
+        CHECK_FALSE(failed->error().empty());
+    }
+    SECTION("Publisher continues with a valid sample") {
+        const auto good = http.Post("/publish", headers("3"), event, "application/json");
+        REQUIRE(good);
+        REQUIRE(good->status == 202);
+        const auto next = receive(*connection).step;
+        REQUIRE(next->sequence == 3);
+        REQUIRE(next->presented());
+        REQUIRE(next->next());
+        REQUIRE(next->stopAfterNext());
+    }
+    checkReply(http.Post("/publish", headers("4"), event, "application/json"), 200, "stop");
+    const auto end = http.Post("/end", headers("2"));
+    REQUIRE(end);
+    CHECK(end->status == 204);
 }
 
 TEST_CASE("Event server holds a POST until Next and never replays a step", "[web][event]") {
@@ -157,6 +273,8 @@ TEST_CASE("Event server rejects invalid envelopes and malformed events", "[web][
     auto browser = headers("1");
     browser.emplace("Origin", "https://example.org");
     checkReply(client.Post("/event", browser, event, "application/json"), 403);
+    checkReply(client.Post("/publish", browser, event, "application/json"), 403);
+    checkReply(client.Post("/publish", headers("1", "nhe"), event, "application/json"), 415);
     checkReply(client.Post("/event", headers("1"), event, "text/plain"), 415);
     checkReply(client.Post("/event", headers("1", "unknown"), event, "application/json"), 400);
     checkReply(client.Post("/event", event, "application/json"), 400);

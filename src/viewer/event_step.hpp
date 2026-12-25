@@ -17,10 +17,11 @@ enum class StepStatus { Loading, Presented, Next, Stop, Cancelled, Failed };
 /// The payload belongs to the viewer and is never retained for retries here.
 class EventStep {
   public:
-    EventStep(std::string session_id, std::uint64_t sequence_number);
+    EventStep(std::string session_id, std::uint64_t sequence_number, bool monitoring = false);
 
     const std::string session;
     const std::uint64_t sequence;
+    const bool monitor;
 
     [[nodiscard]] StepStatus status() const;
     [[nodiscard]] std::string error() const;
@@ -33,6 +34,9 @@ class EventStep {
     bool stop();
     /// Stop a job between requests without changing its last Next reply.
     bool stopAfterNext();
+    /// A rejected monitor sample can still represent the current session.
+    /// Preserve its error while stopping future publications.
+    bool stopAfterFailure();
     [[nodiscard]] bool stopRequested() const;
     bool cancel();
     bool fail(std::string message);
@@ -54,7 +58,7 @@ class EventStep {
 };
 
 enum class Admission { Accepted, Retry, Busy, WrongSession, Stale, Closed, Stopped };
-enum class EndResult { Ended, Retry, Conflict };
+enum class EndResult { Ended, Draining, Retry, Conflict };
 
 struct Submission {
     Admission admission;
@@ -69,18 +73,23 @@ class EventProducer {
 
     /// Reserve before decoding so the viewer can stop a load in progress.
     /// Retry returns the same step, including its result after completion.
-    [[nodiscard]] Submission submit(std::string session, std::uint64_t sequence);
+    [[nodiscard]] Submission submit(std::string session, std::uint64_t sequence,
+                                    bool monitor = false);
     /// Commit the reservation before sending a decoded event to the viewer.
     /// A rejected payload leaves the previous result and session binding intact.
     [[nodiscard]] bool accept(const std::shared_ptr<EventStep> &step);
     bool reject(const std::shared_ptr<EventStep> &step, std::string message);
-    /// Finish only after the matching Next. This never releases a pending step.
-    [[nodiscard]] EndResult end(const std::string &session, std::uint64_t sequence);
+    /// Blocking jobs require an exact Next. Only a monitor can expire with a
+    /// pending sample or an undisplayed successor.
+    [[nodiscard]] EndResult end(const std::string &session, std::uint64_t sequence,
+                                bool expire_monitor = false);
+    [[nodiscard]] bool released(const std::string &session);
     /// A lost viewer cancels the job. Server shutdown also prevents new jobs.
     void disconnect();
     void shutdown();
 
   private:
+    [[nodiscard]] bool stopping() const;
     void retire();
 
     std::mutex mutex_;
@@ -90,7 +99,8 @@ class EventProducer {
     // Keep a small receipt so late requests cannot reopen an old session.
     struct Receipt {
         std::uint64_t last_next;
-        bool stopped_after_next;
+        bool monitor;
+        bool stopped;
     };
     std::unordered_map<std::string, Receipt> retired_;
     bool closed_{false};

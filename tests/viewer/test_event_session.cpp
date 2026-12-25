@@ -2,6 +2,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "detail/file_io.hpp"
+#include <filesystem>
+#include <random>
 #include <stdexcept>
 
 using namespace nodehammer::viewer;
@@ -159,4 +162,137 @@ TEST_CASE("Event session refreshes cached instances if units change during prepa
     REQUIRE(session.show({step, std::move(source), std::move(data), {}}, {.world_scale = 0.1f},
                          upload));
     CHECK(session.view.current.layers.at(0).batches.at(0).instances.at(0).transform[3].x == 0.1f);
+}
+
+TEST_CASE("Monitoring pins inspection across a pending delivery and resumes the same step") {
+    EventSession session;
+    auto first = std::make_shared<EventStep>("monitor", 1, true);
+    REQUIRE(session.begin(first));
+    REQUIRE(session.show({first, hits()}, {}, upload));
+    CHECK(first->status() == StepStatus::Loading);
+    session.presented();
+    CHECK(first->status() == StepStatus::Next);
+    session.pause(true);
+    auto second = std::make_shared<EventStep>("monitor", 2, true);
+    REQUIRE(session.begin(second));
+    auto source = hits();
+    source.events.at(0) = demoEvents().events.at(1);
+    CHECK_FALSE(session.show({second, std::move(source)}, {}, upload));
+    CHECK(session.view.current.source.key() == "same");
+    CHECK_FALSE(session.resumePending());
+    session.pause(false);
+    auto pending = session.resumePending();
+    REQUIRE(pending);
+    REQUIRE(session.show(std::move(*pending), {}, upload));
+    CHECK(session.view.current.source.key() == "demo/2");
+    session.pause(true);
+    session.presented();
+    CHECK(second->status() == StepStatus::Presented);
+    session.pause(false);
+    CHECK(second->status() == StepStatus::Next);
+    session.end("monitor");
+    CHECK_FALSE(session.attached());
+}
+
+TEST_CASE("A display-unit change keeps an asynchronous seek valid") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), hits(), 0, {}, upload));
+    const auto request = session.request();
+    session.select(0, {.world_scale = 0.1f}, upload);
+    CHECK(session.current(request));
+    REQUIRE(session.open(request, demoEvents(), 1, {.world_scale = 0.1f}, upload));
+    CHECK(session.view.current.source.key() == "demo/2");
+}
+
+TEST_CASE("Stop and disconnect both discard a paused monitor delivery") {
+    for (bool stop : {true, false}) {
+        CAPTURE(stop);
+        EventSession session;
+        auto first = std::make_shared<EventStep>("monitor", 1, true);
+        REQUIRE(session.begin(first));
+        REQUIRE(session.show({first, hits()}, {}, upload));
+        session.presented();
+        session.pause(true);
+        auto next = std::make_shared<EventStep>("monitor", 2, true);
+        REQUIRE(session.begin(next));
+        CHECK_FALSE(session.show({next, hits()}, {}, upload));
+        if (stop) {
+            session.stop(next);
+        } else {
+            session.disconnect("disconnected");
+        }
+        session.pause(false);
+        CHECK_FALSE(session.resumePending());
+        CHECK_FALSE(session.attached());
+        CHECK(session.view.current.source.key() == "same");
+        CHECK(next->status() == (stop ? StepStatus::Stop : StepStatus::Cancelled));
+    }
+}
+
+TEST_CASE(
+    "Indexed viewer navigation skips unrelated damaged records and retains the old selection") {
+    namespace fs = std::filesystem;
+    using namespace nodehammer;
+    const auto path = fs::temp_directory_path() /
+                      ("nh_viewer_" + std::to_string(std::random_device{}()) + ".nhe");
+    struct Cleanup {
+        const fs::path &path;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove(path, ec);
+        }
+    } cleanup{path};
+
+    const auto events = demoEvents();
+    {
+        EventRecordingWriter writer(path);
+        writer.append(events.events.at(0));
+        writer.append(events.events.at(1));
+        writer.append(events.events.at(1));
+        writer.finish();
+    }
+    auto bytes = detail::file_io::readFile(path);
+    auto memory = loadEvents({reinterpret_cast<const char *>(bytes.data()), bytes.size()});
+    REQUIRE(memory.recording);
+    REQUIRE(memory.size() == 3);
+    CHECK(memory.find("demo/1") == 0);
+    CHECK_THROWS_AS(memory.find("demo/2"), Error);
+    CHECK(memory.find("demo/2", 2) == 2);
+    CHECK_THROWS_AS(memory.find("demo/2", 3), Error);
+    CHECK_THROWS_AS(openEventPath(path, "nhe", 0.001), Error);
+
+    // A seek must not depend on the first record's length or checksum.
+    bytes.at(8) ^= std::byte{1};
+    detail::file_io::writeFile(path, bytes);
+    EventSession session;
+    auto disk = openEventPath(path);
+    REQUIRE(disk.recording);
+    REQUIRE(session.open(session.request(), std::move(disk), 2, {}, upload));
+    CHECK(session.view.source.events.empty());
+    CHECK_THROWS_AS(session.select(0, {}, upload), Error);
+    CHECK(session.view.current.source.key() == "demo/2");
+    CHECK(session.view.index == 2);
+    CHECK(memory.read(0).key() == "demo/1");
+    session.clear();
+    auto record = memory.recording->record(0);
+    detail::file_io::writeFile(path, record);
+    const auto single = openEventPath(path);
+    REQUIRE(single.size() == 1);
+    CHECK(single.read(0).key() == "demo/1");
+}
+
+TEST_CASE("A rejected monitor sample keeps Stop available before another sample arrives") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), hits(), 0, {}, upload));
+    auto bad = std::make_shared<EventStep>("monitor", 1, true);
+    REQUIRE(bad->fail("malformed"));
+    REQUIRE(session.begin(bad));
+    CHECK(session.attached());
+    CHECK(session.view.current.source.key() == "same");
+    session.stop(bad);
+    CHECK(bad->stopRequested());
+    CHECK_FALSE(session.attached());
+    CHECK_FALSE(session.begin(std::make_shared<EventStep>("monitor", 2, true)));
+    session.end("monitor");
+    CHECK_FALSE(session.step());
 }
