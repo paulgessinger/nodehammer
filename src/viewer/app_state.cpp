@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <format>
@@ -80,6 +81,89 @@ void readProjectionMode(const toml::table &tbl, std::string_view key, Projection
         }
     }
 }
+
+std::optional<int> hexNibble(char ch) {
+    if (ch >= '0' && ch <= '9') {
+        return ch - '0';
+    }
+    if (ch >= 'a' && ch <= 'f') {
+        return 10 + (ch - 'a');
+    }
+    if (ch >= 'A' && ch <= 'F') {
+        return 10 + (ch - 'A');
+    }
+    return std::nullopt;
+}
+
+std::string toLowerTrimmed(std::string_view sv) {
+    std::size_t start = 0;
+    while (start < sv.size() && std::isspace(static_cast<unsigned char>(sv.at(start))) != 0) {
+        ++start;
+    }
+    std::size_t end = sv.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(sv.at(end - 1))) != 0) {
+        --end;
+    }
+    std::string out;
+    out.reserve(end - start);
+    for (std::size_t i = start; i < end; ++i) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(sv.at(i)))));
+    }
+    return out;
+}
+
+} // namespace
+
+std::optional<BackgroundSpec> parseBackgroundSpec(std::string_view spec) {
+    const std::string lower = toLowerTrimmed(spec);
+    if (lower.empty()) {
+        return std::nullopt;
+    }
+    if (lower == "sky") {
+        return BackgroundSpec{BackgroundMode::Sky, kDefaultSolidBackgroundColor};
+    }
+    if (lower == "white") {
+        return BackgroundSpec{BackgroundMode::Solid, {1.0f, 1.0f, 1.0f}};
+    }
+    if (lower == "black") {
+        return BackgroundSpec{BackgroundMode::Solid, {0.0f, 0.0f, 0.0f}};
+    }
+    if (lower == "dark" || lower == "gray" || lower == "grey") {
+        return BackgroundSpec{BackgroundMode::Solid, kDefaultSolidBackgroundColor};
+    }
+
+    std::string_view hex = lower;
+    if (!hex.empty() && hex.front() == '#') {
+        hex.remove_prefix(1);
+    }
+    if (hex.size() != 6) {
+        return std::nullopt;
+    }
+    std::array<float, 3> rgb{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto hi = hexNibble(hex.at(2 * i));
+        const auto lo = hexNibble(hex.at(2 * i + 1));
+        if (!hi || !lo) {
+            return std::nullopt;
+        }
+        rgb.at(i) = static_cast<float>((*hi << 4) | *lo) / 255.0f;
+    }
+    return BackgroundSpec{BackgroundMode::Solid, rgb};
+}
+
+std::string formatBackgroundSpec(BackgroundMode mode, const std::array<float, 3> &color) {
+    if (mode == BackgroundMode::Sky) {
+        return "sky";
+    }
+    auto toByte = [](float v) -> int {
+        const float clamped = std::clamp(std::isfinite(v) ? v : 0.0f, 0.0f, 1.0f);
+        return static_cast<int>(std::lround(clamped * 255.0f));
+    };
+    return std::format("#{:02x}{:02x}{:02x}", toByte(color.at(0)), toByte(color.at(1)),
+                       toByte(color.at(2)));
+}
+
+namespace {
 
 std::optional<glm::vec3> parseVec3(const toml::array &arr) {
     if (arr.size() != 3) {
@@ -342,6 +426,11 @@ std::optional<ConfigStartupOverrides> parseManifestViewSteer(std::string_view to
     if (auto v = (*view)["enable_pbr"].value<bool>()) {
         ov.enable_pbr = *v;
     }
+    if (auto v = (*view)["background"].value<std::string>()) {
+        if (auto parsed = parseBackgroundSpec(*v)) {
+            ov.background = *parsed;
+        }
+    }
     if (const auto *cam = (*view)["camera"].as_table()) {
         ov.camera = parseCamera(*cam);
     }
@@ -475,7 +564,11 @@ std::string renderQualityStateToToml(const RenderQualitySettings &quality) {
         {"wedge_light_intensity", quality.wedge_light_intensity},
         {"wedge_light_tilt_deg", quality.wedge_light_tilt_deg},
         {"cast_shadows", quality.cast_shadows},
-        {"enable_background", quality.enable_background},
+        {"enable_background", quality.background.mode == BackgroundMode::Sky},
+        {"background_mode", static_cast<int>(quality.background.mode)},
+        {"background_color",
+         toml::array{quality.background.color.at(0), quality.background.color.at(1),
+                     quality.background.color.at(2)}},
     };
     toml::table root{{"version", 1}, {"render", std::move(render)}};
     std::ostringstream out;
@@ -554,7 +647,20 @@ std::optional<RenderQualitySettings> renderQualityStateFromToml(std::string_view
     readClampedFloat(*render, "wedge_light_intensity", quality.wedge_light_intensity, 0.f, 10.f);
     readClampedFloat(*render, "wedge_light_tilt_deg", quality.wedge_light_tilt_deg, -60.f, 60.f);
     readBool(*render, "cast_shadows", quality.cast_shadows);
-    readBool(*render, "enable_background", quality.enable_background);
+    if (render->contains("background_mode")) {
+        readEnumIndex(*render, "background_mode", quality.background.mode,
+                      static_cast<int>(BackgroundMode::Sky),
+                      static_cast<int>(BackgroundMode::Solid));
+    } else if (auto legacy_bg = (*render)["enable_background"].value<bool>()) {
+        quality.background.mode = *legacy_bg ? BackgroundMode::Sky : BackgroundMode::Solid;
+    }
+    if (const auto *bg_arr = (*render)["background_color"].as_array()) {
+        if (auto parsed = parseVec3(*bg_arr)) {
+            quality.background.color = {std::clamp(parsed->x, 0.0f, 1.0f),
+                                        std::clamp(parsed->y, 0.0f, 1.0f),
+                                        std::clamp(parsed->z, 0.0f, 1.0f)};
+        }
+    }
     return quality;
 }
 

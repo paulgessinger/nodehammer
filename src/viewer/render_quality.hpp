@@ -1,5 +1,10 @@
 #pragma once
 
+#include <array>
+#include <optional>
+#include <string>
+#include <string_view>
+
 namespace nodehammer::viewer {
 
 enum class DebugView : int {
@@ -52,6 +57,36 @@ enum class FxaaQualityPreset : int {
     High = 2,
     Ultra = 3,
 };
+
+/// Visible backdrop painted on pixels where no scene geometry wrote depth.
+///   Sky   = sample the IBL prefilter cubemap along the view ray (tonemapped)
+///   Solid = constant display-space RGB color, applied
+///           directly after tonemapping so pure white stays #FFFFFF regardless
+///           of exposure/tonemap/AO while metallic IBL reflections stay active.
+enum class BackgroundMode : int {
+    Sky = 0,
+    Solid = 1,
+};
+
+/// Default solid background color (neutral dark slate #202830).
+inline constexpr std::array<float, 3> kDefaultSolidBackgroundColor{0.125f, 0.157f, 0.188f};
+
+/// Parsed background specification (for CLI `--background`, URL steer, and
+/// archive `[view]` manifests).
+struct BackgroundSpec {
+    BackgroundMode mode{BackgroundMode::Sky};
+    std::array<float, 3> color{kDefaultSolidBackgroundColor};
+    bool operator==(const BackgroundSpec &) const = default;
+};
+
+/// Parse `"sky"`, `"white"`, `"black"`, `"dark"`/`"gray"`/`"grey"`, or a 6-digit
+/// hex color (`"#RRGGBB"` / `"RRGGBB"`, case-insensitive). Returns `std::nullopt`
+/// on unrecognized input.
+[[nodiscard]] std::optional<BackgroundSpec> parseBackgroundSpec(std::string_view spec);
+
+/// Format a background setting into its canonical string (`"sky"` or `"#rrggbb"`).
+[[nodiscard]] std::string formatBackgroundSpec(BackgroundMode mode,
+                                               const std::array<float, 3> &color);
 
 /// Runtime visual-quality controls for the viewer's render stack. Kept
 /// separate from `Config` because Config is the user/CLI-facing persisted
@@ -237,8 +272,14 @@ struct RenderQualitySettings {
     float wedge_light_tilt_deg{12.f};
     /// Each active light (studio key and wedge) casts its own shadows.
     bool cast_shadows{true};
-    /// Show the sky or the studio backdrop where the scene depth is clear.
-    bool enable_background{true};
+
+    /// Only the user's chosen background belongs in the shared render profile.
+    BackgroundSpec background;
+    std::optional<BackgroundSpec> background_override;
+
+    [[nodiscard]] BackgroundSpec visibleBackground() const {
+        return background_override.value_or(background);
+    }
 
     struct Fxaa {
         bool enabled;

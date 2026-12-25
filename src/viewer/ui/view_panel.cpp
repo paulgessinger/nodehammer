@@ -218,8 +218,45 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
         {
             const bool depth_debug = (ctx.quality.debug_view != DebugView::Off);
             ImGui::BeginDisabled(depth_debug);
-            ImGui::Checkbox("background", &ctx.quality.enable_background);
-            ImGui::SetItemTooltip("Show the sky or the dark studio backdrop behind the detector.");
+            const char *sky =
+                ctx.quality.sky_model == SkyModel::Studio ? "Studio backdrop" : "Sky (IBL)";
+            auto background = ctx.quality.visibleBackground();
+            bool edited = false;
+            const bool show_sky = background.mode == BackgroundMode::Sky;
+            if (ImGui::BeginCombo("background", show_sky ? sky : "Solid color")) {
+                // Re-selecting the current mode also dismisses the dark event backdrop.
+                if (ImGui::Selectable(sky, show_sky)) {
+                    background.mode = BackgroundMode::Sky;
+                    edited = true;
+                }
+                if (ImGui::Selectable("Solid color", !show_sky)) {
+                    background.mode = BackgroundMode::Solid;
+                    edited = true;
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Show the sky or studio backdrop, or choose a solid color "
+                                  "unaffected by exposure or tonemapping.");
+            if (background.mode == BackgroundMode::Solid) {
+                edited |= ImGui::ColorEdit3("background color", background.color.data());
+                if (ImGui::SmallButton("White")) {
+                    background.color = {1.0f, 1.0f, 1.0f};
+                    edited = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Dark")) {
+                    background.color = kDefaultSolidBackgroundColor;
+                    edited = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Black")) {
+                    background.color = {0.0f, 0.0f, 0.0f};
+                    edited = true;
+                }
+            }
+            if (edited && actions.set_background) {
+                actions.set_background(background);
+            }
             ImGui::EndDisabled();
         }
 

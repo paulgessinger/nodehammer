@@ -211,7 +211,8 @@ TEST_CASE("render quality state round-trips through TOML") {
     quality.wedge_light_intensity = 2.5f;
     quality.wedge_light_tilt_deg = -25.f;
     quality.cast_shadows = false;
-    quality.enable_background = false;
+    quality.background.mode = BackgroundMode::Solid;
+    quality.background.color = {1.0f, 0.5f, 0.25f};
 
     auto parsed = renderQualityStateFromToml(renderQualityStateToToml(quality));
     REQUIRE(parsed.has_value());
@@ -261,7 +262,81 @@ TEST_CASE("render quality state round-trips through TOML") {
     CHECK(parsed->wedge_light_intensity == quality.wedge_light_intensity);
     CHECK(parsed->wedge_light_tilt_deg == quality.wedge_light_tilt_deg);
     CHECK(parsed->cast_shadows == quality.cast_shadows);
-    CHECK(parsed->enable_background == quality.enable_background);
+    CHECK(parsed->background.mode == quality.background.mode);
+    CHECK(parsed->background.color.at(0) == Catch::Approx(quality.background.color.at(0)));
+    CHECK(parsed->background.color.at(1) == Catch::Approx(quality.background.color.at(1)));
+    CHECK(parsed->background.color.at(2) == Catch::Approx(quality.background.color.at(2)));
+}
+
+TEST_CASE("Temporary backgrounds survive rendering without changing the saved profile") {
+    RenderQualitySettings quality;
+    quality.sky_model = SkyModel::Studio;
+    quality.background = parseBackgroundSpec("#3a7bc8").value();
+    quality.background_override = parseBackgroundSpec("white");
+    CHECK(quality.visibleBackground() == parseBackgroundSpec("white").value());
+    const auto restored = renderQualityStateFromToml(renderQualityStateToToml(quality));
+    REQUIRE(restored);
+    CHECK(restored->sky_model == SkyModel::Studio);
+    CHECK_FALSE(restored->background_override);
+    CHECK(restored->visibleBackground() == quality.background);
+    quality.background_override = parseBackgroundSpec("sky");
+    CHECK(quality.visibleBackground().mode == BackgroundMode::Sky);
+    CHECK(quality.sky_model == SkyModel::Studio);
+    quality.background_override.reset();
+    CHECK(quality.visibleBackground() == restored->visibleBackground());
+}
+
+TEST_CASE("legacy enable_background TOML maps to BackgroundMode") {
+    auto solid = renderQualityStateFromToml("[render]\nenable_background = false\n");
+    REQUIRE(solid.has_value());
+    CHECK(solid->background.mode == BackgroundMode::Solid);
+
+    auto sky = renderQualityStateFromToml("[render]\nenable_background = true\n");
+    REQUIRE(sky.has_value());
+    CHECK(sky->background.mode == BackgroundMode::Sky);
+}
+
+TEST_CASE("parseBackgroundSpec and formatBackgroundSpec handle named and hex values") {
+    const auto sky = parseBackgroundSpec("  SKY ");
+    REQUIRE(sky.has_value());
+    CHECK(sky->mode == BackgroundMode::Sky);
+    CHECK(formatBackgroundSpec(sky->mode, sky->color) == "sky");
+
+    const auto white = parseBackgroundSpec("white");
+    REQUIRE(white.has_value());
+    CHECK(white->mode == BackgroundMode::Solid);
+    CHECK(white->color.at(0) == Catch::Approx(1.0f));
+    CHECK(white->color.at(1) == Catch::Approx(1.0f));
+    CHECK(white->color.at(2) == Catch::Approx(1.0f));
+    CHECK(formatBackgroundSpec(white->mode, white->color) == "#ffffff");
+
+    const auto black = parseBackgroundSpec("BLACK");
+    REQUIRE(black.has_value());
+    CHECK(black->mode == BackgroundMode::Solid);
+    CHECK(formatBackgroundSpec(black->mode, black->color) == "#000000");
+
+    const auto dark = parseBackgroundSpec("dark");
+    REQUIRE(dark.has_value());
+    CHECK(dark->mode == BackgroundMode::Solid);
+    CHECK(formatBackgroundSpec(dark->mode, dark->color) == "#202830");
+
+    const auto hex = parseBackgroundSpec("#3a7bc8");
+    REQUIRE(hex.has_value());
+    CHECK(hex->mode == BackgroundMode::Solid);
+    CHECK(hex->color.at(0) == Catch::Approx(0x3a / 255.0f));
+    CHECK(hex->color.at(1) == Catch::Approx(0x7b / 255.0f));
+    CHECK(hex->color.at(2) == Catch::Approx(0xc8 / 255.0f));
+    CHECK(formatBackgroundSpec(hex->mode, hex->color) == "#3a7bc8");
+
+    const auto bareHex = parseBackgroundSpec("FF8800");
+    REQUIRE(bareHex.has_value());
+    CHECK(bareHex->mode == BackgroundMode::Solid);
+    CHECK(formatBackgroundSpec(bareHex->mode, bareHex->color) == "#ff8800");
+
+    CHECK_FALSE(parseBackgroundSpec("").has_value());
+    CHECK_FALSE(parseBackgroundSpec("#fff").has_value());
+    CHECK_FALSE(parseBackgroundSpec("#gggggg").has_value());
+    CHECK_FALSE(parseBackgroundSpec("chartreuse").has_value());
 }
 
 TEST_CASE("saved lighting settings keep legacy defaults and respect slider limits") {
@@ -356,7 +431,7 @@ TEST_CASE("parseManifestViewSteer reads the archive [view] layer") {
     auto ov = parseManifestViewSteer(
         "[project]\nconfig = \"scene.toml\"\ngeometry = \"scene.nhb.zst\"\n\n"
         "[view]\nangle_cut = true\nangle_cut_start_deg = 15.0\nangle_cut_end_deg = 75.0\n"
-        "enable_pbr = false\n\n"
+        "enable_pbr = false\nbackground = \"white\"\n\n"
         "[view.camera]\ntarget = [1.0, 2.0, 3.0]\ndistance = 20.0\nyaw_deg = 30.0\n"
         "pitch_deg = 10.0\nprojection = \"perspective\"\n");
     REQUIRE(ov.has_value());
@@ -366,6 +441,11 @@ TEST_CASE("parseManifestViewSteer reads the archive [view] layer") {
     CHECK(*ov->angle_cut_start_deg == Catch::Approx(15.0));
     REQUIRE(ov->enable_pbr.has_value());
     CHECK(*ov->enable_pbr == false);
+    REQUIRE(ov->background.has_value());
+    CHECK(ov->background->mode == BackgroundMode::Solid);
+    CHECK(ov->background->color.at(0) == Catch::Approx(1.0f));
+    CHECK(ov->background->color.at(1) == Catch::Approx(1.0f));
+    CHECK(ov->background->color.at(2) == Catch::Approx(1.0f));
     REQUIRE(ov->camera.has_value());
     CHECK(ov->camera->distance == Catch::Approx(20.0));
     // Keys not present are left unset (so the URL/sidecar layers win).

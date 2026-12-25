@@ -53,6 +53,10 @@ TEST_CASE("Progressive AA discards stale history before displaying a changed vie
     SECTION("cut geometry") { view.cut_ready = true; }
     SECTION("shader cut") { view.cut_start = 45.f; }
     SECTION("quality") { view.quality.enable_ao = false; }
+    SECTION("background color") { view.quality.background.color = {1.f, 1.f, 1.f}; }
+    SECTION("background override") {
+        view.quality.background_override = BackgroundSpec{BackgroundMode::Solid, {0.f, 0.f, 0.f}};
+    }
     SECTION("new count") { view.quality.progressive_aa_samples = 13; }
     SECTION("off") { view.quality.progressive_aa_samples = 1; }
     SECTION("debug") { view.quality.debug_view = DebugView::Depth; }

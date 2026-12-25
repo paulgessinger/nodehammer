@@ -79,6 +79,7 @@ struct UiActions {
     /// export is already in flight.
     std::function<void()> export_png;
     std::function<void()> reset_render_quality;
+    std::function<void(const BackgroundSpec &)> set_background;
     std::function<void(std::string)> select_config_key;
     std::function<void(std::string)> select_geometry_key;
     /// Request removal of a project file by key. The App consults the backend's

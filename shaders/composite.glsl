@@ -70,8 +70,8 @@ layout(binding=0) uniform composite_params {
     //     anyway, but we still gate to skip the texture fetch on the
     //     hot path. yzw reserved.
     vec4 ao_params;
-    // x = show background instead of the clear color on empty pixels
-    // y = studio lighting (use an independent backdrop and gentler highlights)
+    // x = 0 for a solid color, 1 for the sky or fixed Studio backdrop.
+    // yzw = solid RGB in display space, independent of the lighting model.
     vec4 background_params;
     // Inverse of the camera's view-projection matrix. Used to reconstruct
     // a world-space view direction from screen-space NDC for the background
@@ -83,7 +83,7 @@ layout(binding=0) uniform composite_params {
     // exposure and before the tonemap curve.
     // x = contrast (1.0 = identity)
     // y = saturation (1.0 = identity, 0.0 = grayscale)
-    // zw reserved.
+    // z = Studio lighting (independent of the background color). w reserved.
     vec4 look_params;
     // FXAA (PC-quality variant) tunables. Appended last so existing std140
     // offsets stay stable; sokol-shdc regenerates the C struct in lockstep.
@@ -245,43 +245,43 @@ vec3 studioDisplay(vec3 c) {
 // FXAA uses the same display colors as the direct path. In Studio the
 // backdrop is independent of the lighting and stays fixed as the rig turns.
 vec3 sampleScene(vec2 uv) {
-    vec3 c;
-    bool is_bg = false;
-    if (background_params.x > 0.5) {
-        // textureLod (vs texture) everywhere in sampleScene: FXAA calls this
-        // from inside a dynamic search loop where implicit-LOD derivatives are
-        // undefined (and WGSL forbids implicit sampling in non-uniform control
-        // flow). All these targets are single-mip, so LOD 0 is identical.
-        float d = textureLod(sampler2D(scene_depth, smp_depth), uv, 0.0).r;
-        is_bg = isBackground(d);
-    }
-    bool studio = background_params.y > 0.5;
-    if (is_bg && studio) {
+    // FXAA also samples inside a dynamic loop, so always use explicit LOD.
+    float d = textureLod(sampler2D(scene_depth, smp_depth), uv, 0.0).r;
+    bool is_bg = isBackground(d);
+    bool studio = look_params.z > 0.5;
+    // Keep a single initialized return value for FXC, as in fxaa().
+    vec3 c = vec3(0.0);
+    if (is_bg && background_params.x < 0.5) {
+        // Preserve the requested display RGB regardless of exposure and tonemap.
+        c = background_params.yzw;
+    } else if (is_bg && studio) {
         float y = mix(1.0 - uv.y, uv.y, mode_near_far.w);
         vec2 delta = vec2(uv.x, y) - vec2(0.50, 0.38);
         float k = exp(-4.3 * dot(delta, delta));
-        return mix(vec3(0.023, 0.032, 0.055), vec3(0.115, 0.138, 0.17), k);
-    }
-    if (is_bg) {
-        vec3 dir = reconstructViewDir(uv);
-        c = textureLod(samplerCube(background_env, smp_env), dir, 0.0).rgb;
+        c = mix(vec3(0.023, 0.032, 0.055), vec3(0.115, 0.138, 0.17), k);
     } else {
-        c = textureLod(sampler2D(scene_color, smp_color), uv, 0.0).rgb;
-        if (ao_params.x > 0.5) {
-            float ao = textureLod(sampler2D(ao_map, smp_ao), uv, 0.0).r;
-            // Leave a little fill light in deep studio shadows.
-            c *= studio ? mix(0.14, 1.0, ao) : ao;
+        if (is_bg) {
+            vec3 dir = reconstructViewDir(uv);
+            c = textureLod(samplerCube(background_env, smp_env), dir, 0.0).rgb;
+        } else {
+            c = textureLod(sampler2D(scene_color, smp_color), uv, 0.0).rgb;
+            if (ao_params.x > 0.5) {
+                float ao = textureLod(sampler2D(ao_map, smp_ao), uv, 0.0).r;
+                // Leave a little fill light in deep studio shadows.
+                c *= studio ? mix(0.14, 1.0, ao) : ao;
+            }
+        }
+        int tm = int(tonemap_params.y);
+        if (studio && tm == 2) {
+            c = studioDisplay(c);
+        } else {
+            c *= tonemap_params.x;
+            c = apply_look(c, look_params.x, look_params.y, 0.18);
+            if      (tm == 0) c = tonemap_aces(c);
+            else if (tm == 1) c = tonemap_reinhard(c);
+            else if (tm == 2) c = tonemap_agx(c);
         }
     }
-    int tm = int(tonemap_params.y);
-    if (studio && tm == 2) {
-        return studioDisplay(c);
-    }
-    c *= tonemap_params.x;
-    c = apply_look(c, look_params.x, look_params.y, 0.18);
-    if      (tm == 0) c = tonemap_aces(c);
-    else if (tm == 1) c = tonemap_reinhard(c);
-    else if (tm == 2) c = tonemap_agx(c);
     return c;
 }
 
@@ -289,7 +289,7 @@ vec3 sampleScene(vec2 uv) {
 // already includes an output transfer function.
 float perceptualLuma(vec3 c) {
     float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    return (background_params.y > 0.5 && tonemap_params.y == 2.0) ? luma : sqrt(luma);
+    return (look_params.z > 0.5 && tonemap_params.y == 2.0) ? luma : sqrt(luma);
 }
 float fxaaLuma(vec2 uv) { return perceptualLuma(sampleScene(uv)); }
 

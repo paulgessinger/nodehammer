@@ -272,6 +272,7 @@ struct App::Impl {
     // Pending one-shot startup screenshot (set by App::requestScreenshot before
     // run()). Triggered from onFrame once the scene is loaded and settled.
     bool startup_screenshot_pending{false};
+    bool startup_screenshot_session_{false};
     std::string startup_screenshot_path;
     PngExportSettings startup_screenshot_settings;
 
@@ -613,6 +614,10 @@ void App::Impl::loadViewerConfigState() {
 
 void App::Impl::applyStartupOverrides() {
     applyViewerStartupOverrides(startup_overrides, cfg, &camera);
+    if (startup_overrides.background) {
+        quality.background_override = startup_overrides.background;
+    }
+    events.dark_background = !quality.background_override;
     last_saved_viewer_config_state = currentViewerConfigStateToml();
 }
 
@@ -674,6 +679,8 @@ void App::Impl::loadRenderQualityState() {
         std::println(stderr, "viewer: ignoring invalid persisted render quality state");
         return;
     }
+    // Native setProject() may already have applied the archive's [view] defaults.
+    state->background_override = quality.background_override;
     quality = *state;
     last_saved_render_quality_state = currentRenderQualityStateToml();
 }
@@ -694,10 +701,11 @@ void App::Impl::savePersistentState(bool force) {
 
     persistViewerConfigState(force);
 
-    // Bench mode intentionally overrides quality at runtime (fixed scale, no
-    // dynamic scaling/cap). Keep those transient overrides out of persisted
-    // viewer quality so a benchmark run doesn't clobber the user's profile.
-    if (!bench_pending_) {
+    // Bench and headless screenshot modes intentionally override quality/view
+    // settings at runtime (fixed scale, one-shot background). Keep those
+    // transient overrides out of persisted viewer quality so they don't clobber
+    // the user's interactive profile.
+    if (!bench_pending_ && !startup_screenshot_session_) {
         const std::string render_quality_state = currentRenderQualityStateToml();
         if (force || render_quality_state != last_saved_render_quality_state) {
             platform_->savePersistentText(kRenderQualityStateKey, render_quality_state);
@@ -1010,6 +1018,7 @@ void App::Impl::eventError(const std::string &message) {
 void App::Impl::openEvents(EventSource source) {
     try {
         EventView next;
+        next.dark_background = !quality.background_override;
         next.source = std::move(source);
         next.current =
             next.prepare(0, {.world_scale = cfg.event_world_scale, .cell_cut = cfg.event_cut});
@@ -1633,9 +1642,10 @@ void App::Impl::render() {
     // Keep shading, AO and the backdrop in sync with the installed cubemaps
     // while the baker waits for a new sky selection to settle.
     quality.sky_model = installed_sky_model;
-    const bool dark_event = events.current.source.valid() && events.dark_background;
-    if (dark_event) {
-        quality.enable_background = false;
+    if (events.current.source.valid() && events.dark_background) {
+        // Match the old event clear after tonemapping. Restore saved_quality after drawing.
+        quality.background_override =
+            BackgroundSpec{BackgroundMode::Solid, {1.f / 255, 2.f / 255, 8.f / 255}};
     }
 
     // Drive the chunked GPU uploads BEFORE sg_begin_pass so any new sokol
@@ -1848,12 +1858,22 @@ void App::Impl::render() {
         sg_pass scene_pass{};
         scene_pass.action.colors[0].load_action = SG_LOADACTION_CLEAR;
         // The overdraw debug view accumulates a fragment count additively, so
-        // it needs a zero clear; every other view uses the neutral background
-        // gray (0x202830).
-        scene_pass.action.colors[0].clear_value =
-            (quality.debug_view == DebugView::Overdraw) ? sg_color{0.0f, 0.0f, 0.0f, 0.0f}
-            : dark_event                                ? sg_color{0.004f, 0.009f, 0.021f, 1.f}
-                                                        : sg_color{0.125f, 0.157f, 0.188f, 1.0f};
+        // it needs a zero clear. Solid-background mode clears to the solid
+        // color (in linear space for HDR blending under translucent surfaces);
+        // sky mode clears to neutral gray (0x202830).
+        const auto background = quality.visibleBackground();
+        if (quality.debug_view == DebugView::Overdraw) {
+            scene_pass.action.colors[0].clear_value = sg_color{0.0f, 0.0f, 0.0f, 0.0f};
+        } else if (background.mode == BackgroundMode::Solid) {
+            auto toLinear = [](float s) {
+                return (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+            };
+            scene_pass.action.colors[0].clear_value =
+                sg_color{toLinear(background.color.at(0)), toLinear(background.color.at(1)),
+                         toLinear(background.color.at(2)), 1.0f};
+        } else {
+            scene_pass.action.colors[0].clear_value = sg_color{0.125f, 0.157f, 0.188f, 1.0f};
+        }
         scene_pass.action.depth.load_action = SG_LOADACTION_CLEAR;
         scene_pass.action.depth.clear_value = useReversedZ() ? 0.0f : 1.0f;
         // STORE so the composite pass's depth-debug view can sample the
@@ -2171,8 +2191,8 @@ namespace {
 // so their keys are cleared from the address bar on the next commit.
 constexpr const char *kUrlManagedKeys =
     "cull,pauseWhenUnfocused,autoOrbit,orbitSpeed,angleCut,shaderAngleCut,booleanCut,"
-    "cutStart,cutEnd,pbr,cameraTargetX,cameraTargetY,cameraTargetZ,cameraDistance,cameraYaw,"
-    "cameraPitch,cameraProjection";
+    "cutStart,cutEnd,pbr,background,cameraTargetX,cameraTargetY,cameraTargetZ,cameraDistance,"
+    "cameraYaw,cameraPitch,cameraProjection";
 } // namespace
 
 std::string App::Impl::browserUrlStateQuery(bool include_view, bool include_camera) const {
@@ -2191,6 +2211,16 @@ std::string App::Impl::browserUrlStateQuery(bool include_view, bool include_came
         appendUrlFloat(query, "cutStart", cfg.angle_cut_start_deg, 0.f);
         appendUrlFloat(query, "cutEnd", cfg.angle_cut_end_deg, 90.f);
         appendUrlBool(query, "pbr", cfg.enable_pbr, true);
+        // Sync an explicit sky choice, but don't pin the default sky on reload.
+        // A pinned background disables the automatic dark backdrop for events.
+        if (quality.background_override || quality.background.mode == BackgroundMode::Solid) {
+            const auto background = quality.visibleBackground();
+            auto bg = formatBackgroundSpec(background.mode, background.color);
+            if (bg.starts_with('#')) {
+                bg.erase(bg.begin());
+            }
+            appendUrlParam(query, "background", bg);
+        }
     }
     if (include_camera) {
         appendUrlParam(query, "cameraTargetX", formatUrlFloat(camera.target.x));
@@ -2507,6 +2537,9 @@ void App::Impl::installArchiveProject(std::unique_ptr<ProjectFs> proj, bool lock
 }
 
 void App::Impl::applyProjectManifest() {
+    // Discard the previous archive's background even if the new one has no manifest.
+    quality.background_override = startup_overrides.background;
+    events.dark_background = !quality.background_override;
     // A self-describing archive carries a root `nodehammer.toml` with a [project]
     // section naming the entry config + geometry; honoring it makes the archive
     // "just build" on open (native, app mode, viewer mode). Absent or malformed →
@@ -2558,6 +2591,10 @@ void App::Impl::applyProjectManifest() {
         }
         if (!startup_overrides.enable_pbr) {
             eff.enable_pbr = ov->enable_pbr;
+        }
+        if (!startup_overrides.background && ov->background) {
+            quality.background_override = ov->background;
+            events.dark_background = false;
         }
         if (!startup_overrides.camera) {
             eff.camera = ov->camera;
@@ -3192,7 +3229,20 @@ void App::Impl::onFrame() {
     ui_actions.export_png = [this]() {
         exporter_.request(export_settings, quality, displayReady());
     };
-    ui_actions.reset_render_quality = [this]() { quality = RenderQualitySettings{}; };
+    ui_actions.reset_render_quality = [this]() {
+        const bool had_override = quality.background_override.has_value();
+        quality = RenderQualitySettings{};
+        if (had_override) {
+            // Keep the reset sky explicit when sharing a project with a solid backdrop.
+            quality.background_override = quality.background;
+        }
+    };
+    ui_actions.set_background = [this](const BackgroundSpec &background) {
+        // An explicit choice also applies to subsequent events in this project.
+        quality.background = background;
+        quality.background_override = background;
+        events.dark_background = false;
+    };
     ui_actions.open_file_picker = [this]() { platform_->openFilePicker(); };
     ui_actions.open_folder_picker = [this]() { platform_->openFolderPicker(); };
     ui_actions.open_archive = [this]() { platform_->openArchivePicker(); };
@@ -3240,6 +3290,7 @@ void App::Impl::onFrame() {
             platform_->clearProjectBlob();
         }
         project_ = platform::makeEmptyBag();
+        quality.background_override = startup_overrides.background;
         project_->setLogSink(&notifications);
         persist_seen_gen_ = 0;
         persist_flushed_gen_ = 0;
@@ -3413,6 +3464,7 @@ void App::setScene(std::shared_ptr<const ir::render::Scene> scene) {
 
 void App::requestScreenshot(std::string path, PngExportSettings settings) {
     impl_->startup_screenshot_pending = true;
+    impl_->startup_screenshot_session_ = true;
     impl_->startup_screenshot_path = std::move(path);
     impl_->startup_screenshot_settings = settings;
 }

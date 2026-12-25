@@ -356,6 +356,22 @@ just odd    # full ODD → glb (see the Justfile for single-stave recipes too)
 build/RelWithDebInfo/nodehammer viewer open
 ```
 
+### Viewer background
+
+Use **View > Render Quality > background** to select the sky or a solid color.
+With Studio lighting, the sky option shows the fixed studio backdrop.
+Choosing a solid color keeps Studio lighting and shadows active.
+For a white figure, pass `--background white` to `viewer shot`. The same
+option works with `open` and `bench`. Choose `sky`, `white`, `black`, `dark`
+or a six-digit RGB value such as `3a7bc8`.
+
+A published viewer accepts `?background=3a7bc8`. A project can set
+`background = "white"` in the `[view]` section of `nodehammer.toml`.
+CLI and URL choices take precedence over the project. These choices leave
+the saved background preference intact. Events start with a dark backdrop
+unless a background was specified. Toggle **Dark background** in **Events**
+to switch back and forth.
+
 ### Progressive antialiasing
 
 Open **View > Render Quality > progressive AA** to smooth thin detector layers

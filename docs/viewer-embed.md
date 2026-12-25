@@ -31,12 +31,11 @@ connection. In embed mode the viewer:
   when the page is not actually framed (`window.parent === window`).
 
 Everything else (`?pbr=`, `?autoOrbit=`, the cut parameters, `?lock=`,
-`?backend=`) behaves as in the normal shell. There is **no** `?bg=` background
-colour parameter: the background is the IBL sky dome composited through the
-viewer's exposure/tonemap chain, not a flat clear colour, so a host-matching
-colour could not be honoured exactly without shader changes. Fade from a
-preview whose background approximates the viewer's default look, or fade over
-an opaque host background.
+`?backend=`) behaves as in the normal shell. To match a host background,
+use `?embed=1&background=3a7bc8` with six hex digits and no leading `#`.
+Solid colours bypass exposure and tonemapping. The sky continues to light
+the detector. Use `background=sky` to show the sky even when an archive
+sets a solid colour.
 
 ## Message protocol
 
