@@ -257,32 +257,30 @@ vec3 sampleScene(vec2 uv) {
     // flow). All these targets are single-mip, so LOD 0 is identical.
     float d = textureLod(sampler2D(scene_depth, smp_depth), uv, 0.0).r;
     bool is_bg = isBackground(d);
-    if (is_bg && background_params.x < 0.5) {
-        return background_params.yzw;
-    }
-    vec3 c;
-    if (is_bg) {
-        vec3 dir = reconstructViewDir(uv);
-        c = textureLod(samplerCube(background_env, smp_env), dir, 0.0).rgb;
-    } else {
-        c = textureLod(sampler2D(scene_color, smp_color), uv, 0.0).rgb;
-        if (ao_params.x > 0.5) {
-            float ao = textureLod(sampler2D(ao_map, smp_ao), uv, 0.0).r;
-            c *= ao;
+    // Keep a single initialized return value for FXC, as in fxaa().
+    vec3 c = background_params.yzw;
+    if (!is_bg || background_params.x >= 0.5) {
+        if (is_bg) {
+            vec3 dir = reconstructViewDir(uv);
+            c = textureLod(samplerCube(background_env, smp_env), dir, 0.0).rgb;
+        } else {
+            c = textureLod(sampler2D(scene_color, smp_color), uv, 0.0).rgb;
+            if (ao_params.x > 0.5) {
+                float ao = textureLod(sampler2D(ao_map, smp_ao), uv, 0.0).r;
+                c *= ao;
+            }
         }
+        c *= tonemap_params.x;
+        c = apply_look(c, look_params.x, look_params.y);
+        int tm = int(tonemap_params.y + 0.5);
+        if      (tm == 0) c = tonemap_aces(c);
+        else if (tm == 1) c = tonemap_reinhard(c);
+        else if (tm == 2) c = tonemap_agx(c);
     }
-    c *= tonemap_params.x;
-    c = apply_look(c, look_params.x, look_params.y);
-    int tm = int(tonemap_params.y + 0.5);
-    if      (tm == 0) c = tonemap_aces(c);
-    else if (tm == 1) c = tonemap_reinhard(c);
-    else if (tm == 2) c = tonemap_agx(c);
     return c;
 }
 
-// Perceptual luma for FXAA. sampleScene returns *linear* color (the
-// tonemappers apply no OETF; the sRGB encode happens on the framebuffer
-// write), but FXAA's contrast thresholds were tuned for gamma-encoded luma.
+// FXAA's contrast thresholds were tuned for gamma-encoded luma.
 // sqrt() ≈ a gamma-2.0 encode — cheap, and enough to make the thresholds
 // catch the dark/midtone edges a linear luma silently skips.
 float perceptualLuma(vec3 c) { return sqrt(dot(c, vec3(0.2126, 0.7152, 0.0722))); }

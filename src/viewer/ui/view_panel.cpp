@@ -224,26 +224,31 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
             const char *kBgModeLabels[] = {"Sky (IBL)", "Solid color"};
             auto background = ctx.quality.visibleBackground();
             int bg_idx = static_cast<int>(background.mode);
-            if (ImGui::Combo("background", &bg_idx, kBgModeLabels, IM_ARRAYSIZE(kBgModeLabels))) {
+            bool edited =
+                ImGui::Combo("background", &bg_idx, kBgModeLabels, IM_ARRAYSIZE(kBgModeLabels));
+            if (edited) {
                 background.mode = static_cast<BackgroundMode>(bg_idx);
             }
             ImGui::SetItemTooltip("Choose between the IBL sky dome (matches metallic reflections) "
                                   "or a flat solid color unaffected by exposure or tonemapping.");
             if (background.mode == BackgroundMode::Solid) {
-                ImGui::ColorEdit3("background color", background.color.data());
+                edited |= ImGui::ColorEdit3("background color", background.color.data());
                 if (ImGui::SmallButton("White")) {
                     background.color = {1.0f, 1.0f, 1.0f};
+                    edited = true;
                 }
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Dark")) {
                     background.color = kDefaultSolidBackgroundColor;
+                    edited = true;
                 }
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Black")) {
                     background.color = {0.0f, 0.0f, 0.0f};
+                    edited = true;
                 }
             }
-            if (background != ctx.quality.visibleBackground() && actions.set_background) {
+            if (edited && actions.set_background) {
                 actions.set_background(background);
             }
             ImGui::EndDisabled();

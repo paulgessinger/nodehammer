@@ -2199,13 +2199,16 @@ std::string App::Impl::browserUrlStateQuery(bool include_view, bool include_came
         appendUrlFloat(query, "cutStart", cfg.angle_cut_start_deg, 0.f);
         appendUrlFloat(query, "cutEnd", cfg.angle_cut_end_deg, 90.f);
         appendUrlBool(query, "pbr", cfg.enable_pbr, true);
-        // Include sky too, since an archive may specify a solid color.
-        const auto background = quality.visibleBackground();
-        auto bg = formatBackgroundSpec(background.mode, background.color);
-        if (bg.starts_with('#')) {
-            bg.erase(bg.begin());
+        // Sync an explicit sky choice, but don't pin the default sky on reload.
+        // A pinned background disables the automatic dark backdrop for events.
+        if (quality.background_override || quality.background.mode == BackgroundMode::Solid) {
+            const auto background = quality.visibleBackground();
+            auto bg = formatBackgroundSpec(background.mode, background.color);
+            if (bg.starts_with('#')) {
+                bg.erase(bg.begin());
+            }
+            appendUrlParam(query, "background", bg);
         }
-        appendUrlParam(query, "background", bg);
     }
     if (include_camera) {
         appendUrlParam(query, "cameraTargetX", formatUrlFloat(camera.target.x));
@@ -3215,8 +3218,9 @@ void App::Impl::onFrame() {
     };
     ui_actions.reset_render_quality = [this]() { quality = RenderQualitySettings{}; };
     ui_actions.set_background = [this](const BackgroundSpec &background) {
+        // An explicit choice also applies to subsequent events in this project.
         quality.background = background;
-        quality.background_override.reset();
+        quality.background_override = background;
         events.dark_background = false;
     };
     ui_actions.open_file_picker = [this]() { platform_->openFilePicker(); };
