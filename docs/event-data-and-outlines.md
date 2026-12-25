@@ -5,8 +5,9 @@
 [`EventScene` and Phoenix JSON](connector.md#events-in-memory) and
 [EDM4hep JSON import](connector.md#reading-edm4hep-json). The [event viewer](event-viewer.md)
 draws world-space and angular data. The [ODD sensor example](event-viewer.md#inspect-the-sensors-on-a-track)
-uses an in-memory detector catalog. Persisting annotations in NHB and
-binding external events to a geometry revision remain proposed work.
+uses an in-memory detector catalog. The [external detector catalog](event-catalog.md)
+binds NHE records to annotated NHB geometry. Shape overrides, virtual
+segmentation and reverse picking remain proposals.
 
 An event should be useful with only world coordinates. A hit can also identify
 the sensor that recorded it. The viewer can then draw the sensor boundary even
@@ -36,7 +37,7 @@ optional fields set to `none` or empty catalog columns.
 | Lifetime | Data | Owner |
 | --- | --- | --- |
 | Geometry and alignment revision | Source solids, placements, transforms and an optional [detector-element catalog](#detector-element-catalog-in-nhb) | `.nhb`, loaded once |
-| One event | Physics objects, attributes, associations and references into the detector | `EventScene` in memory, with `.nhe` proposed for native storage |
+| One event | Physics objects, attributes, associations and references into the detector | `EventScene` in memory and experimental [NHE records](event-record.md) on disk |
 | Current view | Visible collections, cuts, energy scale, selected objects and GPU batches | Viewer |
 
 ## One event in memory
@@ -95,12 +96,11 @@ Phoenix adapter preserves `dparams` privately for round trips without assuming
 a beam origin.
 
 Use the same [NHE record](event-display-design.md#4-nhe-records-and-indexed-files)
-for a live step and for a single seek into a recording. The candidate payload
-is a versioned FlatBuffer per event, with flat arrays, offsets for variable-length
-tracks and links, and event-local element keys. A recording adds an index over
-these records. Test multiple producers before fixing the encoding. Phoenix
-JSON remains a separate interchange format with its own defaults and optional
-fields.
+for a live step and for a single seek into a recording. The initial design
+considered a FlatBuffer per event. The [experimental codec](event-record.md)
+uses versioned fields and dense calorimeter columns. A recording adds an
+index over these records. Test multiple producers before fixing the
+encoding. Phoenix JSON remains a separate interchange format.
 
 ## Calorimeter clusters
 
@@ -179,7 +179,7 @@ The measurements exclude all other collections.
 | Interleaved float64 triplets | 4,503,768 | 1,534,907 |
 | Separate float64 columns | 4,503,808 | 969,312 |
 
-This favors separate columns. The proposed indexed `.nhe` recording compresses
+This favors separate columns. The experimental indexed `.nhe` recording compresses
 each event independently so a reader can fetch one record by byte range.
 A verified view over the decompressed columns would let the viewer avoid
 allocating a full object per cell. Omit unused columns, use validity bits
@@ -198,9 +198,27 @@ the footer, index, second record alone and both records together. The second
 record was byte-identical in both reads. The existing decoder recovered
 `Event 3` directly and preserved the first event's `18446744073709551615` ID.
 
-This tests local HTTP delivery with JSON payloads. Repeat it with the native
-record and the WASM reader on a static host. Compare cold startup, bytes
-transferred per seek and peak memory for a single event and a bounded range.
+This initial experiment tested local HTTP delivery with JSON payloads.
+
+### Full event replay with NHE1
+
+The pinned 30,603,108-byte ATLAS file above produced a 2,016,649-byte
+recording with `events pack --event-energy-scale 0.001`. These numbers
+cover **all imported collections** with energy converted to GeV. The
+earlier study measured a subset at the original energy scale.
+
+| Event | Raw NHE1 bytes | Compressed NHE1 bytes | Negative AllCalo energies |
+| --- | ---: | ---: | ---: |
+| 8504001/330000 | 4,617,135 | 994,032 | 90,965 |
+| 8504040/330000 | 4,660,638 | 1,022,463 | 90,945 |
+
+Both events retained 187,650 cells. A single native `readRange(0, 2)`
+produced scenes that re-encoded to the original records byte for byte.
+A local Chromium WASM run requested 32 footer bytes, 122 index bytes and
+994,032 event bytes to open the first key. Seeking to the second fetched
+only its record. Returning to the first fetched it again under the default
+one-event policy. The inspector reported `AllCalo[181429]` at 3.24474 GeV.
+These delivery checks leave the renderer performance study above open.
 
 ## Detector-element catalog in NHB
 
@@ -208,7 +226,8 @@ The experiment client can annotate selected readouts while it still has
 access to the detector description. A catalog entry binds one element key
 to a **physical occurrence** and, occasionally, a different display shape.
 A logical volume can have thousands of placements. Names can repeat, and a
-render mesh can contain many sensors.
+render mesh can contain many sensors. The current connector supports
+the first two fields. The remaining fields describe proposed extensions.
 
 | Logical field | Meaning |
 | --- | --- |
@@ -266,16 +285,14 @@ Overlaps and alignment shifts make it unreliable as an authoritative link.
 
 ## Keeping NHB compact
 
-Extend the [NHS9 root](../schemas/shared.fbs) with one optional catalog.
-Keep the existing [column encoding and whole-file zstd](nhs9-current.txt).
-The following layout is a candidate to measure before freezing the schema.
+The [NHS9 root](../schemas/shared.fbs) has one optional catalog and keeps
+the existing [column encoding and whole-file zstd](nhs9-current.txt).
+The following design separates the implemented columns from future overrides.
 
-- **Keep empty catalogs cheap.** Omitting the catalog, setting optional
-  fields to `none` and writing empty columns are all valid. Preserve geometry
-  semantics and keep the existing feature mask unchanged in these cases.
-  For a populated catalog, use a new required-feature bit so older readers
-  reject it explicitly instead of silently dropping annotations on re-export.
-  Continue to offer geometry-only export.
+- **Keep empty catalogs cheap.** An empty input catalog writes no table
+  and preserves the existing feature mask. A populated catalog sets bit 2
+  so older readers reject it explicitly. Pass an empty catalog to
+  `withDetectorCatalog` for geometry-only export.
 - **Write only annotated elements.** Group by readout, store each readout
   name once and sort by source occurrence, then element ID. No per-node
   fields, string tags for IDs, expanded tree, full path strings or per-element
@@ -305,7 +322,7 @@ owns a reference to the immutable source scene and groups bindings by readout.
 It reuses the [selector's subtree counts and child offsets](../src/ir/semantic/occurrence_index.hpp)
 to descend to a placement and compose its world transform without expanding
 the tree. Several keys can reference the same placement. An unknown key
-returns no placement. The catalog currently lives outside the NHB file.
+returns no placement. The built-in ODD demo keeps its own in-memory mapping.
 
 Viewer filters, merging, LOD and cuts leave this numbering intact. Exporting
 a pruned or reordered NHB changes it. Remap retained entries during projection,
@@ -398,8 +415,8 @@ The following sketch uses **synthetic** hit and sensor IDs. The route, scale
 and transformed coordinates come from the fixture. Add one NHB catalog entry
 for `(demo.pixel, 42)` at route `[0,0,1,0,0,0,0]` (source ordinal 5255).
 It inherits the placement's shape and transform. In the NHE sketch,
-`<annotated-nhb-sha256>` stands for the digest of the resulting uncompressed
-file. The original fixture has no catalog and has a different digest.
+`<annotated-nhb-revision>` stands for the [content identifier](event-catalog.md#matching-a-detector)
+of the resulting uncompressed file. The original fixture has no catalog.
 
 ```json
 {
@@ -407,7 +424,7 @@ file. The original fixture has no catalog and has a different digest.
   "eventKey": "two-pixels",
   "frame": "detector-world",
   "units": {"length": "mm", "energy": "GeV", "momentum": "GeV/c", "time": "ns", "angle": "rad"},
-  "geometry": "<annotated-nhb-sha256>",
+  "geometry": "<annotated-nhb-revision>",
   "elements": [{"readout": "demo.pixel", "id": "42"}],
   "collections": [{
     "id": 1, "name": "PixelHits", "kind": "trackerHit",

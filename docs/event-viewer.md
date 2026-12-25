@@ -108,6 +108,49 @@ initializes the cell thresholds. The counts show how many source rows have
 display geometry before filtering. Changing events preserves controls for
 collections with the same kind and name.
 
+## Open or publish a recording
+
+[Pack a JSON map](events-cli.md) once, or take an indexed recording from
+a [Geant4 run](framework-events.md). An NHE recording contains independent
+events, an index and a footer. The format is experimental. It preserves
+detector references and associations across live delivery and replay.
+
+```bash
+nodehammer events pack -i events.json -o run.nhe
+nodehammer events list -i run.nhe
+nodehammer viewer open --event-file run.nhe --event-index 1
+nodehammer viewer serve --event-file run.nhe --event-index 1
+nodehammer project publish --event-file run.nhe --event-index 1 -o build/replay
+```
+
+The examples select the second event. Use `--event-key` for a unique key.
+Use **Open events…** to browse a local recording on either platform, or
+right-click a recording in a project. Disk and browser file pickers read
+the index and requested event. An archive entry is already in memory.
+A single extracted NHE record also opens without an index.
+
+`viewer serve` and `project publish` accept a detector project or loose
+geometry and configuration alongside the recording. The detector stays in
+its own archive. Append `--web-assets build/emscripten/RelWithDebInfo`
+for a local WASM build. Both commands also accept a JSON map up to 64 MiB
+and the same format and energy options as native replay.
+
+Share a particular event with `?event=8504001%2F330000` or `?eventIndex=1`.
+A URL choice overrides the manifest default. Repeated keys require the
+zero-based index. The default fetches one event at a time. Add
+`&eventWindow=4` to read up to four adjacent records together. The viewer
+keeps one window of stored bytes, capped at eight records and 16 MiB,
+and decodes each record when selected. A larger event loads on its own.
+
+Serve `.nhe` with byte ranges and no extra HTTP compression. A server that
+ignores ranges can serve whole recordings up to 64 MiB. Keep recording
+URLs immutable. See the [manifest and range requirements](event-display-design.md#5-static-hosting-and-wasm).
+
+For exact [catalog matches](event-catalog.md), the viewer uses the
+detector's units automatically. Use `--event-world-scale 0.1` for a cm
+detector when there is no catalog. A manual scale takes precedence.
+World-space hits can still draw without a matching catalog.
+
 ## Step through a running job
 
 Start one viewer in a terminal. For a native window, run
@@ -147,16 +190,16 @@ frozen tab that misses this window cancels the pending event. A replacement
 tab waits for control. Reload a disconnected tab to rejoin.
 
 To try a locked detector, run the browser viewer with the bundled ODD tracker.
-Select **cm** for **Detector units** after the first step arrives.
+The bundled geometry uses cm.
 
 ```bash
 nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml \
-  serve --live-events --port 8080
+  serve --live-events --port 8080 --event-world-scale 0.1
 ```
 
 To send your own event map, append `events.json` to the Python command for
 Phoenix or `events.json --format edm4hep` for EDM4hep. Live input uses GeV
-and accepts up to 32 MiB of JSON per event.
+and accepts up to 32 MiB per JSON or binary submission.
 
 For a C++20 producer, run the [example](../examples/event_display/producer.cpp)
 from a configured native tree.
@@ -169,9 +212,24 @@ build/RelWithDebInfo/nodehammer_event_producer 8080
 Replace `makeScene` with your framework's conversion to `EventScene`. Call
 [`showAndWait`](../examples/event_display/event_client.hpp) on the producer
 thread for each step. After the final **Next**, call `finish()` to release
-the session. The helper uses [Phoenix JSON](connector.md#phoenix-json) and
-raises `NH1401` for unsupported data such as track states and detector
-element references.
+the session. The default binary format preserves the full event. Use
+`showRecordAndWait` to send a stored record unchanged, or choose
+`Format::Phoenix` for [Phoenix-compatible data](connector.md#phoenix-json).
+The [Geant4 example](framework-events.md) records the same bytes it sends.
+
+## Follow a running job
+
+Start either live viewer above. For a producer that should keep running
+during inspection, try the optional monitor.
+
+```bash
+python3 examples/event_display/producer.py 8080 --monitor --repeat 30 --interval 0.3
+```
+
+**Pause** holds the displayed event. The server can replace a queued
+sample while the producer continues. **Resume** resumes delivery, skipping
+superseded samples. **Stop** ends monitoring. Use blocking mode to inspect
+every step. The two modes cannot run concurrently in one viewer.
 
 ## Inspect an event object
 
@@ -214,5 +272,5 @@ Dragging to orbit keeps the selection.
   EDM4hep reader groups repeated missing links by collection and relation.
 
 See [event data and detector outlines](event-data-and-outlines.md) for the
-data model and proposed detector catalog. The [event display design](event-display-design.md)
-describes the live protocol and plans for hosted recordings.
+data model, catalog and proposed extensions. The [event display design](event-display-design.md)
+describes the live protocol and hosted recordings.

@@ -5,8 +5,11 @@ native C++20 application. The connector reads and writes raw or zstd-compressed
 [NHB geometry](#saving-and-loading-geometry) in files and memory. It can use
 the application's existing ROOT, DD4hep and GeoModel installations.
 For events it supports [building an event](#events-in-memory),
-[Phoenix JSON import and export](#phoenix-json)
-and [EDM4hep JSON import](#reading-edm4hep-json).
+[Phoenix JSON import and export](#phoenix-json),
+[EDM4hep JSON import](#reading-edm4hep-json) and experimental
+[NHE records](event-record.md) with [indexed replay](event-recording.md).
+The [Geant4 example](framework-events.md) demonstrates live debugging
+and [detector-element bindings](event-catalog.md).
 The [public API guide](public-api-sketch.md) lists the available functions.
 
 ## Build from source inside a parent project
@@ -354,6 +357,10 @@ The optional third argument sets the compression level (default 3) and has
 no effect on raw files. `readNhb` accepts NHS9 and legacy NHS8, preserving
 the legacy warning in `restored.diags`. These functions always select NHB
 and require no format registry or experiment backend.
+
+For events with sensor IDs, use [`withDetectorCatalog`](event-catalog.md)
+to bind readout keys to source placements. Pass the final NHB bytes to
+`detectorRevision` before building events for that detector.
 
 For an in-memory handoff, use the same codec directly.
 

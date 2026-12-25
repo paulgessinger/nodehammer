@@ -12,10 +12,13 @@ can travel on its own or occupy a byte range in a recording.
 
 ## Current implementation
 
-The [viewer guide](event-viewer.md) covers local files and the blocking
-debugger. Native and locally served WASM viewers share the JSON protocol in
-[section 6](#6-native-web-and-embedded-control). NHE, indexed playback,
-published event sources and monitoring remain proposals.
+The [viewer guide](event-viewer.md) covers local files, published datasets,
+blocking debugging and optional monitoring. Native and locally served WASM
+viewers share the [same producer protocol](#6-native-web-and-embedded-control).
+The [Geant4 example](framework-events.md) demonstrates a real producer.
+The [binary format](event-record.md) remains experimental until the earlier
+NHE prototype can be compared. Its version tag describes this implementation
+only.
 
 ### Phase 1 event formats
 
@@ -23,21 +26,22 @@ published event sources and monitoring remain proposals.
 | --- | --- | --- | --- |
 | Phoenix JSON | Yes | [Representable fields](connector.md#phoenix-json) | Connector, native library and WASM |
 | EDM4hep JSON from `edm4hep2json` | Yes | No | Connector, native library and WASM |
+| [NHE1 record](event-record.md) or [indexed recording](event-recording.md) | Yes | C++ connector and [recording CLI](events-cli.md) | Connector, native library and WASM |
 | In-memory [EventScene](../include/nodehammer/event_scene.hpp) | Yes | [EventBuilder](connector.md#events-in-memory) | C++ producers and the viewer |
 
 The native viewer accepts `--event-file` with `open`, `shot` and `bench`.
 The default is `--event-format auto`. With the full UI on either platform,
-open a local file or right-click a project JSON file. Events work without a
+open a local file or right-click a project event file. Events work without a
 detector. The ODD sensor demo uses synthetic in-memory associations.
-Persisting a [detector catalog](event-data-and-outlines.md#detector-element-catalog-in-nhb)
-and binding external events to it remain open work.
+External events can bind to a [detector catalog](event-catalog.md) stored
+in the annotated NHB.
 
 The [JSON parser](../src/event/event_json.cpp) builds one intermediate event
-at a time, with bounded lookahead during format detection. For files,
-[EventSource](../src/viewer/event_source.hpp) retains all decoded events.
-Only the selected event has GPU batches. A live submission holds one event.
-See the [storage study](event-data-and-outlines.md#calorimeter-storage-experiment)
-for the measurements behind the proposed recording layout.
+at a time, with bounded lookahead during format detection.
+[EventSource](../src/viewer/event_source.hpp) retains all decoded events
+for JSON. Indexed sources keep the index and decode on demand. Only the
+selected event has GPU batches. See the [storage study](event-data-and-outlines.md#calorimeter-storage-experiment)
+for measurements and the original format experiments.
 
 ## 1. Opening events
 
@@ -89,17 +93,17 @@ silently turn EDM4hep collections into arbitrary event attributes.
 | One event | Immutable `EventScene` | Source rows, units, identifiers, associations and optional detector references |
 | User's view | Viewer | Camera, cuts, collection styles, selection and GPU resources |
 
-[EventSession](../src/viewer/event_session.hpp) adapts the existing vector
-of events and one outstanding [live step](../src/viewer/event_step.hpp).
+[EventSession](../src/viewer/event_session.hpp) adapts JSON maps, indexed
+recordings and one outstanding [live step](../src/viewer/event_step.hpp).
 A file's **Previous** seeks in source order. A debugger's **Next** releases
-a producer. Future indexed sources can provide ranges and a bounded cache.
+a producer. Indexed sources support bounded ranges.
 Replaying a cached event must never advance or rewind that producer.
 
 Keep the displayed event until its replacement has decoded, validated and
 uploaded successfully. Request IDs invalidate late file reads after a seek
 or detach. Live commands retain the exact step handle. Native HTTP workers
 decode and prepare events before the viewer thread installs GPU resources.
-Browser downloads are asynchronous, but WASM still decodes JSON on the
+Browser downloads are asynchronous, but WASM still decodes events on the
 main thread. Moving large decodes to a worker remains open.
 On failure, identify the requested event and keep the previous one usable.
 
@@ -153,10 +157,9 @@ for the viewer's requests while a producer request is held. When a producer
 can run on the viewer thread, expose asynchronous completion instead of
 blocking that thread.
 
-**Monitoring is a later experiment.** A separate `publish` operation would
-return on acceptance, with bounded history and a follow-latest policy.
-Pausing would pin the inspected event while newer events arrive. Never
-silently switch a debugging session to this policy or drop a pending step.
+**Monitoring is opt-in.** The [monitor endpoint](#monitoring-protocol) uses
+a separate acceptance policy. Pausing pins the displayed event. It never
+converts or supersedes an outstanding blocking step.
 
 ## 4. NHE records and indexed files
 
@@ -165,8 +168,8 @@ one event in a recording, or read a contiguous run of events. A publisher
 should be able to serve a recording as a single file. No JSON splitting
 or external event index is required.
 
-The proposed layout is schematic. The byte format, version tags and index
-encoding still need a prototype with multiple producers.
+The experimental [record](event-record.md) and [recording](event-recording.md)
+references give the byte layout, limits and recovery rules.
 
 ```text
 Live message       [record B]
@@ -180,9 +183,9 @@ Record             [framing and lengths][one raw or zstd-compressed event]
 
 - **Record.** Use a versioned, length-delimited envelope with a codec,
   stored size and decoded size. Keep each event independently decodable,
-  including its key, units, frame and optional detector revision. Mark
+  including its key and optional detector revision. The version fixes units. Mark
   record and index boundaries so a sequential reader can distinguish them.
-  The candidate payload is a [columnar FlatBuffer](event-data-and-outlines.md#one-event-in-memory).
+  The prototype uses a typed payload with dense calorimeter columns.
   Keep exact IDs, source row order, missing values, track states and links.
   A producer can send this record unchanged or append it to a recording.
 - **Compression.** Give each compressed event its own [zstd frame](https://www.rfc-editor.org/rfc/rfc8878.html#section-3).
@@ -209,8 +212,8 @@ step, send the same record bytes directly, with no footer or index lookup.
 
 ## 5. Static hosting and WASM
 
-Extend the existing [web startup manifest](../web/index.html) with an
-optional source. A proposed publication could use the following defaults.
+The [web startup manifest](../web/index.html) can name an event source.
+A publication with detector geometry can use the following defaults.
 
 ```json
 {
@@ -225,11 +228,14 @@ optional source. A proposed publication could use the following defaults.
 
 Keep a large recording beside the archive so it can be fetched independently.
 Allow the source to name a small Phoenix or EDM4hep JSON file directly too.
-An `events/index.json` listing individual files would be an optional
-nodehammer catalog for existing collections of files. The referenced files
-could keep their original format. Prefer the internal NHE index for new
+A separate `events/index.json` catalog of individual files remains a proposal.
+Those files could keep their original format. Prefer the internal NHE index for new
 recordings. A shared `?event=8504001%2F330000` link can override the default
 within the published source without changing the detector or camera.
+For repeated keys, use `initialIndex` in place of `initialEvent` and
+`?eventIndex=N` in the URL. Indices start at zero. Optional `format` and
+`energyScale` apply to JSON. `worldScale` overrides detector units.
+Publication checks the selected key or ordinal before writing the manifest.
 
 Use the same offset-based reader for local file seeks, slices of a browser
 file and [HTTP byte ranges](https://www.rfc-editor.org/rfc/rfc9110.html#section-14).
@@ -241,9 +247,11 @@ stored representation without additional HTTP compression.
 
 Verify `206` and `Content-Range` before using a slice. If the host ignores
 the range and responds with `200`, allow a bounded full download for small
-files. For a large recording, cancel the transfer and explain that seeking
-requires range support. Measure index size and startup time before adding
-paged indexes. Static browsing needs no running experiment or session server.
+files up to 64 MiB. Larger recordings require ranges. The browser
+accepts offsets exactly representable in JavaScript, up to 2⁵³ − 1.
+By default it fetches one event. An [optional read window](event-viewer.md#open-or-publish-a-recording)
+combines consecutive requests and bounds retained stored bytes. Measure
+index size and startup time before adding paged indexes. Static browsing needs no running experiment or session server.
 
 ## 6. Native, web and embedded control
 
@@ -254,12 +262,12 @@ mailbox. Raw event bytes stay outside the camera JSON protocol.
 | Mode | Transfer and control |
 | --- | --- |
 | Interactive application | Local files and project entries feed the session. Use `ProjectFs` for project entries. |
-| Published WASM | Local overlays work today. Manifest selection and on-demand event fetches are proposed. |
+| Published WASM | Manifest selection, on-demand requests and local overlays share the session. |
 | Native debugger | An opt-in local listener submits immutable handles to the running viewer through the mailbox. |
 | WASM debugger | `viewer serve --live-events` enables the session endpoints. The browser renders locally. A remote job can use loopback and SSH forwarding. |
 | Embedded surface | The [embed bridge](viewer-embed.md) controls the camera. Event control would need a channel bound to the intended parent and origin. |
 
-### Blocking JSON protocol
+### Blocking producer protocol
 
 The [native listener](../src/web/event_server.cpp) and
 [local web server](../src/web/static_server.cpp) expose the same
@@ -269,13 +277,15 @@ rejected. Start with the [standard-library Python producer](../examples/event_di
 
 Send `POST /event` with `Content-Type: application/json` and a single
 event map such as `{"run/42":{"Hits":{"Tracker":[[1,2,3]]}}}`.
-The limit is 32 MiB per submission. Use mm, GeV and ns.
+Alternatively send one [record](event-record.md) with
+`Content-Type: application/x-nhe` and `X-NH-Format: nhe`. The 32 MiB
+submission limit includes any record framing. Use mm, GeV and ns.
 
 | Header | Value |
 | --- | --- |
 | `X-NH-Session` | Fresh job ID of 1–64 ASCII letters, digits, underscores or hyphens |
 | `X-NH-Sequence` | Strictly increasing positive unsigned 64-bit decimal step number |
-| `X-NH-Format` | `phoenix` or `edm4hep` |
+| `X-NH-Format` | `phoenix`, `edm4hep` or `nhe` |
 
 The request blocks until the viewer returns HTTP 200 with
 `{"action":"next"}` or `{"action":"stop"}`. After the final Next,
@@ -290,6 +300,23 @@ receives 409. Correct a rejected payload (422) and resubmit the same
 sequence. Cancellation returns 503. A transport failure leaves the outcome
 unknown, so never interpret it as Next.
 
+### Monitoring protocol
+
+`POST /publish` uses the same headers and per-event size limit. A 202
+response acknowledges admission. It makes no promise of presentation.
+One worker processes a single event and retains at most one newer sample.
+An arriving sample replaces the queued one. Retrying the latest sequence
+does not enqueue it twice. A decode error leaves the previous frame visible
+and allows the next sample to proceed. Use a new session to change modes.
+
+The controlling viewer acknowledges each frame and automatically advances
+unless paused. After **Stop**, a subsequent publication receives HTTP 200
+with `{"action":"stop"}`. Send `POST /end` with the last sequence when
+finished. It returns 204 once released or 202 during a final drain. The
+drain lasts at most ten seconds and a fresh job can take over immediately.
+After three minutes without new samples another job may reclaim an idle
+monitor. These timeouts never advance a blocking request.
+
 ### Browser control
 
 The standalone local tab uses a unique `X-NH-Viewer` ID. Each step
@@ -300,7 +327,7 @@ Keep decimal numbers as strings in JavaScript.
 
 | Request | Purpose |
 | --- | --- |
-| `GET /wait-event` | Long poll for up to five seconds. Return pending JSON bytes directly or 204 when idle. `X-NH-Ended` identifies a finished job. |
+| `GET /wait-event` | Long poll for up to five seconds. Return pending bytes directly or 204 when idle. `X-NH-Monitor: 1` indicates monitoring. `X-NH-Ended` identifies a finished job. |
 | `POST /presented` | Acknowledge the displayed step, or report a failure with `X-NH-Action: failed`. |
 | `POST /advance` | Send `X-NH-Action` with `next`, `stop` or `cancelled`. Between events, send `stop-after-next` for the last acknowledged step. |
 | `POST /heartbeat` | Renew the three-minute lease after the first tab attaches. |
@@ -317,6 +344,10 @@ event presentation independently of detector upload. The existing
 event-only display.
 
 ## 7. Experiment integration and earlier design
+
+The [Geant4 producer](framework-events.md) transports muons through four
+silicon planes, writes hit-to-particle and track-to-hit links, and uses
+the same encoded record for blocking delivery and replay.
 
 The [original study](https://github.com/paulgessinger/nodehammer/blob/640e0e87f7c21cad125537ab8ae25f9ab0088bff/docs/event-display-design.md)
 motivated the blocking handoff and deployment on a headless host. Its

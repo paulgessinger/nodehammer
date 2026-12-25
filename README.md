@@ -422,7 +422,8 @@ It leaves individually resolved layers and untagged meshes unchanged.
 ### Event display
 
 Open **View > Events** and choose **Open events…** in the native or web viewer
-to overlay Phoenix or EDM4hep JSON without adding it to the detector project.
+to overlay Phoenix JSON, EDM4hep JSON or an experimental NHE recording
+without adding it to the detector project.
 The viewer detects the format. Use the arrow beside the button to choose a
 reader or select Phoenix input in MeV. You can also start with events alone
 or try a [synthetic collision over the ODD tracker](docs/event-viewer.md).
@@ -436,6 +437,10 @@ build/RelWithDebInfo/nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tr
 To [step through a running job](docs/event-viewer.md#step-through-a-running-job),
 start `viewer open --event-port 8080` or `viewer serve --live-events --port 8080`.
 The Python and C++ examples wait for **Next** or **Stop** after each event.
+The [Geant4 producer](docs/framework-events.md) also records each step.
+[Publish a replay](docs/event-viewer.md#open-or-publish-a-recording) for
+browser access by event key, or [follow a live job](docs/event-viewer.md#follow-a-running-job)
+when intermediate events may be skipped.
 
 ### …in a browser
 
