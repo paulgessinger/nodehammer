@@ -31,6 +31,14 @@ nh_compile_shader(scene.glsl
     OUT_HEADER       NH_SHADER_SCENE_HEADER
     SLANGS           ${NH_SCENE_SLANGS}
     DEPENDS_TARGET   nodehammer_shaders
+    INCLUDES         wedge.glsl.h
+)
+
+nh_compile_shader(shadow.glsl
+    OUT_HEADER       NH_SHADER_SHADOW_HEADER
+    SLANGS           ${NH_SCENE_SLANGS}
+    DEPENDS_TARGET   nodehammer_shaders
+    INCLUDES         wedge.glsl.h
 )
 
 nh_compile_shader(event.glsl

@@ -214,23 +214,29 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
             ImGui::EndDisabled();
         }
 
-        // Background — either the IBL prefilter cubemap sky dome (matching
-        // metallic reflections) or a flat display-space solid color (e.g. white
-        // for figures). Greyed out under depth/overdraw debug views where the
-        // composite pass short-circuits.
+        // The studio backdrop stays fixed while the lighting rotates.
         {
             const bool depth_debug = (ctx.quality.debug_view != DebugView::Off);
             ImGui::BeginDisabled(depth_debug);
-            const char *kBgModeLabels[] = {"Sky (IBL)", "Solid color"};
+            const char *sky =
+                ctx.quality.sky_model == SkyModel::Studio ? "Studio backdrop" : "Sky (IBL)";
             auto background = ctx.quality.visibleBackground();
-            int bg_idx = static_cast<int>(background.mode);
-            bool edited =
-                ImGui::Combo("background", &bg_idx, kBgModeLabels, IM_ARRAYSIZE(kBgModeLabels));
-            if (edited) {
-                background.mode = static_cast<BackgroundMode>(bg_idx);
+            bool edited = false;
+            const bool show_sky = background.mode == BackgroundMode::Sky;
+            if (ImGui::BeginCombo("background", show_sky ? sky : "Solid color")) {
+                // Re-selecting the current mode also dismisses the dark event backdrop.
+                if (ImGui::Selectable(sky, show_sky)) {
+                    background.mode = BackgroundMode::Sky;
+                    edited = true;
+                }
+                if (ImGui::Selectable("Solid color", !show_sky)) {
+                    background.mode = BackgroundMode::Solid;
+                    edited = true;
+                }
+                ImGui::EndCombo();
             }
-            ImGui::SetItemTooltip("Choose between the IBL sky dome (matches metallic reflections) "
-                                  "or a flat solid color unaffected by exposure or tonemapping.");
+            ImGui::SetItemTooltip("Show the sky or studio backdrop, or choose a solid color "
+                                  "unaffected by exposure or tonemapping.");
             if (background.mode == BackgroundMode::Solid) {
                 edited |= ImGui::ColorEdit3("background color", background.color.data());
                 if (ImGui::SmallButton("White")) {
@@ -336,6 +342,9 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
                 ImGui::Indent();
                 ImGui::SliderFloat("intensity", &ctx.quality.ao_intensity, 0.f, 2.f, "%.2f");
                 ImGui::SliderFloat("radius", &ctx.quality.ao_radius, 0.f, 1.f, "%.2f");
+                if (ctx.quality.sky_model == SkyModel::Studio) {
+                    ImGui::SetItemTooltip("Studio scales the contact radius with the view height.");
+                }
                 ImGui::SliderFloat("thickness", &ctx.quality.ao_thickness, 0.1f, 4.f, "%.2f");
                 ImGui::SetItemTooltip("Reject horizon samples farther than this many radii away "
                                       "(reduces silhouette fringe)");
@@ -393,7 +402,8 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
         // collapse the row when off rather than grey-greying out, matching
         // the AO/advanced-AO pattern above.
         if (ctx.quality.enable_tonemap) {
-            const char *kTonemapLabels[] = {"ACES", "Reinhard", "AgX"};
+            const bool studio = ctx.quality.sky_model == SkyModel::Studio;
+            const char *kTonemapLabels[] = {"ACES", "Reinhard", studio ? "Studio" : "AgX"};
             int tm_idx = static_cast<int>(ctx.quality.tonemap_mode);
             ImGui::Indent();
             if (ImGui::Combo("tonemap curve", &tm_idx, kTonemapLabels,
@@ -407,7 +417,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
         // of whether the tonemap is on, so they remain useful for raw
         // passthrough viewing too. Defaults of 1.0 are no-ops.
         ImGui::SliderFloat("contrast", &ctx.quality.contrast, 0.5f, 2.0f, "%.2f");
-        ImGui::SetItemTooltip("Pre-tonemap pow around 0.18 mid-gray. >1 punches contrast.");
+        ImGui::SetItemTooltip("Adjust contrast around middle gray before tone mapping.");
         ImGui::SliderFloat("saturation", &ctx.quality.saturation, 0.0f, 2.0f, "%.2f");
         ImGui::SetItemTooltip("0 = grayscale, 1 = identity, >1 boosts color.");
         ImGui::SameLine();
@@ -514,41 +524,61 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
     }
 
     if (ctx.ibl_settings != nullptr && ImGui::CollapsingHeader("Lighting")) {
-        // Single source of truth: edits here flip ibl_settings, which is the
-        // IBL cache key (operator==), so the debounced rebake loop in
-        // App::onFrame picks up changes after a 300 ms settle. The same
-        // sun_dir feeds the analytical scene light (docs §9.1).
         IblSettings &s = *ctx.ibl_settings;
-
-        const char *kSkyModelLabels[] = {"gradient (legacy)", "Nishita (atmospheric)"};
-        int sky_idx = static_cast<int>(s.sky_model);
+        auto &q = ctx.quality;
+        // The default web dock is narrow. Leave room for complete slider labels.
+        const float label_width =
+            ImGui::CalcTextSize("intensity").x + ImGui::GetStyle().ItemInnerSpacing.x;
+        const char *kSkyModelLabels[] = {"gradient (legacy)", "Nishita (atmospheric)", "Studio"};
+        int sky_idx = static_cast<int>(q.sky_model);
+        ImGui::SetNextItemWidth(-label_width);
         if (ImGui::Combo("sky model", &sky_idx, kSkyModelLabels, IM_ARRAYSIZE(kSkyModelLabels))) {
-            s.sky_model = static_cast<SkyModel>(sky_idx);
+            q.sky_model = static_cast<SkyModel>(sky_idx);
         }
 
-        float az_deg = 0.f, el_deg = 0.f;
-        dirToSpherical(s.sun_dir, az_deg, el_deg);
-        bool sun_changed = false;
-        sun_changed |= ImGui::SliderFloat("sun azimuth", &az_deg, -180.f, 180.f, "%.1f deg");
-        sun_changed |= ImGui::SliderFloat("sun elevation", &el_deg, -10.f, 90.f, "%.1f deg");
-        if (sun_changed) {
-            s.sun_dir = sphericalToDir(az_deg, el_deg);
-        }
-        ImGui::SliderFloat("sun intensity", &s.sun_intensity, 0.f, 20.f, "%.2f");
+        if (q.sky_model == SkyModel::Studio) {
+            // Rotate the baked environment at shading time so the controls respond
+            // immediately without triggering the debounced sky bake.
+            ImGui::BeginDisabled(!ctx.cfg.enable_pbr);
+            ImGui::PushItemWidth(-label_width);
+            ImGui::SliderFloat("rotation##studio", &q.studio_rotation_deg, -180.f, 180.f,
+                               "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("Rotate the studio lights around the beam axis (Z).");
+            ImGui::SliderFloat("tilt##studio", &q.studio_tilt_deg, -90.f, 90.f, "%.1f deg",
+                               ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat("intensity##studio", &q.studio_intensity, 0.f, 4.f, "%.2fx",
+                               ImGuiSliderFlags_AlwaysClamp);
+            ImGui::PopItemWidth();
+            ImGui::EndDisabled();
+        } else {
+            float az_deg = 0.f, el_deg = 0.f;
+            dirToSpherical(s.sun_dir, az_deg, el_deg);
+            bool sun_changed = false;
+            sun_changed |= ImGui::SliderFloat("sun azimuth", &az_deg, -180.f, 180.f, "%.1f deg");
+            sun_changed |= ImGui::SliderFloat("sun elevation", &el_deg, -10.f, 90.f, "%.1f deg");
+            if (sun_changed) {
+                s.sun_dir = sphericalToDir(az_deg, el_deg);
+            }
+            ImGui::SliderFloat("sun intensity", &s.sun_intensity, 0.f, 20.f, "%.2f");
 
-        const bool nishita = (s.sky_model == SkyModel::Nishita);
-        ImGui::BeginDisabled(!nishita);
-        ImGui::SliderFloat("turbidity", &s.turbidity, 1.5f, 10.f, "%.2f");
-        ImGui::SetItemTooltip(
-            "Atmospheric haze. ~2 = clear sky, ~6 = hazy. Drives Mie scattering.");
-        ImGui::ColorEdit3("ground albedo", &s.ground_albedo.x);
-        ImGui::EndDisabled();
+            const bool nishita = (q.sky_model == SkyModel::Nishita);
+            ImGui::BeginDisabled(!nishita);
+            ImGui::SliderFloat("turbidity", &s.turbidity, 1.5f, 10.f, "%.2f");
+            ImGui::SetItemTooltip(
+                "Atmospheric haze. ~2 = clear sky, ~6 = hazy. Drives Mie scattering.");
+            ImGui::ColorEdit3("ground albedo", &s.ground_albedo.x);
+            ImGui::EndDisabled();
+        }
 
         // Reset only the sky/sun-related fields; preserve user-tuned bake
         // sample counts (those live under "IBL bake" in the debug panel).
         if (ImGui::Button("Reset sky")) {
             const IblSettings def{};
-            s.sky_model = def.sky_model;
+            const RenderQualitySettings defaults{};
+            q.sky_model = defaults.sky_model;
+            q.studio_rotation_deg = defaults.studio_rotation_deg;
+            q.studio_tilt_deg = defaults.studio_tilt_deg;
+            q.studio_intensity = defaults.studio_intensity;
             s.sun_dir = def.sun_dir;
             s.sun_color = def.sun_color;
             s.sun_intensity = def.sun_intensity;
@@ -558,6 +588,34 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
             s.ground_color = def.ground_color;
             s.turbidity = def.turbidity;
             s.ground_albedo = def.ground_albedo;
+        }
+
+        if (ctx.has_detector) {
+            const bool cut = ctx.cfg.boolean_cut || ctx.cfg.angle_cut;
+            ImGui::BeginDisabled(!ctx.cfg.enable_pbr || !cut);
+            ImGui::Checkbox("wedge light", &q.wedge_light);
+            ImGui::SetItemTooltip(
+                "Shine light through the middle of the opening as the cut moves.");
+            if (q.wedge_light) {
+                ImGui::PushItemWidth(-label_width);
+                ImGui::SliderFloat("intensity##wedge", &q.wedge_light_intensity, 0.f, 10.f, "%.2f",
+                                   ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderFloat("tilt##wedge", &q.wedge_light_tilt_deg, -60.f, 60.f, "%.1f deg",
+                                   ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SetItemTooltip("Tilt the light toward either end of the detector.");
+                ImGui::PopItemWidth();
+            }
+            ImGui::EndDisabled();
+            if (!ctx.cfg.enable_pbr || !cut) {
+                ImGui::TextDisabled("Wedge light needs PBR and an angle or boolean cut.");
+            }
+            if (q.sky_model == SkyModel::Studio || (cut && q.wedge_light)) {
+                ImGui::BeginDisabled(!ctx.cfg.enable_pbr);
+                ImGui::Checkbox("cast shadows", &q.cast_shadows);
+                ImGui::SetItemTooltip("The studio key and wedge light each cast shadows when "
+                                      "active. Reflections stay lit.");
+                ImGui::EndDisabled();
+            }
         }
     }
 

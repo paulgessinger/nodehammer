@@ -61,7 +61,7 @@ layout(binding=0) uniform composite_params {
     vec4 depth_params;
     // x = exposure (linear scalar = 2^stops, computed CPU-side).
     // y = tonemap mode (-1.0 = passthrough, 0.0 = ACES, 1.0 = Reinhard,
-    //                   2.0 = AgX). The CPU side packs -1 when the user
+    //                   2.0 = AgX or Studio). The CPU packs -1 when the user
     //                   has tonemap disabled.
     // zw reserved (bloom / dither parameters land here in later steps).
     vec4 tonemap_params;
@@ -70,12 +70,8 @@ layout(binding=0) uniform composite_params {
     //     anyway, but we still gate to skip the texture fetch on the
     //     hot path. yzw reserved.
     vec4 ao_params;
-    // x = background mode (0.0 = solid RGB color in yzw, 1.0 = IBL sky dome).
-    //     When a pixel's scene depth equals the clear value (no scene geometry),
-    //     `sampleScene` either returns the solid color verbatim (bypassing AO,
-    //     exposure, look, and tonemap) or samples the IBL prefilter cubemap
-    //     along the world-space view ray.
-    // yzw = display-space RGB solid background color (used when x < 0.5).
+    // x = 0 for a solid color, 1 for the sky or fixed Studio backdrop.
+    // yzw = solid RGB in display space, independent of the lighting model.
     vec4 background_params;
     // Inverse of the camera's view-projection matrix. Used to reconstruct
     // a world-space view direction from screen-space NDC for the background
@@ -85,9 +81,9 @@ layout(binding=0) uniform composite_params {
     vec4 camera_pos;
     // Pre-tonemap "look" knobs applied in linear HDR space, after
     // exposure and before the tonemap curve.
-    // x = contrast (1.0 = identity, pivot around perceptual mid-gray 0.18)
+    // x = contrast (1.0 = identity)
     // y = saturation (1.0 = identity, 0.0 = grayscale)
-    // zw reserved.
+    // z = Studio lighting (independent of the background color). w reserved.
     vec4 look_params;
     // FXAA (PC-quality variant) tunables. Appended last so existing std140
     // offsets stay stable; sokol-shdc regenerates the C struct in lockstep.
@@ -157,15 +153,12 @@ vec3 overdraw_heat(float t) {
 
 // Pre-tonemap "look" pass. Operates on linear HDR data after exposure and
 // before the tonemap curve, so the operator's roll-off still does its work
-// on the punched-up values. Contrast pivots around 0.18 (perceptual
-// mid-gray): values above 0.18 brighten and below 0.18 darken when
-// contrast > 1, both pulled toward 0.18 when contrast < 1. Saturation
+// on the punched-up values. Contrast pivots around mid-gray. Saturation
 // lerps between rec.709 luma and color: 0 = grayscale, 1 = identity,
 // >1 boosts color. Default contrast=1, saturation=1 collapses to a
 // near-identity pair of ops (one pow with exponent 1, one mix at t=1).
-vec3 apply_look(vec3 c, float contrast, float saturation) {
+vec3 apply_look(vec3 c, float contrast, float saturation, float mid) {
     c = max(c, vec3(0.0));
-    const float mid = 0.18;
     c = pow(c / mid, vec3(contrast)) * mid;
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = mix(vec3(l), c, saturation);
@@ -236,30 +229,37 @@ vec3 reconstructViewDir(vec2 uv) {
     return normalize(ws.xyz - camera_pos.xyz);
 }
 
-// Sample the offscreen scene color, apply AO, exposure, then optional tonemap.
-// All color paths (passthrough + FXAA) route through here so FXAA sees the
-// final LDR result and its luma assumptions (rec.709) hold even when the
-// scene target is RGBA16F. AO multiplies the linear scene color *before*
-// exposure so the slider stays consistent with tonemap on/off.
-//
-// Background: when a pixel has depth == clear (no scene geometry):
-//   - Solid mode (background_params.x < 0.5): return background_params.yzw
-//     directly, bypassing AO, exposure, look, and tonemap so solid backdrops
-//     such as pure white (#FFFFFF) stay exact and FXAA anti-aliases edges
-//     directly against them.
-//   - Sky mode (background_params.x >= 0.5): sample the IBL prefilter cubemap
-//     along the world-space view ray, skipping AO and applying exposure/look/
-//     tonemap uniformly so the on-screen sky matches metallic reflections.
+// Calibrate the studio response at the viewer defaults (+1.6 EV and
+// 1.9 contrast). Keep a neutral contrast slider at 1.0, and a soft
+// shoulder for bright reflections of the panels.
+vec3 studioDisplay(vec3 c) {
+    float exposure = tonemap_params.x * (0.92 / exp2(1.6));
+    float contrast = mix(1.0, 1.32, (look_params.x - 1.0) / 0.9);
+    c = apply_look(c * exposure, contrast, look_params.y, 0.24);
+    c = c * c / (c + 0.009);
+    c = c / pow(vec3(1.0) + pow(c, vec3(1.42)), vec3(1.0 / 1.42));
+    return max(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, vec3(0.0));
+}
+
+// Sample the offscreen image and apply AO before exposure and tonemapping.
+// FXAA uses the same display colors as the direct path. In Studio the
+// backdrop is independent of the lighting and stays fixed as the rig turns.
 vec3 sampleScene(vec2 uv) {
-    // textureLod (vs texture) everywhere in sampleScene: FXAA calls this
-    // from inside a dynamic search loop where implicit-LOD derivatives are
-    // undefined (and WGSL forbids implicit sampling in non-uniform control
-    // flow). All these targets are single-mip, so LOD 0 is identical.
+    // FXAA also samples inside a dynamic loop, so always use explicit LOD.
     float d = textureLod(sampler2D(scene_depth, smp_depth), uv, 0.0).r;
     bool is_bg = isBackground(d);
+    bool studio = look_params.z > 0.5;
     // Keep a single initialized return value for FXC, as in fxaa().
-    vec3 c = background_params.yzw;
-    if (!is_bg || background_params.x >= 0.5) {
+    vec3 c = vec3(0.0);
+    if (is_bg && background_params.x < 0.5) {
+        // Preserve the requested display RGB regardless of exposure and tonemap.
+        c = background_params.yzw;
+    } else if (is_bg && studio) {
+        float y = mix(1.0 - uv.y, uv.y, mode_near_far.w);
+        vec2 delta = vec2(uv.x, y) - vec2(0.50, 0.38);
+        float k = exp(-4.3 * dot(delta, delta));
+        c = mix(vec3(0.023, 0.032, 0.055), vec3(0.115, 0.138, 0.17), k);
+    } else {
         if (is_bg) {
             vec3 dir = reconstructViewDir(uv);
             c = textureLod(samplerCube(background_env, smp_env), dir, 0.0).rgb;
@@ -267,23 +267,30 @@ vec3 sampleScene(vec2 uv) {
             c = textureLod(sampler2D(scene_color, smp_color), uv, 0.0).rgb;
             if (ao_params.x > 0.5) {
                 float ao = textureLod(sampler2D(ao_map, smp_ao), uv, 0.0).r;
-                c *= ao;
+                // Leave a little fill light in deep studio shadows.
+                c *= studio ? mix(0.14, 1.0, ao) : ao;
             }
         }
-        c *= tonemap_params.x;
-        c = apply_look(c, look_params.x, look_params.y);
-        int tm = int(tonemap_params.y + 0.5);
-        if      (tm == 0) c = tonemap_aces(c);
-        else if (tm == 1) c = tonemap_reinhard(c);
-        else if (tm == 2) c = tonemap_agx(c);
+        int tm = int(tonemap_params.y);
+        if (studio && tm == 2) {
+            c = studioDisplay(c);
+        } else {
+            c *= tonemap_params.x;
+            c = apply_look(c, look_params.x, look_params.y, 0.18);
+            if      (tm == 0) c = tonemap_aces(c);
+            else if (tm == 1) c = tonemap_reinhard(c);
+            else if (tm == 2) c = tonemap_agx(c);
+        }
     }
     return c;
 }
 
-// FXAA's contrast thresholds were tuned for gamma-encoded luma.
-// sqrt() ≈ a gamma-2.0 encode — cheap, and enough to make the thresholds
-// catch the dark/midtone edges a linear luma silently skips.
-float perceptualLuma(vec3 c) { return sqrt(dot(c, vec3(0.2126, 0.7152, 0.0722))); }
+// FXAA thresholds expect perceptual luma. Studio's display curve
+// already includes an output transfer function.
+float perceptualLuma(vec3 c) {
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return (look_params.z > 0.5 && tonemap_params.y == 2.0) ? luma : sqrt(luma);
+}
 float fxaaLuma(vec2 uv) { return perceptualLuma(sampleScene(uv)); }
 
 // FXAA 3.11 PC ("quality") variant. A 3×3 luma neighborhood drives edge

@@ -15,6 +15,7 @@ namespace nodehammer::viewer {
 
 struct Camera;
 struct IblBakeData;
+struct RenderQualitySettings;
 
 /// GPU-side renderer for nodehammer's tessellated render::Scene IR using
 /// sokol_gfx. Shared immutable vertex/index buffer batches, draws grouped by
@@ -75,6 +76,10 @@ class SceneRenderer {
     /// before sg_shutdown — sokol asserts on outstanding resources at
     /// shutdown. Idempotent.
     void release();
+
+    /// Refresh the shadow maps for the active lights before the camera pass.
+    void prepareLighting(const Config &cfg, const RenderQualitySettings &quality, bool cut_ready);
+    void clearShadows();
 
     struct RenderFlags {
         bool wireframe{false};

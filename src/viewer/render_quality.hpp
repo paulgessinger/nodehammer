@@ -25,6 +25,13 @@ enum class TonemapMode : int {
     AgX = 2,
 };
 
+/// Values are persisted in the viewer state and passed to the IBL bake shader.
+enum class SkyModel : int {
+    Gradient = 0,
+    Nishita = 1,
+    Studio = 2,
+};
+
 /// GTAO sample-count preset. Drives (NUM_SLICES, NUM_STEPS) in the AO FS:
 ///   Low    = 4×3 = 12 taps per pixel  (cheap, more residual jitter)
 ///   Medium = 4×4 = 16 taps per pixel  (default; the previous hard-coded value)
@@ -253,6 +260,18 @@ struct RenderQualitySettings {
     /// color; 0 = grayscale, 1 = identity, >1 boosts.
     float contrast{1.9f};
     float saturation{1.0f};
+
+    SkyModel sky_model{SkyModel::Nishita};
+    /// Studio controls rotate and scale the baked light at lookup time.
+    float studio_rotation_deg{0.f};
+    float studio_tilt_deg{0.f};
+    float studio_intensity{1.f};
+    /// Optional directional light aimed through the active wedge opening.
+    bool wedge_light{false};
+    float wedge_light_intensity{4.f};
+    float wedge_light_tilt_deg{12.f};
+    /// Each active light (studio key and wedge) casts its own shadows.
+    bool cast_shadows{true};
 
     /// Only the user's chosen background belongs in the shared render profile.
     BackgroundSpec background;

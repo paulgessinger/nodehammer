@@ -249,7 +249,7 @@ void CompositePass::draw(const SceneRenderTarget &scene_target, const AoRenderTa
     // Defaults (1.0, 1.0) collapse to near-identity in the shader.
     params.look_params[0] = quality.contrast;
     params.look_params[1] = quality.saturation;
-    params.look_params[2] = 0.0f;
+    params.look_params[2] = quality.sky_model == SkyModel::Studio ? 1.0f : 0.0f;
     params.look_params[3] = 0.0f;
 
     // Overdraw heatmap (DebugView::Overdraw). The count scale is the inverse

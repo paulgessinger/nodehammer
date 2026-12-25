@@ -203,6 +203,14 @@ TEST_CASE("render quality state round-trips through TOML") {
     quality.tonemap_mode = TonemapMode::Reinhard;
     quality.contrast = 1.3f;
     quality.saturation = 0.8f;
+    quality.sky_model = SkyModel::Studio;
+    quality.studio_rotation_deg = -135.f;
+    quality.studio_tilt_deg = 30.f;
+    quality.studio_intensity = 1.4f;
+    quality.wedge_light = true;
+    quality.wedge_light_intensity = 2.5f;
+    quality.wedge_light_tilt_deg = -25.f;
+    quality.cast_shadows = false;
     quality.background.mode = BackgroundMode::Solid;
     quality.background.color = {1.0f, 0.5f, 0.25f};
 
@@ -246,6 +254,14 @@ TEST_CASE("render quality state round-trips through TOML") {
     CHECK(parsed->tonemap_mode == quality.tonemap_mode);
     CHECK(parsed->contrast == quality.contrast);
     CHECK(parsed->saturation == quality.saturation);
+    CHECK(parsed->sky_model == quality.sky_model);
+    CHECK(parsed->studio_rotation_deg == quality.studio_rotation_deg);
+    CHECK(parsed->studio_tilt_deg == quality.studio_tilt_deg);
+    CHECK(parsed->studio_intensity == quality.studio_intensity);
+    CHECK(parsed->wedge_light == quality.wedge_light);
+    CHECK(parsed->wedge_light_intensity == quality.wedge_light_intensity);
+    CHECK(parsed->wedge_light_tilt_deg == quality.wedge_light_tilt_deg);
+    CHECK(parsed->cast_shadows == quality.cast_shadows);
     CHECK(parsed->background.mode == quality.background.mode);
     CHECK(parsed->background.color.at(0) == Catch::Approx(quality.background.color.at(0)));
     CHECK(parsed->background.color.at(1) == Catch::Approx(quality.background.color.at(1)));
@@ -254,15 +270,18 @@ TEST_CASE("render quality state round-trips through TOML") {
 
 TEST_CASE("Temporary backgrounds survive rendering without changing the saved profile") {
     RenderQualitySettings quality;
+    quality.sky_model = SkyModel::Studio;
     quality.background = parseBackgroundSpec("#3a7bc8").value();
     quality.background_override = parseBackgroundSpec("white");
     CHECK(quality.visibleBackground() == parseBackgroundSpec("white").value());
     const auto restored = renderQualityStateFromToml(renderQualityStateToToml(quality));
     REQUIRE(restored);
+    CHECK(restored->sky_model == SkyModel::Studio);
     CHECK_FALSE(restored->background_override);
     CHECK(restored->visibleBackground() == quality.background);
     quality.background_override = parseBackgroundSpec("sky");
     CHECK(quality.visibleBackground().mode == BackgroundMode::Sky);
+    CHECK(quality.sky_model == SkyModel::Studio);
     quality.background_override.reset();
     CHECK(quality.visibleBackground() == restored->visibleBackground());
 }
@@ -318,6 +337,37 @@ TEST_CASE("parseBackgroundSpec and formatBackgroundSpec handle named and hex val
     CHECK_FALSE(parseBackgroundSpec("#fff").has_value());
     CHECK_FALSE(parseBackgroundSpec("#gggggg").has_value());
     CHECK_FALSE(parseBackgroundSpec("chartreuse").has_value());
+}
+
+TEST_CASE("saved lighting settings keep legacy defaults and respect slider limits") {
+    const auto legacy = renderQualityStateFromToml("[render]\nenable_background = false");
+    REQUIRE(legacy);
+    CHECK(legacy->sky_model == SkyModel::Nishita);
+    CHECK_FALSE(legacy->wedge_light);
+
+    const auto bounded = renderQualityStateFromToml(R"(
+[render]
+sky_model = 3
+studio_rotation_deg = 270
+studio_tilt_deg = -95
+studio_intensity = 9.5
+wedge_light_intensity = -2
+wedge_light_tilt_deg = 85
+)");
+    REQUIRE(bounded);
+    CHECK(bounded->sky_model == SkyModel::Nishita);
+    CHECK(bounded->studio_rotation_deg == 180.f);
+    CHECK(bounded->studio_tilt_deg == -90.f);
+    CHECK(bounded->studio_intensity == 4.f);
+    CHECK(bounded->wedge_light_intensity == 0.f);
+    CHECK(bounded->wedge_light_tilt_deg == 60.f);
+
+    const auto invalid = renderQualityStateFromToml(
+        "[render]\nstudio_intensity = nan\nwedge_light_tilt_deg = inf\ncast_shadows = 'off'");
+    REQUIRE(invalid);
+    CHECK(invalid->studio_intensity == 1.f);
+    CHECK(invalid->wedge_light_tilt_deg == 12.f);
+    CHECK(invalid->cast_shadows);
 }
 
 TEST_CASE("calorimeter filter strength defaults to off and stays within the slider range") {

@@ -18,9 +18,10 @@
 layout(binding=0) uniform vs_params {
     mat4 view_proj;
     // x = log_depth_enable (0.0 or 1.0), y = far_plane (only read when
-    // log depth is on), zw reserved. Appended after view_proj to keep
-    // existing offsets stable under std140.
+    // log depth is on), zw = studio and wedge shadow maps present.
     vec4 depth_params;
+    mat4 world_to_studio;
+    mat4 world_to_wedge;
 };
 
 in vec3 a_position;
@@ -36,6 +37,8 @@ in vec4 inst_lod;
 
 out vec3 v_normal_world;
 out vec3 v_world_pos;
+out vec3 v_studio_shadow;
+out vec3 v_wedge_shadow;
 out float v_lod_fade;
 out float v_wire_fade;
 
@@ -48,6 +51,8 @@ void main() {
         + a_position.z * inst2
         +                inst3;
     v_world_pos = world_pos.xyz;
+    v_studio_shadow = depth_params.z > 0.5 ? (world_to_studio * world_pos).xyz : vec3(0.0);
+    v_wedge_shadow = depth_params.w > 0.5 ? (world_to_wedge * world_pos).xyz : vec3(0.0);
     gl_Position = view_proj * world_pos;
 
     // Logarithmic depth (used on GLES3 — see useLogDepth in C++). Replaces
@@ -104,16 +109,32 @@ layout(binding=1) uniform fs_params {
     //   w   = characteristic band width (world units); 0 = mesh not tagged,
     //         prefilter skipped. Enable gate is mode_flags.w.
     vec4 stack_prefilter;
+    // Columns of the world-to-environment rotation. studio_x.w is the gain.
+    vec4 studio_x;
+    vec4 studio_y;
+    vec4 studio_z;
+    vec4 wedge_light; // xyz toward the opening, w intensity (zero disables)
+    // x map width, y texture Y sign, zw depth per texel for the studio
+    // and wedge projections respectively. Zero disables that light's shadows.
+    vec4 shadow_params;
 };
 
 layout(binding=0) uniform textureCube tex_irradiance;
 layout(binding=1) uniform textureCube tex_prefilter;
 layout(binding=2) uniform texture2D   tex_brdf_lut;
+@image_sample_type tex_studio_shadow unfilterable_float
+layout(binding=3) uniform texture2D tex_studio_shadow;
+@image_sample_type tex_wedge_shadow unfilterable_float
+layout(binding=4) uniform texture2D tex_wedge_shadow;
+@sampler_type smp_shadow nonfiltering
+layout(binding=2) uniform sampler smp_shadow;
 layout(binding=0) uniform sampler     smp_cube;
 layout(binding=1) uniform sampler     smp_lut;
 
 in vec3 v_normal_world;
 in vec3 v_world_pos;
+in vec3 v_studio_shadow;
+in vec3 v_wedge_shadow;
 in float v_lod_fade;
 in float v_wire_fade;
 out vec4 frag_color;
@@ -150,17 +171,60 @@ vec3 F_Schlick(float VdotH, vec3 F0) {
     return F0 + (1.0 - F0) * f;
 }
 
-void main() {
-    if (cut_params.x > 0.5) {
-        vec2 p = v_world_pos.xy;
-        float side_start = cut_start.x * p.y - cut_start.y * p.x;
-        float side_end = cut_end.x * p.y - cut_end.y * p.x;
-        bool in_cut = cut_params.y > 0.5
-            ? (side_start >= 0.0 || side_end <= 0.0)
-            : (side_start >= 0.0 && side_end <= 0.0);
-        if (in_cut) {
-            discard;
+@include wedge.glsl.h
+
+// Weighted 3x3 percentage-closer filter in light space. Shift each comparison
+// onto the receiver plane so thin layers need only a small depth bias.
+float lightVisibility(texture2D shadow_map, vec3 projected, float depth_per_texel,
+                      vec3 n, vec3 l, float nl) {
+    if (depth_per_texel <= 0.0 || nl <= 0.0) {
+        return 1.0;
+    }
+    float width = shadow_params.x;
+    vec2 flip = vec2(1.0, shadow_params.y);
+    vec2 pixel = (projected.xy * flip * 0.5 + 0.5) * width;
+    vec2 center = floor(pixel) + 0.5;
+    vec3 right = normalize(vec3(-l.y, l.x, 0.0));
+    vec3 up = cross(l, right);
+    vec2 slope = -vec2(dot(n, right), dot(n, up)) * flip / max(nl, 0.08);
+    float sum = 0.0;
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            vec2 tap = center + vec2(float(i), float(j));
+            vec2 delta = tap - pixel;
+            vec2 weight = min(vec2(1.0), 1.5 - abs(delta));
+            float z = textureLod(sampler2D(shadow_map, smp_shadow), tap / width, 0.0).r;
+            float receiver = projected.z + (dot(delta, slope) + 0.18) * depth_per_texel;
+            sum += weight.x * weight.y * step(z, receiver);
         }
+    }
+    return 0.25 * sum;
+}
+
+// A broad fill through the opening. Broaden the specular response of polished
+// layers to keep a moving light from producing tiny, very bright highlights.
+vec3 wedgeFill(vec3 n, vec3 v, vec3 albedo, vec3 f0, float metal, float rough) {
+    vec3 l = wedge_light.xyz;
+    float nl = dot(n, l);
+    if (wedge_light.w <= 0.0 || nl <= 0.0) {
+        return vec3(0.0);
+    }
+    vec3 h = normalize(l + v);
+    float nv = max(dot(n, v), 1e-4);
+    float r = max(rough, 0.55);
+    vec3 f = F_Schlick(clamp(dot(v, h), 0.0, 1.0), f0);
+    float d = D_GGX(max(dot(n, h), 0.0), r*r*r*r);
+    float g = G_SmithSchlickGGX(nv, nl, r);
+    vec3 spec = d * g * f / max(4.0 * nv * nl, 1e-4);
+    vec3 diff = (1.0 - f) * albedo * (1.0 - metal) / PI;
+    float visibility = lightVisibility(tex_wedge_shadow, v_wedge_shadow, shadow_params.w, n, l, nl);
+    return (diff + spec) * (nl * wedge_light.w * visibility);
+}
+
+void main() {
+    if (cut_params.x > 0.5 && insideWedge(v_world_pos.xy, cut_start.xy, cut_end.xy,
+                                          cut_params.y > 0.5)) {
+        discard;
     }
 
     if (alpha_params.x > 0.5 && base_color.a < alpha_params.y) {
@@ -304,7 +368,14 @@ void main() {
     vec3 kd = (vec3(1.0) - F) * (1.0 - metallic);
     vec3 diffuse = kd * albedo / PI;
 
-    vec3 Lo = (diffuse + specular) * NdotL * light_dir.w;
+    // Each map attenuates only its own direct light. The other light and
+    // the environment still illuminate surfaces hidden from this one.
+    float visibility = lightVisibility(tex_studio_shadow, v_studio_shadow, shadow_params.z,
+                                       n_shade, L, NdotL);
+    vec3 Lo = (diffuse + specular) * NdotL * light_dir.w * visibility;
+    if (wedge_light.w > 0.0) {
+        Lo += wedgeFill(n_shade, V, albedo, F0, metallic, roughness);
+    }
 
     // Image-based lighting (split-sum approximation) — always on in PBR mode.
     // Ambient occlusion is applied later, in the composite pass, as a
@@ -313,9 +384,10 @@ void main() {
     // direction is just the geometric normal. `n_geom` is unflipped (may point
     // away from V on backfacing pixels of two-sided geometry); the smooth
     // two-sided IBL blend below absorbs whatever sign it has.
-    vec3 ibl_lookup_dir = n_geom;
+    mat3 lookup = mat3(studio_x.xyz, studio_y.xyz, studio_z.xyz);
+    vec3 ibl_lookup_dir = lookup * n_geom;
 
-    vec3 R = reflect(-V, n_shade);
+    vec3 R = lookup * reflect(-V, n_shade);
     float max_lod = mode_flags.y;
     // Smooth two-sided IBL diffuse: sample the irradiance cubemap on both
     // sides of the lookup direction and weight by the facing dot via
@@ -340,7 +412,7 @@ void main() {
     vec3 ambient = irradiance * kd * albedo +
                    prefiltered * (F0 * brdf.x + vec3(brdf.y));
 
-    frag_color = vec4(ambient + Lo + emissive.xyz, base_color.a);
+    frag_color = vec4(ambient * studio_x.w + Lo + emissive.xyz, base_color.a);
 }
 @end
 

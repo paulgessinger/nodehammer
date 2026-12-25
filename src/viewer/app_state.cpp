@@ -43,6 +43,13 @@ void readFloat(const toml::table &tbl, std::string_view key, float &out) {
     }
 }
 
+void readClampedFloat(const toml::table &tbl, std::string_view key, float &out, float lo,
+                      float hi) {
+    if (auto value = finiteFloat(tbl, key)) {
+        out = std::clamp(*value, lo, hi);
+    }
+}
+
 template <typename Enum>
 void readEnumIndex(const toml::table &tbl, std::string_view key, Enum &out, int min_idx,
                    int max_idx) {
@@ -549,6 +556,14 @@ std::string renderQualityStateToToml(const RenderQualitySettings &quality) {
         {"tonemap_mode", static_cast<int>(quality.tonemap_mode)},
         {"contrast", quality.contrast},
         {"saturation", quality.saturation},
+        {"sky_model", static_cast<int>(quality.sky_model)},
+        {"studio_rotation_deg", quality.studio_rotation_deg},
+        {"studio_tilt_deg", quality.studio_tilt_deg},
+        {"studio_intensity", quality.studio_intensity},
+        {"wedge_light", quality.wedge_light},
+        {"wedge_light_intensity", quality.wedge_light_intensity},
+        {"wedge_light_tilt_deg", quality.wedge_light_tilt_deg},
+        {"cast_shadows", quality.cast_shadows},
         {"enable_background", quality.background.mode == BackgroundMode::Sky},
         {"background_mode", static_cast<int>(quality.background.mode)},
         {"background_color",
@@ -623,6 +638,15 @@ std::optional<RenderQualitySettings> renderQualityStateFromToml(std::string_view
                   static_cast<int>(TonemapMode::ACES), static_cast<int>(TonemapMode::AgX));
     readFloat(*render, "contrast", quality.contrast);
     readFloat(*render, "saturation", quality.saturation);
+    readEnumIndex(*render, "sky_model", quality.sky_model, static_cast<int>(SkyModel::Gradient),
+                  static_cast<int>(SkyModel::Studio));
+    readClampedFloat(*render, "studio_rotation_deg", quality.studio_rotation_deg, -180.f, 180.f);
+    readClampedFloat(*render, "studio_tilt_deg", quality.studio_tilt_deg, -90.f, 90.f);
+    readClampedFloat(*render, "studio_intensity", quality.studio_intensity, 0.f, 4.f);
+    readBool(*render, "wedge_light", quality.wedge_light);
+    readClampedFloat(*render, "wedge_light_intensity", quality.wedge_light_intensity, 0.f, 10.f);
+    readClampedFloat(*render, "wedge_light_tilt_deg", quality.wedge_light_tilt_deg, -60.f, 60.f);
+    readBool(*render, "cast_shadows", quality.cast_shadows);
     if (render->contains("background_mode")) {
         readEnumIndex(*render, "background_mode", quality.background.mode,
                       static_cast<int>(BackgroundMode::Sky),
