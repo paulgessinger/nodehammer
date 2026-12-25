@@ -136,5 +136,6 @@ Dragging to orbit keeps the selection.
 - **Import notes** shows the first 100 diagnostics for the file. The
   EDM4hep reader groups repeated missing links by collection and relation.
 
-See the [event design](event-data-and-outlines.md) for the data model and
-the proposed on-disk detector catalog.
+See [event data and detector outlines](event-data-and-outlines.md) for the
+data model and proposed detector catalog. The [event display design](event-display-design.md)
+describes planned format detection, framework stepping and hosted recordings.

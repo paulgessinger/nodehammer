@@ -94,11 +94,13 @@ retains native helix parameters and pivots without assuming a field. The
 Phoenix adapter preserves `dparams` privately for round trips without assuming
 a beam origin.
 
-One option for a future native `.nhe` format is a versioned FlatBuffer per
-event, with flat arrays and offsets for variable-length tracks and links,
-and interned element keys. Settle the native encoding after testing multiple
-producers. Phoenix JSON is a separate interchange format with its own defaults
-and optional fields.
+Use the same [NHE record](event-display-design.md#4-nhe-records-and-indexed-files)
+for a live step and for a single seek into a recording. The candidate payload
+is a versioned FlatBuffer per event, with flat arrays, offsets for variable-length
+tracks and links, and event-local element keys. A recording adds an index over
+these records. Test multiple producers before fixing the encoding. Phoenix
+JSON remains a separate interchange format with its own defaults and optional
+fields.
 
 ## Calorimeter clusters
 
@@ -177,12 +179,28 @@ The measurements exclude all other collections.
 | Interleaved float64 triplets | 4,503,768 | 1,534,907 |
 | Separate float64 columns | 4,503,808 | 969,312 |
 
-This favors separate columns and an independently decompressible zstd frame
-per event for a future `.nhe.zst`. A verified view over the decompressed
-columns would let the viewer avoid allocating a full object per cell. Omit
-unused columns, use validity bits for partly populated fields and keep
-offsets for variable-length relations. Preserve exact IDs and test the
-full layout with positions, timing, links and decorations before freezing it.
+This favors separate columns. The proposed indexed `.nhe` recording compresses
+each event independently so a reader can fetch one record by byte range.
+A verified view over the decompressed columns would let the viewer avoid
+allocating a full object per cell. Omit unused columns, use validity bits
+for partly populated fields and keep offsets for variable-length relations.
+Preserve exact IDs and test the full layout with positions, timing, links
+and decorations before freezing it.
+
+### Single-record and range access
+
+A local probe tested the access pattern with the two events in the
+[EDM4hep fixture](../tests/ingest/edm4hep.cpp). It stored each single-event
+JSON map in a separate zstd frame with a decoded length, followed by a table
+of stored offsets and lengths and a fixed footer. The existing
+[static server](../src/web/static_server.cpp) returned partial responses for
+the footer, index, second record alone and both records together. The second
+record was byte-identical in both reads. The existing decoder recovered
+`Event 3` directly and preserved the first event's `18446744073709551615` ID.
+
+This tests local HTTP delivery with JSON payloads. Repeat it with the native
+record and the WASM reader on a static host. Compare cold startup, bytes
+transferred per seek and peak memory for a single event and a bounded range.
 
 ## Detector-element catalog in NHB
 
@@ -234,8 +252,9 @@ decoders out of the browser. Other experiments can supply their own keys.
 An NHE using detector references identifies the **complete annotated NHB**
 by the digest of its uncompressed bytes. Include the alignment revision in
 the catalog when applicable. Compute the digest after serialization and
-store it on the event or in a shared stream header. Recompression preserves
-the binding. A geometry name can help locate a file. Only a matching revision
+store it in each bound record so a single pushed or extracted event
+retains its detector identity. Recompression preserves the binding.
+A geometry name can help locate a file. Only a matching revision
 authorizes the lookup. Missing, ambiguous or stale bindings suppress the
 outline and produce a diagnostic. Independently positioned hits remain
 usable if their frame is compatible.
