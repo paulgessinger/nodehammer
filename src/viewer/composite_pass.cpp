@@ -236,7 +236,7 @@ void CompositePass::draw(const SceneRenderTarget &scene_target, const AoRenderTa
     params.ao_params[3] = 0.0f;
 
     params.background_params[0] = quality.enable_background ? 1.0f : 0.0f;
-    params.background_params[1] = 0.0f;
+    params.background_params[1] = quality.sky_model == SkyModel::Studio ? 1.0f : 0.0f;
     params.background_params[2] = 0.0f;
     params.background_params[3] = 0.0f;
     std::memcpy(params.inv_view_proj, glm::value_ptr(inv_view_proj), sizeof(params.inv_view_proj));

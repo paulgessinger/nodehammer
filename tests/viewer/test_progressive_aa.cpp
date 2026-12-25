@@ -44,6 +44,9 @@ TEST_CASE("Progressive AA discards stale history before displaying a changed vie
     SECTION("camera or job") { busy = true; }
     SECTION("resize") { view.output_size = {1001, 701}; }
     SECTION("lighting or event edit") { ++view.revision; }
+    SECTION("studio rotation") { view.quality.studio_rotation_deg = 90.f; }
+    SECTION("wedge light") { view.quality.wedge_light = true; }
+    SECTION("shadows") { view.quality.cast_shadows = false; }
     SECTION("cut geometry") { view.cut_ready = true; }
     SECTION("shader cut") { view.cut_start = 45.f; }
     SECTION("quality") { view.quality.enable_ao = false; }

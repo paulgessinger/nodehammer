@@ -51,8 +51,8 @@ layout(binding=0) uniform ao_params_block {
     // w = reserved.
     vec4 depth_params;
     // x = intensity (slider; applied as pow(ao, intensity)).
-    // y = radius (world units; the ray-march stride is scaled to keep
-    //     on-screen sample spread bounded across depth).
+    // y = radius (fraction of the viewport height in Studio, world units
+    //     for the other skies).
     // z = 1/render_width, w = 1/render_height (texel size).
     vec4 ao_params;
     // Sample-count control, set from `RenderQualitySettings::ao_quality`.
@@ -71,7 +71,7 @@ layout(binding=0) uniform ao_params_block {
     // z = thickness (max length of the (sample - center) horizon vector
     //     before the sample is rejected as "different surface" — kills
     //     silhouette fringes around the scene's outline).
-    // w = reserved.
+    // w = Studio contact shading (1.0 enabled).
     vec4 frame_params;
 };
 
@@ -135,12 +135,13 @@ float ign(vec2 px) {
 
 void main() {
     float flip_v = frame_params.x;
+    bool studio = frame_params.w > 0.5;
     vec2 uv = depthUV(vec2(v_uv.x, mix(v_uv.y, 1.0 - v_uv.y, flip_v)));
 
     // Center sample. Reject background — depth at the far plane has no
     // meaningful occluders, so write fully-unoccluded and bail.
     float center_d = texture(sampler2D(scene_depth, smp_depth), uv).r;
-    if (isFarSample(center_d)) {
+    if (isFarSample(center_d) || (studio && (ao_params.y <= 0.0 || ao_params.x <= 0.0))) {
         frag_color = vec4(1.0, 0.0, 0.0, 1.0);
         return;
     }
@@ -224,18 +225,11 @@ void main() {
         N = -N;
     }
 
-    // Step length in UV space.
-    //   Perspective: world radius shrinks on screen as the fragment recedes;
-    //     scale by tan(fov/2)*|z| so on-screen spread stays bounded.
-    //   Orthographic: pixel size is constant in world space across depth;
-    //     the ratio is just radius / (2 * ortho_half_height) per V step.
-    float radius_world = ao_params.y;
-    float radius_uv;
-    if (is_perspective) {
-        radius_uv = radius_world / max(abs(center_z) * inv_proj.y * 2.0, 1e-4);
-    } else {
-        radius_uv = radius_world / max(inv_proj.y * 2.0, 1e-4);
-    }
+    // Convert between a viewport fraction and a world radius at the center
+    // sample's depth. Orthographic view height is independent of depth.
+    float view_height = max((is_perspective ? abs(center_z) : 1.0) * inv_proj.y * 2.0, 1e-4);
+    float radius_world = studio ? max(ao_params.y * view_height, 1e-5) : ao_params.y;
+    float radius_uv = studio ? ao_params.y : radius_world / view_height;
     // Limit the march to 5% of the viewport height to avoid banding at
     // extreme zoom. Keep at least two AO texels even on tiny targets.
     radius_uv = max(ao_params.w * 2.0, min(radius_uv, 0.05));
@@ -289,6 +283,11 @@ void main() {
         for (int i = 1; i <= NUM_STEPS_MAX; ++i) {
             if (i > num_steps) break;
             vec2 du = dir * step_uv * float(i);
+            // Studio concentrates taps at contacts and fades out distant
+            // horizons to avoid extending dark fringes across gaps.
+            if (studio) {
+                du *= mix(0.35, 1.0, float(i) / float(num_steps));
+            }
 
             vec2 uv_p = depthUV(uv + du);
             // Explicit LOD 0: sampling inside this varying-count loop with an
@@ -305,6 +304,9 @@ void main() {
                 float l_p = length(H_p);
                 if (l_p > 1e-5 && abs(dot(H_p, N)) < thickness) {
                     float c = dot(H_p / l_p, V);
+                    if (studio) {
+                        c = mix(c, -1.0, smoothstep(0.62, 1.35, l_p / radius_world));
+                    }
                     max_cos_pos = max(max_cos_pos, c);
                 }
             }
@@ -318,6 +320,9 @@ void main() {
                 float l_n = length(H_n);
                 if (l_n > 1e-5 && abs(dot(H_n, N)) < thickness) {
                     float c = dot(H_n / l_n, V);
+                    if (studio) {
+                        c = mix(c, -1.0, smoothstep(0.62, 1.35, l_n / radius_world));
+                    }
                     max_cos_neg = max(max_cos_neg, c);
                 }
             }

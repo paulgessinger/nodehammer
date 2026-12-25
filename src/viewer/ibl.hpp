@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shared_image.hpp"
+#include <viewer/render_quality.hpp>
 
 #include <glm/vec3.hpp>
 #include <sokol_gfx.h>
@@ -21,15 +22,6 @@ struct IblBakeData {
     SharedImage irradiance; ///< Cube, 32x32x6, no mips
     SharedImage prefilter;  ///< Cube, 128x128x6, 6 mips
     int prefilter_mip_count{kPrefilterMips};
-};
-
-/// Procedural sky model used by the IBL bake. Nishita is single-scattering
-/// Rayleigh+Mie atmospheric scattering — gives a real sun disc, horizon
-/// warming, and turbidity-driven haze. Gradient is the legacy 3-stop vertical
-/// ramp + soft sun spot, kept for fallback / comparison.
-enum class SkyModel : int {
-    Gradient = 0,
-    Nishita = 1,
 };
 
 /// Tunable parameters fed to the bake shader at rebake time. Changing any

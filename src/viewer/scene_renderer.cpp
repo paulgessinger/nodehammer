@@ -2,7 +2,9 @@
 
 #include <viewer/backend_caps.hpp>
 #include <viewer/camera.hpp>
+#include <viewer/lighting.hpp>
 #include <viewer/mesh_buffer_batch.hpp>
+#include <viewer/shadow_map.hpp>
 #include <viewer/wire_lod.hpp>
 
 #include <ankerl/unordered_dense.h>
@@ -23,6 +25,7 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <optional>
 #include <print>
 #include <vector>
 
@@ -221,6 +224,10 @@ struct SceneRenderer::Impl {
     ankerl::unordered_dense::map<ir::render::MaterialId, GpuMaterial> materials;
 
     IblResources ibl;
+    SceneLighting lights;
+    ShadowPass shadows;
+    std::optional<ShadowCut> caster_cut;
+    sg_buffer shadow_instances{};
 
     // LOD role of a draw group. Normal groups always draw; a stack with an LOD
     // hull produces a Detail group (its slabs) and a Proxy group (the hull),
@@ -233,6 +240,8 @@ struct SceneRenderer::Impl {
         bool double_sided{true};
         size_t visible_byte_offset{0}; // where in instance_buf this frame's matrices live
         uint32_t visible_count{0};
+        int caster_offset{0};
+        int caster_count{0};
         std::vector<glm::mat4> instances;
         std::vector<glm::vec3> bounds_min;
         std::vector<glm::vec3> bounds_max;
@@ -273,6 +282,9 @@ struct SceneRenderer::Impl {
     void ensureInit();
     void ensurePipelines(sg_pixel_format color_fmt);
     void destroyGpu();
+    void clearShadows();
+    bool uploadShadowInstances(const ShadowCut &cut);
+    void drawShadow(ShadowMap &map, const std::optional<ShadowKey> &key);
     void uploadInstanceBuffer();
     void uploadBatch();
     sg_buffer makeBuffer(const sg_buffer_desc &desc);
@@ -289,6 +301,7 @@ void SceneRenderer::Impl::ensureInit() {
     // has something to sample from. The App owns the real bake and calls
     // `installIbl` to swap them in once it finishes.
     ibl.createDummy();
+    shadows.initialize();
 
     initialised = true;
     // Pipelines are deferred to the first `ensurePipelines` call from
@@ -395,6 +408,7 @@ void SceneRenderer::Impl::ensurePipelines(sg_pixel_format color_fmt) {
 }
 
 void SceneRenderer::Impl::destroyGpu() {
+    clearShadows();
     for (auto buffer : mesh_buffers)
         sg_destroy_buffer(buffer);
     mesh_buffers.clear();
@@ -469,6 +483,7 @@ void SceneRenderer::release() {
         return;
     }
     impl_->destroyGpu();
+    impl_->shadows.release();
     if (impl_->pipeline_no_cull.id != SG_INVALID_ID) {
         sg_destroy_pipeline(impl_->pipeline_no_cull);
         impl_->pipeline_no_cull = sg_pipeline{};
@@ -718,6 +733,118 @@ void SceneRenderer::clearScene() {
     impl_->destroyGpu();
 }
 
+void SceneRenderer::Impl::clearShadows() {
+    caster_cut.reset();
+    shadows.clear();
+    if (shadow_instances.id != SG_INVALID_ID) {
+        sg_destroy_buffer(shadow_instances);
+        shadow_instances = {};
+    }
+}
+
+void SceneRenderer::clearShadows() { impl_->clearShadows(); }
+
+bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
+    // Both passes use the same instances. Sokol permits one update per
+    // buffer per frame, even when both lights need new maps.
+    if (caster_cut == cut) {
+        return true;
+    }
+    const float start = glm::radians(cut.start);
+    const float end = glm::radians(cut.end);
+    // Casters outside the camera frustum can still shadow visible surfaces.
+    // Always use the detailed geometry, never camera-dependent hulls or dither.
+    std::vector<glm::mat4> transforms;
+    transforms.reserve(instance_buf_capacity / sizeof(InstanceGpu));
+    for (auto &g : groups) {
+        g.caster_count = 0;
+        if (g.lod_role == LodRole::Proxy) {
+            continue;
+        }
+        if (auto it = materials.find(g.material); it != materials.end()) {
+            const auto &m = it->second;
+            if (m.alpha_params.x > 0.5f && m.base_color.a < m.alpha_params.y) {
+                continue;
+            }
+        }
+        g.caster_offset = static_cast<int>(transforms.size() * sizeof(glm::mat4));
+        for (size_t i = 0; i < g.instances.size(); ++i) {
+            if (cut.instance_cut &&
+                aabbFullyInsideAngleCut(g.bounds_min[i], g.bounds_max[i], start, end)) {
+                continue;
+            }
+            transforms.push_back(g.instances[i]);
+            ++g.caster_count;
+        }
+    }
+    if (transforms.empty()) {
+        return false;
+    }
+    if (shadow_instances.id == SG_INVALID_ID) {
+        sg_buffer_desc desc{};
+        desc.size = instance_buf_capacity / sizeof(InstanceGpu) * sizeof(glm::mat4);
+        desc.usage.vertex_buffer = true;
+        desc.usage.stream_update = true;
+        desc.label = "shadow_map_instances";
+        shadow_instances = sg_make_buffer(desc);
+        if (sg_query_buffer_state(shadow_instances) != SG_RESOURCESTATE_VALID) {
+            return false;
+        }
+    }
+    sg_update_buffer(shadow_instances, {transforms.data(), transforms.size() * sizeof(glm::mat4)});
+    caster_cut = cut;
+    return true;
+}
+
+void SceneRenderer::Impl::drawShadow(ShadowMap &map, const std::optional<ShadowKey> &key) {
+    if (!key) {
+        map.clear();
+        return;
+    }
+    if (map.key == key) {
+        return;
+    }
+    const float start = glm::radians(key->cut.start);
+    const float end = glm::radians(key->cut.end);
+    map.projection = shadowProjection(bounds_min, bounds_max, key->direction, ShadowMap::kSize);
+    const glm::vec4 cut{std::cos(start), std::sin(start), std::cos(end), std::sin(end)};
+    if (!shadows.begin(map, cut, key->cut.clip, angleSpan(start, end) > 0.5f * kTau)) {
+        map.clear();
+        return;
+    }
+    for (const auto &g : groups) {
+        if (g.caster_count == 0) {
+            continue;
+        }
+        const auto &mesh = meshes.at(g.mesh);
+        sg_bindings bind{};
+        bind.vertex_buffers[0] = mesh.vbuf;
+        bind.vertex_buffer_offsets[0] = mesh.vertex_offset;
+        bind.vertex_buffers[1] = shadow_instances;
+        bind.vertex_buffer_offsets[1] = g.caster_offset;
+        bind.index_buffer = mesh.ibuf;
+        bind.index_buffer_offset = mesh.index_offset;
+        sg_apply_bindings(&bind);
+        sg_draw(0, static_cast<int>(mesh.index_count), g.caster_count);
+    }
+    sg_end_pass();
+    map.key = key;
+}
+
+void SceneRenderer::prepareLighting(const Config &cfg, const RenderQualitySettings &quality,
+                                    bool cut_ready) {
+    impl_->lights = sceneLighting(cfg, quality, cut_ready);
+    const auto &studio = impl_->lights.studio_shadow;
+    const auto &wedge = impl_->lights.wedge_shadow;
+    const auto &active = studio ? studio : wedge;
+    if (!active || !impl_->has_bounds || !impl_->uploadShadowInstances(active->cut)) {
+        clearShadows();
+        return;
+    }
+    impl_->drawShadow(impl_->shadows.studio, studio);
+    impl_->drawShadow(impl_->shadows.wedge, wedge);
+}
+
 void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t fb_width,
                            uint32_t fb_height, RenderFlags flags) {
     impl_->last_stats = {};
@@ -890,6 +1017,11 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
     sg_update_buffer(impl_->instance_buf, {impl_->visible_instances.data(), visible_bytes});
 
     scene_vs_params_t vs_params{};
+    const auto &shadows = impl_->shadows;
+    std::memcpy(vs_params.world_to_studio, glm::value_ptr(shadows.studio.projection.world_to_light),
+                sizeof(vs_params.world_to_studio));
+    std::memcpy(vs_params.world_to_wedge, glm::value_ptr(shadows.wedge.projection.world_to_light),
+                sizeof(vs_params.world_to_wedge));
     std::memcpy(vs_params.view_proj, glm::value_ptr(view_proj), sizeof(vs_params.view_proj));
     // Log depth (see useLogDepth) overrides gl_Position.z in the VS to give
     // near-uniform precision on backends where reversed-Z doesn't work
@@ -898,13 +1030,17 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
     const bool log_depth = useLogDepth() && camera.projection == ProjectionMode::Perspective;
     vs_params.depth_params[0] = log_depth ? 1.0f : 0.0f;
     vs_params.depth_params[1] = camera.far_plane;
-    vs_params.depth_params[2] = 0.0f;
-    vs_params.depth_params[3] = 0.0f;
+    vs_params.depth_params[2] = shadows.studio.key ? 1.f : 0.f;
+    vs_params.depth_params[3] = shadows.wedge.key ? 1.f : 0.f;
 
     // Shader convention is "from-light direction" (light vector pointing toward
     // the surface); RenderFlags carries the toward-sun direction (matching the
     // IBL bake), so negate. w = directional light intensity (used by PBR branch
     // only; Lambert ignores).
+    if (impl_->lights.studio_key) {
+        flags.sun_dir = *impl_->lights.studio_key;
+        flags.sun_intensity = 1.8f * impl_->lights.gain;
+    }
     const glm::vec3 to_sun = glm::normalize(flags.sun_dir);
     const glm::vec4 light_dir{-to_sun, flags.sun_intensity};
 
@@ -916,6 +1052,19 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
     const float overdraw_increment =
         flags.overdraw ? overdrawColorIncrement(impl_->current_color_format) : 0.f;
 
+    // Keep each stage within the 256-byte per-group budget in finalizeUpload.
+    static_assert(sizeof(scene_vs_params_t) <= 256 && sizeof(scene_fs_params_t) <= 256);
+    scene_fs_params_t lighting{};
+    std::memcpy(lighting.studio_x, glm::value_ptr(impl_->lights.lookup[0]), 3 * sizeof(float));
+    std::memcpy(lighting.studio_y, glm::value_ptr(impl_->lights.lookup[1]), 3 * sizeof(float));
+    std::memcpy(lighting.studio_z, glm::value_ptr(impl_->lights.lookup[2]), 3 * sizeof(float));
+    lighting.studio_x[3] = impl_->lights.gain;
+    std::memcpy(lighting.wedge_light, glm::value_ptr(impl_->lights.wedge),
+                sizeof(lighting.wedge_light));
+    lighting.shadow_params[0] = static_cast<float>(ShadowMap::kSize);
+    lighting.shadow_params[1] = sg_query_features().origin_top_left ? -1.f : 1.f;
+    lighting.shadow_params[2] = shadows.studio.depthPerTexel();
+    lighting.shadow_params[3] = shadows.wedge.depthPerTexel();
     sg_pipeline current_pipeline{};
     for (const auto &g : impl_->groups) {
         auto mesh_it = impl_->meshes.find(g.mesh);
@@ -962,7 +1111,7 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
             current_pipeline = pipeline;
         }
 
-        scene_fs_params_t fs_params{};
+        scene_fs_params_t fs_params = lighting;
         std::memcpy(fs_params.base_color, glm::value_ptr(gmat.base_color),
                     sizeof(fs_params.base_color));
         std::memcpy(fs_params.light_dir, glm::value_ptr(light_dir), sizeof(fs_params.light_dir));
@@ -1024,6 +1173,9 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
         bind.views[VIEW_scene_tex_brdf_lut] = impl_->ibl.brdf_lut_view;
         bind.samplers[SMP_scene_smp_cube] = impl_->ibl.cube_sampler;
         bind.samplers[SMP_scene_smp_lut] = impl_->ibl.lut_sampler;
+        bind.views[VIEW_scene_tex_studio_shadow] = shadows.view(shadows.studio);
+        bind.views[VIEW_scene_tex_wedge_shadow] = shadows.view(shadows.wedge);
+        bind.samplers[SMP_scene_smp_shadow] = shadows.sampler();
         sg_apply_bindings(&bind);
 
         sg_draw(0, static_cast<int>(mesh.index_count), inst_count);

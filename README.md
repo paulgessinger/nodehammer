@@ -68,6 +68,8 @@ versus what's on the roadmap.
   - GTAO screen-space ambient occlusion, with selectable quality presets
   - Nishita single-scattering atmospheric sky (real Rayleigh + Mie, a real
     sun disc) baked into the IBL pipeline, plus a visible background dome
+  - Adjustable Studio lighting, a cut-following wedge light and optional
+    directional shadows
   - FXAA 3.11 antialiasing with adjustable edge search and subpixel blending
   - Progressive antialiasing for still views, with up to 32 samples
   - Dynamic, GPU-load-adaptive render scale with a power-saving idle
@@ -366,6 +368,23 @@ the finished image until the view changes. Higher counts take longer to
 finish and use the same amount of GPU memory. FXAA works independently.
 Debug views and benchmarks bypass progressive AA. PNG exports use their own
 supersampling settings.
+
+### Lighting a cutaway
+
+Enable **PBR / IBL** and choose **View > Lighting > sky model > Studio**.
+Rotate the lights around the beam axis, tilt them toward an endcap and adjust
+their intensity. The reflections move while the dark backdrop stays fixed.
+The viewer saves these controls and keeps Nishita as the initial sky.
+
+With an angle or boolean cut active, enable **wedge light** to shine through
+the middle of the opening. It follows the cut with any sky. Use its **tilt**
+to aim toward either endcap.
+
+**Cast shadows** lets the studio's main light and the wedge light cast shadows
+at the same time. Each active light uses its own filtered 2048 × 2048 depth
+map. Moving the camera reuses both maps. Turning a light updates only its
+map. Changing the cut updates both. Turn shadows off if those edits are
+slow on a large scene.
 
 ### Calorimeter reflections
 
