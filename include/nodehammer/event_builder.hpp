@@ -407,6 +407,8 @@ class EventBuilder {
     EventBuilder &operator=(EventBuilder &&) noexcept = default;
 
     NH_API void setAttributes(EventAttributes attributes);
+    /// Bind detector element keys to an exact annotated geometry revision.
+    NH_API void setDetectorRevision(std::string revision);
     NH_API HitCollection hits(std::string_view name);
     NH_API TrackCollection tracks(std::string_view name);
     NH_API VertexCollection vertices(std::string_view name);

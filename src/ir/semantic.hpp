@@ -310,10 +310,25 @@ struct Metadata {
     std::map<OccurrenceId, std::string> sourceSystems;
 };
 
+// One sorted lookup per readout. Ordinals count physical occurrences in
+// source preorder, including the root. Several keys can share one placement.
+struct DetectorAnnotations {
+    struct Entry {
+        uint64_t id, ordinal;
+    };
+    using Readouts = std::map<std::string, std::vector<Entry>>;
+    Readouts readouts;
+    double worldUnitsPerMillimeter{1.};
+    std::string alignment;
+    // Computed on import from the original uncompressed bytes. Never serialized.
+    std::string revision;
+};
+
 // Canonical owning, pointer-free semantic scene. GeometryCatalogs cannot contain expanded nodes.
 struct Scene : GeometryCatalogs {
     semantic::DaughterPlacement root;
     Metadata metadata;
+    std::optional<DetectorAnnotations> detector;
 
     // Throws on invalid references, source/shape cycles, non-finite transforms,
     // invalid metadata identities. Returns physical occurrence count

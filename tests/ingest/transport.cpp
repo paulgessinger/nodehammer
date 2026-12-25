@@ -36,6 +36,20 @@ int main(int argc, char **argv) {
         require(loaded.diags.empty(), "unexpected raw file diagnostics");
         require(std::ranges::equal(input, nodehammer::toNhb(loaded.scene)), "raw file bytes");
 
+        const auto annotated = nodehammer::withDetectorCatalog(
+            loaded.scene, {.alignment = "A", .elements = {{"Si", 9007199254740993ULL, 2}}});
+        const auto annotatedRaw = nodehammer::toNhb(annotated);
+        const auto annotatedZstd = nodehammer::toNhbZstd(annotated);
+        require(nodehammer::detectorRevision(annotatedRaw) ==
+                    nodehammer::detectorRevision(annotatedZstd),
+                "compressed detector revision");
+        const auto readout = nodehammer::detectorCatalog(nodehammer::fromNhb(annotatedZstd).scene);
+        require(readout.alignment == "A" && readout.elements.size() == 1 &&
+                    readout.elements.front().readout == "Si" &&
+                    readout.elements.front().id == 9007199254740993ULL &&
+                    readout.elements.front().ordinal == 2,
+                "annotated sensor placement");
+
         const auto legacy = nodehammer::readNhb(argv[2]);
         require(legacy.scene.nodeCount() == 99, "legacy scene count");
         require(legacy.diags.size() == 1 && legacy.diags.items().front().code == "NH0107" &&

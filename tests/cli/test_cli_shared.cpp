@@ -101,6 +101,54 @@ TEST_CASE("normal commands read shared NHS9 and select before rendering", "[cli]
         REQUIRE_FALSE(node.originalPath.starts_with("/world/right"));
     }
 }
+TEST_CASE("convert preserves the detector catalog only while placement order survives",
+          "[cli][shared]") {
+    using namespace nodehammer;
+    Files files;
+    const auto input = files.path("input.nhb");
+    const auto config = files.path("selection.toml");
+    const auto output = files.path("output.nhb");
+    auto scene = repeated();
+    scene.detector.emplace().readouts["cells"] = {{1, 2}, {2, 6}};
+    ir::semantic::writeFlatbuffer(scene, input);
+    auto convert = [&](const char *rules) {
+        std::ofstream{config} << rules;
+        return nhtest::runCaptured({"convert", "-i", input, "-c", config, "-o", output});
+    };
+    bool reduced = true;
+    nhtest::Outcome result;
+    SECTION("selection") {
+        result = convert(R"([[selection_rules]]
+drop_if = 'path == "/world/left"'
+)");
+    }
+    SECTION("convex hull") {
+        result = convert(R"([[rules]]
+match = 'path == "/world/left"'
+[rules.geometry]
+replace_descendants = "convex_hull"
+)");
+    }
+    SECTION("pruning wedge") {
+        result =
+            nhtest::runCaptured({"convert", "-i", input, "-o", output, "--wedge-cut", "315", "45"});
+    }
+    SECTION("non-pruning wedge") {
+        reduced = false;
+        result = nhtest::runCaptured(
+            {"convert", "-i", input, "-o", output, "--wedge-cut", "135", "225"});
+    }
+    INFO(result.err);
+    REQUIRE(result.code == 0);
+    const auto converted = ir::semantic::readFlatbuffer(output);
+    CHECK((converted.validate() < scene.validate()) == reduced);
+    CHECK(result.mentions(codes::kWarnDetectorCatalogDropped) == reduced);
+    REQUIRE(converted.detector.has_value() == !reduced);
+    if (converted.detector) {
+        CHECK(converted.detector->readouts.at("cells").back().ordinal == 6);
+    }
+}
+
 TEST_CASE("normal inspect and convert keep billion-occurrence NHS9 compact", "[cli][shared]") {
     Files files;
     const auto input = files.path("huge.nhb");

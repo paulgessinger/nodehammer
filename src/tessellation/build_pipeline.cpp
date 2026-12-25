@@ -1,9 +1,11 @@
 #include <tessellation/build_pipeline.hpp>
 
+#include <diagnostic_codes.hpp>
 #include <tessellation/tessellation_job.hpp>
 #include <tessellation/tessellation_pass.hpp>
 #include <tessellation/wedge_cut.hpp>
 
+#include <exception>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -63,6 +65,26 @@ void BuildPipeline::start(std::shared_ptr<const config::NHConfig> config,
 }
 
 bool BuildPipeline::advance(std::uint64_t budget_ns) {
+    // A worker or frame loop has no caller to unwind to. Geometry validation
+    // and job initialization can also throw standard library exceptions.
+    try {
+        return advanceStep(budget_ns);
+    } catch (const Error &e) {
+        impl_->result.failure = e;
+    } catch (const std::exception &e) {
+        impl_->result.failure.emplace(codes::kFatalComputeWorker, e.what(), "scene build");
+    } catch (...) {
+        impl_->result.failure.emplace(codes::kFatalComputeWorker, "Unknown scene build failure");
+    }
+    impl_->preset_config.reset();
+    impl_->preset_scene.reset();
+    impl_->result.scene.reset();
+    impl_->result.diags = std::move(impl_->prep.diags);
+    impl_->phase = Phase::Done;
+    return true;
+}
+
+bool BuildPipeline::advanceStep(std::uint64_t budget_ns) {
     Impl &s = *impl_;
     switch (s.phase) {
     case Phase::Idle:
@@ -78,24 +100,8 @@ bool BuildPipeline::advance(std::uint64_t budget_ns) {
         // Deferred-wedge prep (invariant #1): the wedge is always run as a
         // separate WedgeCutJob below, never inline in prep. Prep builds an owned
         // result, so the pristine source stays untouched (invariant #5).
-        //
-        // This is the boundary the doctrine's asynchronous carve-out describes:
-        // prep throws, and there is no caller here to unwind to — `advance` is
-        // driven from a frame loop that wants a state machine, not a stack. So
-        // the failure becomes `SceneBuildResult::failure`, which is the same
-        // channel by other means (docs/error-model.md).
-        try {
-            s.prep = pipeline::prepareSceneForTessellationFromInputs(*s.preset_config,
-                                                                     *s.preset_scene, std::nullopt);
-        } catch (const Error &e) {
-            s.preset_config.reset();
-            s.preset_scene.reset();
-            s.result.scene = nullptr;
-            s.result.diags = std::move(s.prep.diags);
-            s.result.failure = e;
-            s.phase = Phase::Done;
-            return true;
-        }
+        s.prep = pipeline::prepareSceneForTessellationFromInputs(*s.preset_config, *s.preset_scene,
+                                                                 std::nullopt);
         s.preset_config.reset();
         s.preset_scene.reset();
         s.phase = s.wedge_cut ? Phase::PreparingCut : Phase::PreparingTessellation;

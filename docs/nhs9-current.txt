@@ -14,6 +14,15 @@ Required-feature bit 1 denotes CutTubeShape payloads. Each stores a TubeShape
 and two double-precision outward normals for planes through the axis at -dz
 and +dz. Writers set each bit only if the corresponding shapes occur.
 
+Required-feature bit 2 denotes the optional detector catalog. Geometry-only
+files omit both the flag and the table. The table stores the world scale
+per millimetre, an alignment label and one pair of columns per readout.
+Sort by source ordinal, then element ID. Starting from zero per readout,
+store uint64 ID deltas modulo 2^64 and unsigned LEB128 ordinal gaps.
+The source ordinal counts physical placements in depth-first preorder, root
+zero, in stored daughter order. Readout names and IDs within each readout
+must be unique. See event-catalog.md for the event binding.
+
 The root contains volume columns, metadata columns and a shared string pool.
 There are no legacy tables, placeholder vectors or alternative encodings.
 Volume IDs use uint64 differences modulo 2^64. Daughter volume references use

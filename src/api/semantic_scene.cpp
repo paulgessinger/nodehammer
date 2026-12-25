@@ -32,10 +32,58 @@
 #include <ir/dd4hep/semantic/shared_importer.hpp>
 #endif
 
+#include <algorithm>
 #include <exception>
 #include <utility>
 
 namespace nodehammer {
+
+SemanticScene withDetectorCatalog(const SemanticScene &handle, DetectorCatalog catalog) {
+    const auto &source = api::sceneOrThrow(handle, "withDetectorCatalog");
+    try {
+        auto scene = source;
+        scene.detector.reset();
+        if (!catalog.elements.empty()) {
+            auto &detector = scene.detector.emplace();
+            detector.worldUnitsPerMillimeter = catalog.worldUnitsPerMillimeter;
+            detector.alignment = std::move(catalog.alignment);
+            for (auto &row : catalog.elements) {
+                detector.readouts[std::move(row.readout)].push_back({row.id, row.ordinal});
+            }
+            for (auto &[name, entries] : detector.readouts) {
+                std::ranges::sort(entries, {}, &ir::semantic::DetectorAnnotations::Entry::id);
+            }
+        }
+        // Creating a handle also validates all bindings against the graph.
+        return api::asHandle(std::move(scene));
+    } catch (const std::exception &e) {
+        api::rethrowAsError(e, codes::kFatalExportWriteFailed, "withDetectorCatalog");
+    }
+}
+
+DetectorCatalog detectorCatalog(const SemanticScene &handle) {
+    const auto &detector = api::sceneOrThrow(handle, "detectorCatalog").detector;
+    DetectorCatalog catalog;
+    if (detector) {
+        catalog.worldUnitsPerMillimeter = detector->worldUnitsPerMillimeter;
+        catalog.alignment = detector->alignment;
+        for (const auto &[name, entries] : detector->readouts) {
+            for (const auto &entry : entries) {
+                catalog.elements.push_back({name, entry.id, entry.ordinal});
+            }
+        }
+    }
+    return catalog;
+}
+
+std::string detectorRevision(std::span<const std::byte> nhb) {
+    const auto decoded = fromNhb(nhb);
+    const auto &detector = decoded.scene.impl().scene.detector;
+    if (!detector) {
+        throw Error{codes::kFatalImportFormatUnknown, "NHB has no detector catalog"};
+    }
+    return detector->revision;
+}
 
 #if NH_WITH_GEOMODEL
 SemanticResult fromGeoModel(const GeoVPhysVol &root, GeoModelOptions options) {

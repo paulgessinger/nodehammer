@@ -1,0 +1,167 @@
+#include "cli_common.hpp"
+#include "run_internal.hpp"
+
+#include <detail/file_io.hpp>
+#include <detail/write_new_file.hpp>
+#include <event/event_json.hpp>
+#include <nodehammer/event_recording.hpp>
+
+#include <CLI/CLI.hpp>
+#include <nlohmann/json.hpp>
+
+#include <charconv>
+#include <cmath>
+#include <filesystem>
+#include <optional>
+#include <print>
+#include <string>
+#include <string_view>
+
+namespace nodehammer::cli::detail {
+namespace {
+
+namespace fs = std::filesystem;
+namespace files = nodehammer::detail::file_io;
+
+std::string_view recoveryReason(EventRecovery::Stop reason) {
+    using Stop = EventRecovery::Stop;
+    switch (reason) {
+    case Stop::EndOfFile:
+        return "end of file";
+    case Stop::Index:
+        return "start of index";
+    case Stop::PartialHeader:
+        return "incomplete header";
+    case Stop::PartialPayload:
+        return "incomplete payload";
+    }
+    return "unknown";
+}
+
+std::vector<EventScene> readEvents(const fs::path &input, const std::string &format,
+                                   std::optional<double> scale) {
+    std::vector<std::byte> bytes;
+    try {
+        bytes = files::readFile(input);
+    } catch (const std::exception &e) {
+        throw Error{codes::kFatalCliFileOpen, e.what(), input.string()};
+    }
+    DiagnosticList diags;
+    std::vector<EventScene> events;
+    event_json::readEventFile({reinterpret_cast<const char *>(bytes.data()), bytes.size()}, format,
+                              scale, events, diags, event_json::EventCount::Map);
+    reportOrThrow(diags, "events pack");
+    return events;
+}
+
+void listEvents(const EventRecording &recording) {
+    // Stream the index to stdout without building another copy of a large
+    // table. No event payload is fetched by this command.
+    std::print(R"({{"schema":1,"events":[)");
+    std::size_t index = 0;
+    for (const auto &entry : recording.index()) {
+        using Json = nlohmann::json;
+        const Json row{
+            {"index", index},
+            {"key", entry.key},
+            {"runNumber", entry.runNumber ? Json(*entry.runNumber) : Json(nullptr)},
+            {"eventNumber", entry.eventNumber ? Json(*entry.eventNumber) : Json(nullptr)},
+            {"offset", entry.offset},
+            {"length", entry.length}};
+        std::print("{}{}", index == 0 ? "" : ",", row.dump());
+        ++index;
+    }
+    std::println("]}}");
+}
+
+} // namespace
+
+void registerCmdEvents(CLI::App &app, const CliOptions &options) {
+    const Narrator say{options};
+    auto *events = app.add_subcommand("events", "Create and inspect indexed NHE event recordings");
+    events->require_subcommand(1, 1);
+    auto *pack = events->add_subcommand("pack", "Pack a JSON event map into one indexed recording");
+    auto *input = pack->add_option("-i,--input", "Phoenix or EDM4hep JSON file")->required();
+    auto *output = pack->add_option("-o,--output", "New NHE recording")->required();
+    auto *format = pack->add_option("--event-format", "Input JSON format")
+                       ->check(CLI::IsMember({"auto", "phoenix", "edm4hep"}))
+                       ->default_str("auto");
+    auto *scale = pack->add_option("--event-energy-scale", "Phoenix energy multiplier to GeV")
+                      ->check(CLI::Number);
+    auto *raw = pack->add_flag("--raw", "Store uncompressed records");
+    pack->callback([=] {
+        runOrReport("events pack", [&] {
+            std::optional<double> factor;
+            if (*scale) {
+                factor = scale->as<double>();
+                if (!std::isfinite(*factor) || *factor <= 0.) {
+                    throw Error{codes::kFatalCliUsage,
+                                "--event-energy-scale must be finite and positive"};
+                }
+            }
+            const auto path = output->as<std::string>();
+            nodehammer::detail::writeNewFile(
+                path, codes::kFatalExportWriteFailed, [&](const fs::path &file) {
+                    const auto scenes =
+                        readEvents(input->as<std::string>(),
+                                   *format ? format->as<std::string>() : "auto", factor);
+                    EventRecordingWriter writer(file, !raw->count());
+                    for (const auto &scene : scenes) {
+                        writer.append(scene);
+                    }
+                    writer.finish();
+                    say("Packed {} events", scenes.size());
+                });
+            std::println("{}", path);
+        });
+    });
+
+    auto *list = events->add_subcommand("list", "Print the recording index as JSON");
+    auto *source = list->add_option("-i,--input", "Indexed NHE recording")->required();
+    list->callback([=] {
+        runOrReport("events list", [&] { listEvents(EventRecording(source->as<std::string>())); });
+    });
+
+    auto *extract = events->add_subcommand("extract", "Copy one stored record without re-encoding");
+    auto *from = extract->add_option("-i,--input", "Indexed NHE recording")->required();
+    auto *to = extract->add_option("-o,--output", "New single-event record")->required();
+    auto *ordinal = extract->add_option("--event-index", "Zero-based event index")->required();
+    extract->callback([=] {
+        runOrReport("events extract", [&] {
+            const auto text = ordinal->as<std::string>();
+            const auto end = text.data() + text.size();
+            std::size_t index{};
+            const auto [last, ec] = std::from_chars(text.data(), end, index);
+            if (ec != std::errc{} || last != end) {
+                throw Error{codes::kFatalCliUsage, "Expected a non-negative --event-index"};
+            }
+            const auto path = to->as<std::string>();
+            nodehammer::detail::writeNewFile(
+                path, codes::kFatalExportWriteFailed, [&](const fs::path &file) {
+                    const EventRecording recording(from->as<std::string>());
+                    const auto bytes = recording.record(index);
+                    (void)decodeIndexedEvent(recording.index().at(index), bytes);
+                    files::writeFile(file, bytes);
+                });
+            std::println("{}", path);
+        });
+    });
+
+    auto *recover =
+        events->add_subcommand("recover", "Index complete records from an interrupted recording");
+    auto *partial = recover->add_option("-i,--input", "Interrupted NHE file")->required();
+    auto *repaired = recover->add_option("-o,--output", "New indexed NHE recording")->required();
+    recover->callback([=] {
+        runOrReport("events recover", [&] {
+            const auto path = repaired->as<std::string>();
+            const auto result = recoverEventRecording(partial->as<std::string>(), path);
+            std::println(stderr,
+                         "Recovered {} events. Stopped at offset {} ({}) and discarded {} bytes.",
+                         result.recovered, result.stopOffset, recoveryReason(result.reason),
+                         result.discardedBytes);
+            std::println("{}", path);
+        });
+    });
+}
+
+} // namespace nodehammer::cli::detail

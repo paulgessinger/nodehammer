@@ -207,6 +207,9 @@ const EventData &sceneData(const EventScene &scene) {
 std::string EventScene::key() const { return sceneData(*this).key; }
 std::optional<std::string> EventScene::runNumber() const { return sceneData(*this).runNumber; }
 std::optional<std::string> EventScene::eventNumber() const { return sceneData(*this).eventNumber; }
+std::optional<std::string> EventScene::detectorRevision() const {
+    return sceneData(*this).detectorRevision;
+}
 
 EventBuilder::EventBuilder(std::string key, EventHeader header)
     : data_(std::make_shared<EventData>()) {
@@ -219,6 +222,13 @@ EventBuilder::EventBuilder(std::string key, EventHeader header)
 
 void EventBuilder::setAttributes(EventAttributes attributes) {
     active(data_).attributes = std::move(attributes);
+}
+
+void EventBuilder::setDetectorRevision(std::string revision) {
+    if (revision.empty()) {
+        invalid("A detector revision must not be empty");
+    }
+    active(data_).detectorRevision = std::move(revision);
 }
 
 EventScene EventBuilder::finish() {

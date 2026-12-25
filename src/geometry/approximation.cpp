@@ -50,6 +50,11 @@ class Approximation {
         OccurrenceId route;
         result_.root.logVolId = visit(source_.root, route, "/" + segment(route, source_.root));
         if (!diags_.hasErrors() && changed_) {
+            if (source_.detector && !result_.detector) {
+                diags_.warn(codes::kWarnDetectorCatalogDropped,
+                            "Dropped detector catalog because convex hull replacement removed "
+                            "placements and changed source ordinals");
+            }
             result_.collectGarbage();
             result_.deduplicateShapes();
             result_.deduplicateLogVols();
@@ -268,6 +273,11 @@ class Approximation {
             const auto id = clone(volume);
             auto &replacement = result_.logVols.at(id);
             replacement.shapeId = shape;
+            // Descendant removal shifts the preorder ordinals of later
+            // siblings, even when every catalog entry remains in bounds.
+            if (!replacement.daughters.empty()) {
+                result_.detector.reset();
+            }
             replacement.daughters.clear();
             for (std::size_t i = 0; i != volume.daughters.size(); ++i)
                 result_.metadata.placementTags.erase({id, i});

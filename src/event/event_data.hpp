@@ -4,6 +4,11 @@
 
 namespace nodehammer::detail {
 
+/// Charge the retained in-memory representation against a range budget.
+/// Temporary transfer and decompression buffers are bounded separately.
+[[nodiscard]] EventScene decodeBudgetedEvent(std::span<const std::byte> record,
+                                             std::size_t &remaining);
+
 using EventPoint = Vec3;
 
 /// A name is unique within its kind in one event. Links survive vector growth
@@ -166,6 +171,7 @@ struct EventSourceCollection {
 struct EventData {
     std::string key;
     std::optional<std::string> runNumber, eventNumber;
+    std::optional<std::string> detectorRevision;
     std::optional<std::uint64_t> timeStamp; ///< Opaque source timestamp, no assumed epoch.
     EventAttributes headerAttributes;
     std::vector<EventSourceCollection> sourceCollections;

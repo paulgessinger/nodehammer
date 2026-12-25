@@ -13,8 +13,8 @@ namespace nodehammer::ir::semantic {
 DiagnosticList select(Scene &scene, const std::vector<config::SelectionRule> &rules, bool hoist);
 
 /// Project a selection into an owned shared scene without expanding or first
-/// copying the entire source. The source remains unchanged. Preserves the
-/// diagnostics and exception behavior of the in-place selector.
+/// copying the entire source. The viewer keeps the annotated original, so a
+/// reduced working copy omits its catalog without reporting a loss on export.
 Scene selectCopy(const Scene &scene, const std::vector<config::SelectionRule> &rules, bool hoist,
                  DiagnosticList &diags);
 

@@ -1,3 +1,4 @@
+#include <diagnostic_codes.hpp>
 #include <selection/occurrence_selector.hpp>
 #include <selection/selector.hpp>
 #include <selection/shared_scene.hpp>
@@ -242,10 +243,16 @@ static std::optional<Scene> projectSelection(const Scene &scene,
 DiagnosticList select(Scene &scene, const std::vector<config::SelectionRule> &rules, bool hoist) {
     DiagnosticList diags;
     auto result = projectSelection(scene, rules, hoist, diags);
-    if (result)
+    if (result) {
+        if (scene.detector) {
+            diags.warn(codes::kWarnDetectorCatalogDropped,
+                       "Dropped detector catalog because selection removed placements and "
+                       "changed source ordinals");
+        }
         scene = std::move(*result);
-    else if (!diags.hasErrors() && !scene.logVols.empty())
+    } else if (!diags.hasErrors() && !scene.logVols.empty()) {
         scene.collectGarbage();
+    }
     return diags;
 }
 

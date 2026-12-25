@@ -93,6 +93,7 @@ inline constexpr std::string_view kInfoDriftChamber = "NH0202";
 inline constexpr std::string_view kWarnDriftChamber = "NH0203";
 inline constexpr std::string_view kWarnDaughterSubtraction = "NH0204";
 inline constexpr std::string_view kFatalInvalidNodeTree = "NH0205";
+inline constexpr std::string_view kWarnDetectorCatalogDropped = "NH0206";
 
 // ── TGeo importer ─────────────────────────────────────────────────────────────
 inline constexpr std::string_view kFatalTgeoOpenFailed = "NH0300";
@@ -208,5 +209,8 @@ inline constexpr std::string_view kFatalEmptyEventScene = "NH1407";
 inline constexpr std::string_view kWarnNullEventValue = "NH1408";
 inline constexpr std::string_view kFatalEventFormatUnknown = "NH1409";
 inline constexpr std::string_view kFatalEventJson = "NH1410";
+inline constexpr std::string_view kFatalEventRecord = "NH1411";
+inline constexpr std::string_view kFatalEventRecordVersion = "NH1412";
+inline constexpr std::string_view kFatalEventRecording = "NH1413";
 
 } // namespace nodehammer::codes

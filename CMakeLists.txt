@@ -497,6 +497,7 @@ if(NOT EMSCRIPTEN)
         # Packing mounts a FilesystemProjectFs, so it is gated here rather than
         # beside the ZipWorkingSet it builds -- that half *is* cross-platform.
         src/project/pack.cpp
+        src/cli/cmd_events.cpp
         src/cli/cmd_project.cpp
         # `viewer serve` itself. Excluded here rather than #ifdef'd inside:
         # every line of it calls something in the three files above, so a wasm

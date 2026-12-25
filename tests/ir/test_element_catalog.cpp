@@ -3,6 +3,8 @@
 #include <ir/semantic/element_catalog.hpp>
 #include <ir/semantic/flatbuffer.hpp>
 #include <ir/semantic/occurrence_tree.hpp>
+#include <nodehammer/nhb.hpp>
+#include <shared_generated.h>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -102,4 +104,78 @@ TEST_CASE("ElementCatalog resolves barrel and endcap sensors in the uncut ODD so
     const auto &trd = std::get<TrdShape>(scene->shapes.at(endcap->shape).data);
     CHECK(trd.dx1 == Catch::Approx(0.85));
     CHECK(trd.dx2 == Catch::Approx(1.45));
+}
+
+TEST_CASE("NHB detector bindings preserve source ordinals, aliases and exact IDs",
+          "[ir][elements][serialization]") {
+    using namespace nodehammer;
+    constexpr auto last = std::numeric_limits<std::uint64_t>::max();
+    const auto bare = sceneToBytes(*repeated(64));
+    const auto handle = fromNhb(bare).scene;
+    CHECK(detectorCatalog(handle).elements.empty());
+    CHECK_THROWS_AS(detectorRevision(bare), Error);
+    auto tagged = withDetectorCatalog(handle, {.worldUnitsPerMillimeter = 0.1,
+                                               .alignment = "alignment-42",
+                                               .elements = {{"pixel", 0, last - 1},
+                                                            {"pixel", last, 0},
+                                                            {"strip", last, 1},
+                                                            {"pixel", 17, last - 1}}});
+    const auto raw = toNhb(tagged);
+    CHECK(shared_fbs::GetSharedGeometry(raw.data())->required_features() == 4);
+    CHECK(toNhb(handle) == bare);
+    CHECK(toNhb(withDetectorCatalog(tagged, {})) == bare);
+    const auto compressed = toNhbZstd(tagged);
+    CHECK(detectorRevision(raw) == detectorRevision(compressed));
+    CHECK(detectorRevision(raw) == detectorRevision(toNhbZstd(tagged, 8)));
+    const auto imported = fromNhb(compressed).scene;
+    REQUIRE(toNhb(imported) == raw);
+    auto catalog = detectorCatalog(imported);
+    CHECK(catalog.worldUnitsPerMillimeter == 0.1);
+    CHECK(catalog.alignment == "alignment-42");
+    REQUIRE(catalog.elements.size() == 4);
+    CHECK(catalog.elements.front().readout == "pixel");
+    CHECK(catalog.elements.front().id == 0);
+    CHECK(catalog.elements.front().ordinal == last - 1);
+    const ElementCatalog lookup{std::make_shared<Scene>(sceneFromBytes(compressed))};
+    REQUIRE(lookup.resolve({"pixel", 0}));
+    CHECK(lookup.resolve({"pixel", 0})->ordinal == last - 1);
+    CHECK(lookup.resolve({"pixel", 17})->ordinal == last - 1);
+    CHECK(lookup.resolve({"pixel", last})->ordinal == 0);
+    CHECK(lookup.resolve({"strip", last})->ordinal == 1);
+    CHECK_FALSE(lookup.resolve({"pixel", 1}));
+    catalog.alignment = "alignment-43";
+    CHECK(detectorRevision(toNhb(withDetectorCatalog(handle, catalog))) != detectorRevision(raw));
+}
+
+TEST_CASE("NHB detector annotations reject invalid scales and keys at the SDK boundary",
+          "[ir][elements][serialization]") {
+    using namespace nodehammer;
+    const auto handle = fromNhb(sceneToBytes(*repeated(2))).scene;
+    DetectorCatalog catalog{.elements = {{"p", 8, 0}}};
+    SECTION("empty readout") { catalog.elements.front().readout.clear(); }
+    SECTION("ordinal at occurrence count") { catalog.elements.front().ordinal = 3; }
+    SECTION("ambiguous ID") { catalog.elements.push_back({"p", 8, 2}); }
+    SECTION("zero scale") { catalog.worldUnitsPerMillimeter = 0.; }
+    SECTION("nonfinite scale") {
+        catalog.worldUnitsPerMillimeter = std::numeric_limits<double>::quiet_NaN();
+    }
+    CHECK_THROWS_AS(withDetectorCatalog(handle, catalog), Error);
+}
+
+TEST_CASE("NHS9 checks malformed ordinal gaps at the full uint64 boundary",
+          "[ir][elements][serialization]") {
+    constexpr auto last = std::numeric_limits<std::uint64_t>::max() - 1;
+    auto scene = repeated(64);
+    scene->detector.emplace().readouts["R"] = {{0, last}, {1, last}};
+    auto bytes = sceneToBytes(*scene);
+    const auto *root = nodehammer::shared_fbs::GetSharedGeometry(bytes.data());
+    auto *gaps = const_cast<flatbuffers::Vector<std::uint8_t> *>(
+        root->detector()->readouts()->Get(0)->ordinal_gaps());
+    REQUIRE(gaps->size() == 11);
+    SECTION("gap overflows uint64") { gaps->Mutate(9, 2); }
+    SECTION("sum overflows uint64") { gaps->Mutate(10, 2); }
+    SECTION("non-minimal gap") { gaps->Mutate(9, 0); }
+    SECTION("truncated gap") { gaps->Mutate(10, 128); }
+    SECTION("trailing bytes") { gaps->Mutate(0, 1); }
+    CHECK_THROWS(sceneFromBytes(bytes));
 }

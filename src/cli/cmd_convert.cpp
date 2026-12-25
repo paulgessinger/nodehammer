@@ -26,6 +26,7 @@
 #include <string>
 #include <tessellation/tessellation_pass.hpp>
 #include <tessellation/wedge_cut.hpp>
+#include <utility>
 
 using nodehammer::cli::printDiags;
 
@@ -303,7 +304,20 @@ void registerCmdConvert(CLI::App &app, const CliOptions &options, ir::ImporterRe
                     wcp.margin = wcMarginOpt->as<double>();
                 }
                 const auto wcStats = nodehammer::tessellation::applyWedgeCut(physical, wcp);
-                importResult.scene = nodehammer::ir::semantic::fromExpanded(physical);
+                auto cut = nodehammer::ir::semantic::fromExpanded(physical);
+                // Expansion preserves daughter order, but the physical scene
+                // does not carry the detector catalog through the round trip.
+                if (wcStats.pruned == 0) {
+                    cut.detector = std::move(importResult.scene.detector);
+                } else if (importResult.scene.detector) {
+                    DiagnosticList diags;
+                    diags.warn(codes::kWarnDetectorCatalogDropped,
+                               "Dropped detector catalog because the wedge cut removed placements "
+                               "and changed source ordinals");
+                    printDiags(diags);
+                    demandClean(diags, "wedge cut");
+                }
+                importResult.scene = std::move(cut);
                 say("Wedge cut [{:.1f}°,{:.1f}°]: {} cut ({} unique meshes), {} emptied, {} "
                     "kept, {} skipped, {} pruned",
                     wcp.startDeg, wcp.endDeg, wcStats.cut, wcStats.cutUnique, wcStats.emptied,

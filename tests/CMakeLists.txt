@@ -1,5 +1,7 @@
 add_executable(nodehammer_tests
     test_main.cpp
+    event/test_event_record.cpp
+    event/test_event_recording.cpp
     geometry/test_approximation.cpp
     geometry/test_drift_chamber.cpp
     geometry/test_subtract_daughters.cpp
@@ -83,6 +85,7 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(nodehammer_tests PRIVATE httplib::httplib)
 
     target_sources(nodehammer_tests PRIVATE
+        cli/test_cli_events.cpp
         viewer/test_event_producer.cpp
         web/test_event_server.cpp
         web/test_event_routes.cpp

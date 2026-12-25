@@ -11,6 +11,8 @@ set(NH_CONNECTOR_HEADERS
     include/nodehammer/edm4hep_json.hpp
     include/nodehammer/event_builder.hpp
     include/nodehammer/event_scene.hpp
+    include/nodehammer/event_record.hpp
+    include/nodehammer/event_recording.hpp
     include/nodehammer/phoenix_json.hpp
     include/nodehammer/visibility.hpp
     include/nodehammer/semantic_scene.hpp
@@ -37,6 +39,8 @@ set(NH_EVENT_SOURCES
     src/event/edm4hep_json.cpp
     src/event/event_builder.cpp
     src/event/event_json.cpp
+    src/event/event_record.cpp
+    src/event/event_recording.cpp
     src/event/phoenix_json.cpp)
 set(NH_CONNECTOR_SOURCES
     src/version.cpp

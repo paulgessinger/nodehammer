@@ -252,6 +252,60 @@ TEST_CASE("BuildPipeline: a fatal prep failure arrives as a value", "[build_pipe
     REQUIRE(nodehammer::hasErrors(r.failure->observed()));
 }
 
+TEST_CASE("BuildPipeline: rendering simplifications leave detector ordinals on the source",
+          "[build_pipeline]") {
+    auto source = std::make_shared<semantic::Scene>(
+        semantic::fromExpanded(SyntheticSceneBuilder::buildNestedBoxes()));
+    source->detector.emplace().readouts["inner"] = {{42, 1}};
+    NHConfig cfg;
+    SECTION("selection") {
+        cfg.selection.push_back(
+            {SelectionAction::DropIf, {}, PredicateExpr{NameGlobPredicate{"inner"}}});
+    }
+    SECTION("convex hull") {
+        Rule rule;
+        rule.geometry = Rule::Geometry{"convex_hull", std::nullopt};
+        cfg.rules.push_back(rule);
+    }
+    const auto prep = prepareSceneForTessellationFromInputs(cfg, *source);
+    CHECK(prep.scene.validate() == 1);
+    CHECK_FALSE(prep.scene.detector);
+    CHECK(std::ranges::none_of(
+        prep.diags, [](const auto &d) { return d.code == codes::kWarnDetectorCatalogDropped; }));
+    BuildPipeline pipe;
+    pipe.start(std::make_shared<const NHConfig>(cfg), source);
+    while (!pipe.advance(kSpin)) {
+    }
+    const auto result = pipe.take();
+    CHECK_FALSE(result.failure);
+    REQUIRE(result.scene);
+    CHECK(source->validate() == 2);
+    REQUIRE(source->detector);
+    CHECK(source->detector->readouts.at("inner").front().ordinal == 1);
+}
+
+TEST_CASE("BuildPipeline: standard validation exceptions become worker failures",
+          "[build_pipeline]") {
+    auto source = semantic::fromExpanded(SyntheticSceneBuilder::buildSingleBox());
+    source.root.logVolId = semantic::LogVolId{999};
+    NHConfig cfg;
+    cfg.deduplicateShapes = false;
+    SECTION("during selection") { cfg.selection.emplace_back(); }
+    SECTION("during tessellation initialization") {}
+    BuildPipeline pipe;
+    pipe.start(std::make_shared<const NHConfig>(cfg),
+               std::make_shared<const semantic::Scene>(std::move(source)));
+    while (!pipe.advance(kSpin)) {
+    }
+    CHECK(pipe.phase() == BuildPipeline::Phase::Done);
+    const auto result = pipe.take();
+    CHECK_FALSE(result.scene);
+    REQUIRE(result.failure);
+    CHECK(result.failure->code() == codes::kFatalComputeWorker);
+    CHECK(std::string_view{result.failure->what()}.find("root volume missing") !=
+          std::string_view::npos);
+}
+
 TEST_CASE("BuildPipeline: degenerate and absent wedge skip Cutting", "[build_pipeline]") {
     const ir::expanded::Scene scene = SyntheticSceneBuilder::buildNestedBoxes();
     const ir::render::Scene reference = referenceBuild(scene, std::nullopt);

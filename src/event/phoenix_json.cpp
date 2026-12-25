@@ -704,6 +704,9 @@ std::string toPhoenixJson(std::span<const EventScene> events, PhoenixUnits units
             }
             const auto &scene = EventAccess::get(event);
             writer.path = scene.key;
+            if (scene.detectorRevision) {
+                writer.fail("Cannot export a detector revision as Phoenix JSON");
+            }
             if (!scene.sourceCollections.empty() || !scene.caloContributions.empty() ||
                 scene.timeStamp || !scene.headerAttributes.empty() ||
                 !scene.reconstructedParticles.empty() || !scene.mcParticles.empty()) {
