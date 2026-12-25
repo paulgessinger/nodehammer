@@ -360,12 +360,17 @@ Open **View > Render Quality > progressive AA** to smooth thin detector layers
 and edges. The viewer saves the sample count. Start with **8** (the default),
 try **16–32** for dense geometry, or set **1** to turn it off.
 
-While you move, the viewer renders one sample per frame. After the view has
-been still for 0.2 seconds, it averages one new sample per frame and keeps
-the finished image until the view changes. Higher counts take longer to
-finish and use the same amount of GPU memory. FXAA works independently.
-Debug views and benchmarks bypass progressive AA. PNG exports use their own
-supersampling settings.
+While you move, the viewer renders one sample per frame. After 0.2 seconds
+of stillness, the default setting redraws the scene **eight times**, once
+per frame. The viewer averages those new samples and keeps the result until
+the view changes. Higher counts take longer and use the same amount of GPU
+memory. Samples span one scene pixel below 1× render scale and one output
+pixel at 1× and above.
+
+If enabled, FXAA runs normally during navigation and when progressive AA is
+off. For stills, the viewer halves FXAA subpixel blending at 2–3 samples and
+skips FXAA at 4 or more to keep fine details sharp. Debug views and benchmarks
+bypass progressive AA. PNG exports use their own antialiasing settings.
 
 ### Calorimeter reflections
 
