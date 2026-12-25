@@ -314,6 +314,7 @@ struct App::Impl {
     // swapchain pass that hosts the UI draw, so it runs at the top of onFrame).
     IblSettings ibl_settings{};
     IblBaker ibl_baker_;
+    SkyModel installed_sky_model{SkyModel::Nishita};
 
     // CPU-side build orchestration: the BuildSession (walk → parse → import),
     // the off-loop SceneBuildJob (validate → select → dedup → wedge →
@@ -775,6 +776,7 @@ void App::Impl::onInit() {
         const auto baked = bakeIblGpu(settings);
         scene_renderer.installIbl(baked);
         cut_renderer.installIbl(baked);
+        installed_sky_model = settings.sky_model;
         ++scene_revision_;
         const auto elapsed_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bake_start)
@@ -1628,6 +1630,9 @@ void App::Impl::render() {
     if (exporting_frame) {
         quality = exporter_.quality();
     }
+    // Keep shading, AO and the backdrop in sync with the installed cubemaps
+    // while the baker waits for a new sky selection to settle.
+    quality.sky_model = installed_sky_model;
     const bool dark_event = events.current.source.valid() && events.dark_background;
     if (dark_event) {
         quality.enable_background = false;
@@ -1825,6 +1830,17 @@ void App::Impl::render() {
     gpu_pass_timer_.beginFrame();
 
     if (frame.render_scene) {
+        // Only the visible renderer needs shadow maps as we switch between
+        // the live cut preview and the baked geometry.
+        SceneRenderer &renderer = cut_ready ? cut_renderer : scene_renderer;
+        const bool draw_detector = scene && scene_uploaded && events.show_detector;
+        if (active_renderer && (active_renderer != &renderer || !draw_detector)) {
+            active_renderer->clearShadows();
+        }
+        if (draw_detector) {
+            renderer.prepareLighting(cfg, quality, cut_ready);
+        }
+
         // Pass 1 — scene into offscreen color + depth. Depth-clear convention
         // is backend-conditional (see useReversedZ): 0.0 paired with
         // GREATER_EQUAL on `[0,1]` clip-depth backends, 1.0 paired with
@@ -1845,11 +1861,8 @@ void App::Impl::render() {
         scene_pass.action.depth.store_action = SG_STOREACTION_STORE;
         scene_pass.attachments = scene_rt.passAttachments();
         scene_pass.label = "scene_pass";
-        // This is the frame's first sg_begin_pass, where sokol's Metal backend waits
-        // on the in-flight-frames semaphore (SG_NUM_INFLIGHT_FRAMES=2) until the GPU
-        // drains an older frame. When the GPU is the bottleneck the CPU blocks here,
-        // so this is GPU backpressure — not command encoding — even though it lands
-        // inside encode_ms. Time it separately so the panel attributes it honestly.
+        // Metal waits for an in-flight frame to drain at the first sg_begin_pass.
+        // Usually that's here. On a shadow rebuild the shadow pass waits instead.
         const uint64_t gpu_wait_start = stm_now();
         sg_begin_pass(&scene_pass);
         gpu_wait_ms = stm_sec(stm_diff(stm_now(), gpu_wait_start)) * 1000.0;
@@ -1861,7 +1874,6 @@ void App::Impl::render() {
             // otherwise (cut disabled, mid-drag, or a rebuild in flight) we show the
             // base scene with the live shader cut. The two cut methods are never
             // active together, which is what avoids the discard-vs-cut-face z-fight.
-            SceneRenderer &renderer = cut_ready ? cut_renderer : scene_renderer;
             active_renderer = &renderer;
             last_shown_cut = cut_ready;
 
@@ -1904,7 +1916,7 @@ void App::Impl::render() {
             // AO is not consumed in the scene shader — it's applied in the
             // composite pass, current-frame (see the AO pass below + composite).
             const uint64_t scene_submit_start = stm_now();
-            if (events.show_detector) {
+            if (draw_detector) {
                 renderer.render(camera, proj, scene_rt.width, scene_rt.height, flags);
             }
             scene_submit_ms = stm_sec(stm_diff(stm_now(), scene_submit_start)) * 1000.0;
@@ -2885,6 +2897,7 @@ void App::Impl::onFrame() {
     // fine — sokol guarantees images written by an earlier pass are sampleable
     // in a later pass within the same frame. The GPU bake + install + toast is
     // wired into ibl_baker_ in onInit().
+    ibl_settings.sky_model = quality.sky_model;
     ibl_baker_.poll(ibl_settings, std::chrono::steady_clock::now());
 
     // Drive the CPU build orchestration: the in-flight tessellation job, the

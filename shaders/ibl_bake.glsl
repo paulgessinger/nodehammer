@@ -37,7 +37,7 @@ layout(binding=0) uniform ibl_settings {
     vec4 sun_dir;            // xyz=toward-sun direction, w=sun_intensity
     vec4 sun_color;          // rgb=color, w=sharpness (gradient model)
     vec4 ground_albedo;      // rgb=planet surface reflectance (Nishita)
-    vec4 sky_params;         // x=turbidity, y=sky_model (0=Gradient, 1=Nishita)
+    vec4 sky_params;         // x=turbidity, y=sky_model (0=Gradient, 1=Nishita, 2=Studio)
 };
 @end
 
@@ -211,12 +211,52 @@ vec3 skyNishita(vec3 dir) {
     return max(colour, vec3(0.0)) * sun_dir.w;
 }
 
+// Project a ray onto the front of a softbox. Extents are half-widths
+// at unit distance. All panel parameters are constant during the bake.
+// The scene shader rotates the cubemap lookups as the user steers the rig.
+float panel(vec3 r, vec3 center, vec3 side, vec2 extent, float edge) {
+    vec3 n = normalize(center);
+    vec3 t = normalize(cross(side, n));
+    float z = dot(r, n);
+    vec2 a = abs(vec2(dot(r, t), dot(r, cross(n, t)))) / max(0.001, z);
+    vec2 w = 1.0 - smoothstep(extent * (1.0 - edge), extent * (1.0 + edge), a);
+    return z > 0.0 ? w.x * w.y : 0.0;
+}
+
+vec3 studioEnvironment(vec3 r) {
+    vec3 c = vec3(0.085, 0.105, 0.14) * (1.1 + 0.75 * r.y);
+    // Warm main panel through the open quadrant.
+    c += vec3(3.4, 2.8, 2.1) *
+         panel(r, vec3(0.69, 1.0, 0.14), vec3(0, 0, 1), vec2(0.34, 1.15), 0.38);
+    // Cool overhead strip and a narrow kicker.
+    c += vec3(3.0, 4.6, 6.6) *
+         panel(r, vec3(-0.74, 0.6, -0.35), vec3(0, 0, 1), vec2(0.28, 1.8), 0.35);
+    c += vec3(5.2, 5.6, 6.0) *
+         panel(r, vec3(1.0, -0.18, -0.6), vec3(0, 0, 1), vec2(0.115, 1.2), 0.36);
+    // Broad return behind the endcaps and vertical cards for the disks.
+    c += vec3(0.8, 1.05, 1.6) *
+         panel(r, vec3(-0.62, -0.55, 0.47), vec3(0.4, 1.0, 0.0), vec2(0.30, 1.3), 0.74);
+    c += vec3(0.9, 1.6, 2.7) *
+         panel(r, vec3(-1.0, -0.48, 0.08), vec3(0.12, 1.0, 0.04), vec2(0.2, 0.74), 0.36);
+    c += vec3(1.9, 1.8, 1.66) *
+         panel(r, vec3(0.07, -0.32, -1), vec3(0.8, 0.7, 0.0), vec2(0.28, 1.05), 0.76);
+    c += vec3(0.42, 0.64, 1.05) *
+         panel(r, vec3(0.25, -0.98, 0.06), vec3(0, 0, 1), vec2(0.4, 2.0), 0.36);
+    c += vec3(2.4, 1.38, 0.76) *
+         panel(r, vec3(-0.25, -0.46, 0.94), vec3(0.5, 1.0, 0.04), vec2(0.105, 0.78), 0.75);
+    c += vec3(0.85, 0.92, 1.05) *
+         panel(r, vec3(-0.73, 0.12, -0.8), vec3(0.06, 1.0, 0.04), vec2(0.27, 0.76), 0.75);
+    return c;
+}
+
 vec3 sky(vec3 dir_in) {
     vec3 dir = normalize(dir_in);
     // Single exit with an initialized local: the multi-return form makes the
     // HLSL/FXC back-end flag the return value as possibly uninitialized (X4000).
     vec3 result = skyGradient(dir);
-    if (sky_params.y > 0.5) {
+    if (sky_params.y > 1.5) {
+        result = studioEnvironment(dir);
+    } else if (sky_params.y > 0.5) {
         result = skyNishita(dir);
     }
     return result;

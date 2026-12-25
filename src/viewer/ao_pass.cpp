@@ -185,8 +185,12 @@ void AoPass::draw(const SceneRenderTarget &scene_rt, const Camera &camera, uint3
 
     const float inv_w = 1.0f / static_cast<float>(target_w);
     const float inv_h = 1.0f / static_cast<float>(target_h);
-    params.ao_params[0] = quality.ao_intensity;
-    params.ao_params[1] = quality.ao_radius;
+    // Studio uses a fraction of the view height so contact shading follows
+    // the detector at any scale. The default radius spans 4.2% of the view.
+    constexpr float kStudioRadiusScale = 0.042f / RenderQualitySettings{}.ao_radius;
+    const bool studio = quality.sky_model == SkyModel::Studio;
+    params.ao_params[0] = studio ? quality.ao_intensity * 1.44f : quality.ao_intensity;
+    params.ao_params[1] = studio ? quality.ao_radius * kStudioRadiusScale : quality.ao_radius;
     params.ao_params[2] = inv_w;
     params.ao_params[3] = inv_h;
 
@@ -226,7 +230,7 @@ void AoPass::draw(const SceneRenderTarget &scene_rt, const Camera &camera, uint3
     params.frame_params[0] = sg_query_features().origin_top_left ? 1.0f : 0.0f;
     params.frame_params[1] = is_perspective ? 1.0f : 0.0f;
     params.frame_params[2] = quality.ao_thickness;
-    params.frame_params[3] = 0.0f;
+    params.frame_params[3] = studio ? 1.0f : 0.0f;
 
     sg_range u{&params, sizeof(params)};
     sg_apply_uniforms(UB_ao_ao_params_block, &u);
