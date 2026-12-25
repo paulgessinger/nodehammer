@@ -1,0 +1,141 @@
+#include <viewer/event_outlines.hpp>
+#include <viewer/event_source.hpp>
+
+#include <ir/semantic/flatbuffer.hpp>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <filesystem>
+
+using namespace nodehammer;
+using namespace nodehammer::ir::semantic;
+using namespace nodehammer::viewer;
+
+namespace {
+std::shared_ptr<Scene> sensor() {
+    auto scene = std::make_shared<Scene>();
+    const ShapeId shape{1};
+    const MaterialId material{1};
+    const LogVolId volume{1};
+    scene->root = {"sensor", volume, glm::dmat4{1}};
+    scene->shapes.emplace(shape, Shape{shape, BoxShape{1., 2., 0.01}});
+    scene->materials.emplace(material, SourceMaterial{material, "Silicon", std::nullopt, 2.33});
+    scene->logVols.emplace(volume, LogicalVolume{volume, "sensor", shape, material});
+    return scene;
+}
+} // namespace
+
+TEST_CASE("Event outlines share ODD sensor meshes across hits, placements and events") {
+    const auto path = std::filesystem::path{NODEHAMMER_FIXTURES_DIR}.parent_path() / "odd.nhb.zst";
+    EventView view;
+    view.source = demoEvents();
+    const auto binding = view.source.detector;
+    REQUIRE(binding);
+    CHECK(binding->matches(0x1dc9407b4584e87aULL, 0.1f));
+    CHECK_FALSE(binding->matches(0x1dc9407b4584e87aULL, 1.f));
+    CHECK_FALSE(binding->matches(0x1dc9407b4584e87bULL, 0.1f));
+    EventOutlines outlines{
+        ElementCatalog{std::make_shared<Scene>(readFlatbuffer(path)), binding->bindings}};
+    view.current = view.prepare(2, {.world_scale = binding->world_scale});
+    auto &data = view.current;
+    REQUIRE(data.has_elements);
+    REQUIRE(data.layers.size() == 3);
+    CHECK(data.layers.at(0).rows == 3);
+    CHECK(data.layers.at(0).drawable_rows == 2);
+    CHECK(data.layers.at(1).drawable_rows == 2);
+    CHECK(eventRowLabel(data, {2, 0}) == "[0]  1 state");
+    outlines.prepare(data);
+    REQUIRE(outlines.unresolved() == 0);
+    REQUIRE(outlines.size() == 5);
+    REQUIRE(outlines.meshes().size() == 2);
+    const auto visible = outlines.visible(data);
+    REQUIRE(visible.size() == 5);
+    CHECK(visible.at(0).mesh == visible.at(1).mesh);
+    CHECK(visible.at(0).mesh != visible.at(2).mesh);
+    CHECK(visible.at(0).world[3].z == Catch::Approx(-47.125));
+    CHECK(visible.at(1).world[3].z == Catch::Approx(-39.875));
+    // The ID-only barrel row contributes an entire module to framing.
+    CHECK(outlines.max().z == Catch::Approx(-36.275));
+    CHECK(outlines.min().z < -61.f);
+    for (std::size_t row : {0u, 1u, 2u}) {
+        view.select(EventSelection{0, row});
+        const auto picked = outlines.visible(data);
+        CHECK(std::ranges::count(picked, true, &OutlineInstance::selected) == 1);
+        CHECK(picked.at(row == 2 ? 1 : 0).selected);
+    }
+    view.select(EventSelection{2, 0});
+    const auto linked = outlines.visible(data);
+    CHECK(std::ranges::count(linked, true, &OutlineInstance::selected) == 2);
+    CHECK(linked.at(0).selected); // Track state -> hit.
+    CHECK(linked.at(2).selected); // Direct track -> hit.
+    data.layers.at(0).visible = false;
+    const auto filtered = outlines.visible(data);
+    CHECK(filtered.size() == 3);
+    CHECK(std::ranges::count(filtered, true, &OutlineInstance::selected) == 1);
+    const auto *edges = outlines.meshes().front().edges.data();
+    view.current = view.prepare(1, {});
+    outlines.prepare(data);
+    CHECK(outlines.visible(data).empty());
+    view.current = view.prepare(2, {.world_scale = binding->world_scale});
+    outlines.prepare(data);
+    CHECK(outlines.visible(data).size() == 3);
+    CHECK(outlines.meshes().front().edges.data() == edges);
+}
+
+TEST_CASE("Event outlines keep aliases together and report distinct unresolved keys") {
+    EventBuilder event{"aliases"};
+    event.hits("H").add({.element = DetectorElementKey{"A", 0}});
+    event.hits("I").add({.element = DetectorElementKey{"B", 0}});
+    const auto other = event.hits("Other");
+    other.add({.position = Vec3{1., 2., 3.}, .element = DetectorElementKey{"Missing", 5}});
+    other.add({.element = DetectorElementKey{"Missing", 5}});
+    auto data = prepareEvent(event.finish());
+    EventOutlines outlines{ElementCatalog{sensor(), {{{"A", 0}, 0}, {{"B", 0}, 0}}}};
+    outlines.prepare(data);
+    CHECK(outlines.unresolved() == 1);
+    CHECK(data.instance_count == 1);
+    CHECK(outlines.visible(data).size() == 1);
+    data.layers.at(0).visible = false;
+    CHECK(outlines.visible(data).size() == 1);
+    data.layers.at(1).visible = false;
+    CHECK(outlines.visible(data).empty());
+    outlines.prepare({});
+    CHECK(outlines.size() == 0);
+    CHECK(outlines.unresolved() == 0);
+}
+
+TEST_CASE("Event outlines honor signed cuts on ID-only cells linked to a cluster") {
+    EventBuilder event{"ECAL"};
+    const auto cell =
+        event.caloCells("Cells").add({.energy = -2., .element = DetectorElementKey{"E", 1}});
+    event.caloClusters("Clusters").add({.energy = 5.}).addCell(cell);
+    auto data = prepareEvent(event.finish());
+    CHECK(data.instance_count == 0);
+    EventOutlines outlines{ElementCatalog{sensor(), {{{"E", 1}, 0}}}};
+    outlines.prepare(data);
+    data.layers.at(0).energy_cut = 2.f;
+    data.selection = EventSelection{1, 0};
+    const auto instances = outlines.visible(data);
+    REQUIRE(instances.size() == 1);
+    CHECK(instances.front().selected);
+    data.layers.at(0).energy_cut = 2.1f;
+    CHECK_FALSE(eventRowVisible(data, {0, 0}));
+    CHECK(outlines.visible(data).empty());
+}
+
+TEST_CASE("Event outlines accept a hole without inventing a measurement") {
+    EventBuilder event{"hole"};
+    const auto track = event.tracks("Tracks").add();
+    track.addState({.flags = {.hole = true}, .element = DetectorElementKey{"P", 27}});
+    auto data = prepareEvent(event.finish());
+    CHECK(data.instance_count == 0);
+    REQUIRE(data.has_elements);
+    EventOutlines outlines{ElementCatalog{sensor(), {{{"P", 27}, 0}}}};
+    outlines.prepare(data);
+    data.selection = EventSelection{0, 0};
+    const auto instances = outlines.visible(data);
+    REQUIRE(instances.size() == 1);
+    CHECK(instances.front().selected);
+}

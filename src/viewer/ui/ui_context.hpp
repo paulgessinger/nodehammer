@@ -61,10 +61,12 @@ struct UiActions {
     /// Publish the current project as a self-contained web package (web only).
     std::function<void()> publish_package;
     std::function<void()> frame_scene;
-    std::function<void()> demo_events, clear_events, frame_event, event_changed;
+    std::function<void()> demo_events, clear_events, frame_event;
+    std::function<void()> event_style_changed, event_visibility_changed;
     std::function<void()> clear_event_selection;
     std::function<void(std::string_view, std::string_view, double)> open_events;
     std::function<void(std::size_t, float)> select_event;
+    std::function<void(std::size_t, std::size_t)> select_event_row;
     std::function<void()> close_project;
     std::function<void()> rescan_project;
     std::function<void()> rebake_ibl;

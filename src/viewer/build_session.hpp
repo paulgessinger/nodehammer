@@ -43,6 +43,9 @@ struct BuildSessionInputs {
     /// backend swap that resolves byte-identical content, like promoting a
     /// project to an archive). Zero only for an empty input set.
     std::uint64_t input_hash{0};
+    /// FNV-1a over the project geometry bytes alone, including any compression.
+    /// A local fixture check, independent of filenames and rendering config.
+    std::uint64_t geometry_hash{0};
 };
 
 /// Derives a build's inputs from a `ProjectFs`. On each `refresh()`, if

@@ -7,6 +7,7 @@
 #include <nodehammer/event_scene.hpp>
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,9 +16,12 @@
 
 namespace nodehammer::viewer {
 
+struct EventDetector;
+
 struct EventSource {
     std::vector<EventScene> events;
     DiagnosticList diags;
+    std::shared_ptr<const EventDetector> detector{};
 };
 
 /// Only the selected event has display geometry. Copying a source handle
@@ -28,6 +32,9 @@ struct EventView {
     std::size_t index{};
     bool show_detector{true};
     bool dark_background{true};
+    bool show_outlines{true};
+    std::size_t visible_outlines{};
+    std::string outline_note;
     EventFields fields;
 
     /// Format metadata only when the selection changes.
@@ -50,7 +57,7 @@ struct EventView {
 [[nodiscard]] EventSource loadEvents(std::string_view json, std::string_view format,
                                      double energy_scale = 1.0);
 
-/// Two synthetic collisions at the nominal ODD tracker and ECal radii.
+/// Two synthetic collisions and a close-up of ODD sensor associations.
 [[nodiscard]] EventSource demoEvents();
 
 } // namespace nodehammer::viewer

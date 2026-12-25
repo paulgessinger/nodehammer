@@ -21,6 +21,7 @@
 #include <G4PolyhedraHistorical.hh>
 #include <G4Polyhedron.hh>
 #include <G4ReflectedSolid.hh>
+#include <G4ReflectionFactory.hh>
 #include <G4SolidStore.hh>
 #include <G4StateManager.hh>
 #include <G4SystemOfUnits.hh>
@@ -94,6 +95,19 @@ template <typename Store> struct NewGeometry {
             if (!previous.contains(*it))
                 delete *it;
     }
+};
+
+// Deleting a logical volume leaves both pointers in Geant4's reflection maps.
+// The factory can only clear all pairs, so never share it with a host's geometry.
+struct ReflectionScope {
+    G4ReflectionFactory *factory = G4ReflectionFactory::Instance();
+    ReflectionScope() {
+        if (!factory->GetReflectedVolumesMap().empty()) {
+            throw Error{codes::kFatalGdmlImport,
+                        "Geant4 already has reflected volumes. Import GDML in a separate process."};
+        }
+    }
+    ~ReflectionScope() { factory->Clean(); }
 };
 
 // GDML resolves material/element/isotope references through global name lookup,
@@ -345,10 +359,11 @@ ImportResult GdmlImporter::import(const std::filesystem::path &path) const {
                     std::format("GDML file not found: {}", path.string()), path.string()};
     Builder builder;
     BackendScope backend(builder.result.diags);
-    // Destruction order: parser, placements, volumes, solids; never global Clean().
+    // Drop reflection mappings before freeing the logical volumes they reference.
     NewGeometry<G4SolidStore> solids;
     NewGeometry<G4LogicalVolumeStore> volumes;
     NewGeometry<G4PhysicalVolumeStore> placements;
+    ReflectionScope reflections;
     try {
         G4GDMLParser parser;
         parser.SetStripFlag(false);

@@ -2,6 +2,7 @@
 
 #include "event/event_data.hpp"
 
+#include <cmath>
 #include <format>
 #include <string_view>
 #include <type_traits>
@@ -55,6 +56,57 @@ template <class T> std::string target(const EventRef<T> &ref) {
                        ref.unresolvedCollectionId ? std::format("#{}", *ref.unresolvedCollectionId)
                                                   : ref.collection,
                        ref.row);
+}
+
+std::string summary(const EventHit &hit) {
+    if (hit.element) {
+        return std::format("Element {}", hit.element->id);
+    }
+    if (const auto *position = std::get_if<Vec3>(&hit.shape)) {
+        return xyz(*position);
+    }
+    if (const auto *box = std::get_if<EventBox>(&hit.shape)) {
+        return xyz(box->center);
+    }
+    return "Segment";
+}
+
+std::string summary(const EventTrack &track) {
+    if (track.pt) {
+        return std::format("pT {:.4g} GeV/c", *track.pt);
+    }
+    if (track.states) {
+        return track.states->size() == 1 ? "1 state"
+                                         : std::format("{} states", track.states->size());
+    }
+    return track.trajectory.size() == 1
+               ? "1 trajectory point"
+               : std::format("{} trajectory points", track.trajectory.size());
+}
+
+std::string summary(const EventVertex &vertex) { return xyz(vertex.position); }
+
+std::string summary(const EventMissingEnergy &met) {
+    return std::format("({:.4g}, {:.4g}) GeV", met.etx, met.ety);
+}
+
+template <class T> std::string summary(const T &row) {
+    if constexpr (requires { row.pdg; }) {
+        if (row.pdg) {
+            return std::format("PDG {}", *row.pdg);
+        }
+    }
+    if constexpr (requires { row.energy; }) {
+        if (const std::optional<double> energy = row.energy) {
+            return std::format("{:.4g} GeV", *energy);
+        }
+    }
+    if constexpr (requires { row.pt; }) {
+        if (row.pt) {
+            return std::format("pT {:.4g} GeV/c", *row.pt);
+        }
+    }
+    return {};
 }
 
 struct Inspector {
@@ -143,6 +195,11 @@ struct Inspector {
                 if (state.hit) {
                     fields.emplace_back(prefix + "hit", target(*state.hit));
                 }
+                if (state.element) {
+                    fields.emplace_back(
+                        prefix + "element",
+                        std::format("{}[{}]", state.element->readout, state.element->id));
+                }
                 if (const auto *p = std::get_if<TrackParameters>(&state.parameters)) {
                     parameters(prefix, *p);
                 }
@@ -169,6 +226,69 @@ struct Inspector {
         number("Energy", jet.energy, " GeV");
         number("Transverse energy", jet.et, " GeV");
         number("Transverse momentum", jet.pt, " GeV/c");
+    }
+
+    void read(const EventCaloContribution &row) {
+        number("Energy", row.energy, " GeV");
+        number("Time", row.time, " ns");
+        number("Step length", row.stepLength, " mm");
+        if (row.pdg) {
+            fields.emplace_back("PDG", std::to_string(*row.pdg));
+        }
+        if (row.stepPosition) {
+            fields.emplace_back("Step position", xyz(*row.stepPosition));
+        }
+        if (row.particle) {
+            fields.emplace_back("MC particle", target(*row.particle));
+        }
+    }
+
+    void read(const EventMissingEnergy &row) {
+        number("ET x", row.etx, " GeV");
+        number("ET y", row.ety, " GeV");
+    }
+
+    void read(const EventParticle &row) {
+        number("Energy", row.energy, " GeV");
+        number("Transverse momentum", row.pt, " GeV/c");
+        number("Eta", row.eta);
+        number("Phi", row.phi, " rad");
+        if (row.tracks) {
+            fields.emplace_back("Tracks", std::to_string(row.tracks->size()));
+        }
+        if (row.clusters) {
+            fields.emplace_back("Clusters", std::to_string(row.clusters->size()));
+        }
+    }
+
+    template <class T> void particle(const T &row) {
+        if (row.pdg) {
+            fields.emplace_back("PDG", std::to_string(*row.pdg));
+        }
+        number("Mass", row.mass, " GeV/c^2");
+        number("Charge", row.charge);
+        if (row.momentum) {
+            fields.emplace_back("Momentum", xyz(*row.momentum, " GeV/c"));
+        }
+    }
+
+    void read(const EventReconstructedParticle &row) {
+        particle(row);
+        number("Energy", row.energy, " GeV");
+        if (row.referencePoint) {
+            fields.emplace_back("Reference point", xyz(*row.referencePoint));
+        }
+    }
+
+    void read(const EventMCParticle &row) {
+        particle(row);
+        number("Time", row.time, " ns");
+        if (row.vertex) {
+            fields.emplace_back("Vertex", xyz(*row.vertex));
+        }
+        if (row.endpoint) {
+            fields.emplace_back("Endpoint", xyz(*row.endpoint));
+        }
     }
 
     template <class T> void read(const T &cell) {
@@ -214,25 +334,16 @@ struct Inspector {
     }
 };
 
-} // namespace
-
-EventFields inspectEvent(const EventRenderData &data, EventSelection selection) {
+template <class F> void visitRow(const EventRenderData &data, EventSelection selection, F visit) {
     if (!data.source.valid() || selection.layer >= data.layers.size()) {
-        return {};
+        return;
     }
     const auto &layer = data.layers[selection.layer];
     if (selection.row >= layer.rows) {
-        return {};
+        return;
     }
     const auto &event = EventAccess::get(data.source);
-    Inspector inspector;
-    const auto show = [&](const auto &rows) {
-        const auto &row = rows.at(selection.row);
-        inspector.read(row);
-        for (const auto &[name, value] : row.attributes) {
-            inspector.fields.emplace_back(name, preview(value));
-        }
-    };
+    const auto show = [&](const auto &rows) { visit(rows.at(selection.row)); };
     const auto index = layer.collection;
     switch (layer.kind) {
     case EventKind::Hit:
@@ -259,7 +370,70 @@ EventFields inspectEvent(const EventRenderData &data, EventSelection selection) 
     case EventKind::Jet:
         show(event.jets.at(index).rows);
         break;
+    case EventKind::CaloContribution:
+        show(event.caloContributions.at(index).rows);
+        break;
+    case EventKind::MissingEnergy:
+        show(event.missingEnergy.at(index).rows);
+        break;
+    case EventKind::Muon:
+        show(event.muons.at(index).rows);
+        break;
+    case EventKind::Electron:
+        show(event.electrons.at(index).rows);
+        break;
+    case EventKind::Photon:
+        show(event.photons.at(index).rows);
+        break;
+    case EventKind::ReconstructedParticle:
+        show(event.reconstructedParticles.at(index).rows);
+        break;
+    case EventKind::MCParticle:
+        show(event.mcParticles.at(index).rows);
+        break;
     }
+}
+
+} // namespace
+
+bool eventRowVisible(const EventRenderData &data, EventSelection selection) {
+    if (selection.layer >= data.layers.size()) {
+        return false;
+    }
+    const auto &layer = data.layers.at(selection.layer);
+    if (!layer.visible || selection.row >= layer.rows || !data.source.valid()) {
+        return false;
+    }
+    if (!layer.has_energy || layer.energy_cut <= 0.f) {
+        return true;
+    }
+    // Use source energy for rows without a tower. Match the GPU's float
+    // comparison at the cut, including negative and zero deposits.
+    float energy{};
+    visitRow(data, selection, [&](const auto &row) {
+        if constexpr (requires { row.energy; }) {
+            energy = static_cast<float>(std::optional<double>{row.energy}.value_or(0.));
+        }
+    });
+    return std::abs(energy) >= layer.energy_cut;
+}
+
+std::string eventRowLabel(const EventRenderData &data, EventSelection selection) {
+    std::string label;
+    visitRow(data, selection, [&](const auto &row) {
+        label = std::format("[{}]  {}", selection.row, summary(row));
+    });
+    return label;
+}
+
+EventFields inspectEvent(const EventRenderData &data, EventSelection selection) {
+    Inspector inspector;
+    visitRow(data, selection, [&](const auto &row) {
+        inspector.read(row);
+        for (const auto &[name, value] : row.attributes) {
+            inspector.fields.emplace_back(name, preview(value));
+        }
+    });
     return std::move(inspector.fields);
 }
 

@@ -19,9 +19,13 @@
     </xtru>
   </solids>
   <structure>
-    <volume name="child"><materialref ref="TestMaterial"/><solidref ref="childBox"/></volume>
     <volume name="boolean"><materialref ref="TestMaterial"/><solidref ref="cut"/></volume>
     <volume name="mesh"><materialref ref="TestMaterial"/><solidref ref="extruded"/></volume>
+    <volume name="child">
+      <materialref ref="TestMaterial"/><solidref ref="childBox"/>
+      <!-- Populate the reflection cache before conversion rejects the replica. -->
+      <physvol name="mirror"><volumeref ref="mesh"/><scale name="flip" x="1" y="1" z="-1"/></physvol>
+    </volume>
     <volume name="world">
       <materialref ref="TestMaterial"/><solidref ref="worldBox"/>
       <replicavol number="2"><volumeref ref="child"/><replicate_along_axis><direction x="1"/><width value="100" unit="cm"/><offset value="0" unit="cm"/></replicate_along_axis></replicavol>

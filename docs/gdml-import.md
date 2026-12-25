@@ -79,6 +79,12 @@ process-owned because backend caches may reference them. For large batches,
 separate CLI processes bound this retained state. The returned semantic scene
 contains no Geant4 pointers.
 
+The importer clears Geant4's reflection mappings before deleting imported
+volumes, even if conversion fails. Geant4 can only clear the entire mapping.
+If the host already has reflected volumes registered, the importer returns
+`NH0110` and leaves those mappings intact. Run the GDML import in a separate
+process in that case.
+
 ## Homebrew development build
 
 After installing the repository's Conan dependencies (see the main README):

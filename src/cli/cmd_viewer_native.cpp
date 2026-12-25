@@ -117,7 +117,7 @@ WindowOptions addWindowOptions(CLI::App &sub,
     win.eventFileOpt =
         sub.add_option("--event-file", cfg->event_file, "Native path to a JSON event file")
             ->type_name("PATH");
-    sub.add_flag("--event-demo", cfg->event_demo, "Show two synthetic events for the ODD tracker")
+    sub.add_flag("--event-demo", cfg->event_demo, "Show synthetic ODD collisions and sensor hits")
         ->excludes(win.eventFileOpt);
     sub.add_option("--event-format", cfg->event_format, "Input event format")
         ->check(CLI::IsMember({"phoenix", "edm4hep"}))
@@ -130,6 +130,8 @@ WindowOptions addWindowOptions(CLI::App &sub,
                                   ->needs(win.eventFileOpt);
     sub.add_flag("--event-full-azimuth", cfg->event_full_azimuth,
                  "Keep the full event visible through a detector cutaway");
+    sub.add_flag("--event-outline-xray", cfg->event_outline_xray,
+                 "Show event-linked detector outlines through material");
     sub.add_option("--event-world-scale", cfg->event_world_scale,
                    "Detector world units per mm (use 0.1 for ODD)")
         ->capture_default_str();

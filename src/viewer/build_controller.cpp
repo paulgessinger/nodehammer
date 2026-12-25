@@ -21,13 +21,13 @@ void BuildController::configure(ui::Notifications *notifications, Callbacks call
 void BuildController::setRootConfigKey(std::string key) {
     root_config_key_ = std::move(key);
     session_.setRootKeys(root_config_key_, root_geometry_key_);
-    error_.clear();
+    clearError();
 }
 
 void BuildController::setRootGeometryKey(std::string key) {
     root_geometry_key_ = std::move(key);
     session_.setRootKeys(root_config_key_, root_geometry_key_);
-    error_.clear();
+    clearError();
 }
 
 void BuildController::setRootKeys(std::string config_key, std::string geometry_key) {
@@ -37,21 +37,16 @@ void BuildController::setRootKeys(std::string config_key, std::string geometry_k
 }
 
 void BuildController::reset() {
-    pristine_scene_.reset();
-    pristine_config_.reset();
-    pristine_config_label_.clear();
-    pristine_geometry_label_.clear();
-    last_built_input_hash_ = 0;
+    resident_ = {};
+    pending_ = {};
     root_config_key_.clear();
     root_geometry_key_.clear();
     session_.setRootKeys({}, {});
     pending_cut_rebuild_ = false;
-    error_.clear();
+    clearError();
 }
 
-void BuildController::startBuild(std::shared_ptr<const config::NHConfig> config,
-                                 std::shared_ptr<const ir::semantic::Scene> scene,
-                                 std::string config_label, std::string geometry_label,
+void BuildController::startBuild(const BaseInputs &inputs,
                                  std::optional<tessellation::WedgeCutParams> wedge,
                                  const AngleCut &cut) {
     start_time_ = std::chrono::steady_clock::now();
@@ -60,8 +55,7 @@ void BuildController::startBuild(std::shared_ptr<const config::NHConfig> config,
         in_flight_cut_start_deg_ = cut.start_deg;
         in_flight_cut_end_deg_ = cut.end_deg;
     }
-    job_.start(std::move(config), std::move(scene), std::move(config_label),
-               std::move(geometry_label), wedge);
+    job_.start(inputs.config, inputs.scene, inputs.config_label, inputs.geometry_label, wedge);
     in_progress_ = true;
     if (notifications_ != nullptr) {
         progress_handle_ = notifications_->startProgress("Preparing scene...");
@@ -106,15 +100,16 @@ void BuildController::updateProgress() {
     notifications_->updateProgress(progress_handle_, frac, label);
 }
 
-void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_uploaded) {
-    // Drive the off-loop tessellation. On native this is a poll of an atomic
-    // flag set by the worker thread; on web it runs the build synchronously on
-    // the second poll (the first paints a "Tessellating…" frame).
-    if (in_progress_) {
-        updateProgress();
-    }
-    if (in_progress_ && job_.poll()) {
-        auto built = job_.take();
+void BuildController::finishBuild(const AngleCut &cut, const BuildSessionInputs *replacement) {
+    auto built = job_.take();
+    in_progress_ = false;
+    // A close, root change or file edit can supersede an in-flight job.
+    // Drain it without publishing a stale scene or surfacing stale errors.
+    const bool superseded =
+        building_cut_ ? !resident_.scene
+                      : !pending_.scene || session_.phase() != BuildPhase::Consumed ||
+                            (replacement && replacement->input_hash != pending_.input_hash);
+    if (!superseded) {
         // Both channels, in order: what the build observed, then — if it could
         // not deliver at all — the failure itself, which arrives as a value here
         // because the build ran on another thread of control
@@ -130,6 +125,7 @@ void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_upl
         if (built.failure && notifications_ != nullptr) {
             notifications_->diagnostic(built.failure->diagnostic());
         }
+        auto &error = building_cut_ ? cut_error_ : base_error_;
         if (!built.failure) {
             const auto build_ms = std::chrono::duration<double, std::milli>(
                                       std::chrono::steady_clock::now() - start_time_)
@@ -152,77 +148,71 @@ void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_upl
                     cb_.on_cut_scene_ready(std::move(built.scene));
                 }
             } else {
+                resident_ = std::move(pending_);
                 if (cb_.on_base_scene_ready) {
                     cb_.on_base_scene_ready(std::move(built.scene));
                 }
-                // This base scene is now resident; record the inputs it was built
-                // from so a later walk resolving identical bytes can skip the
-                // rebuild.
-                last_built_input_hash_ = in_flight_input_hash_;
-                // The freshly loaded base scene needs a cut bake if the Boolean
-                // cut is already enabled (e.g. from persisted state / URL).
-                if (cut.enabled) {
-                    pending_cut_rebuild_ = true;
-                }
             }
-            error_.clear();
+            error.clear();
         } else {
             // Already surfaced as a toast above; this is the persistent
             // status-bar copy, and `what()` is the whole reason rather than the
             // first line of a list someone had to search.
             std::println(stderr, "scene_build: {} {}", built.failure->code(),
                          built.failure->what());
-            error_ = built.failure->what();
-            if (progress_handle_ != 0 && notifications_ != nullptr) {
-                notifications_->cancelProgress(progress_handle_);
-                progress_handle_ = 0;
-            }
+            error = built.failure->what();
         }
-        in_progress_ = false;
+    }
+    // Starting a base build dropped the previous cut. Bake the base we
+    // actually kept, even if the replacement failed or was superseded.
+    if (!building_cut_ && resident_.scene && cut.enabled) {
+        pending_cut_rebuild_ = true;
+    }
+    pending_ = {};
+    if (progress_handle_ != 0 && notifications_ != nullptr) {
+        notifications_->cancelProgress(progress_handle_);
+        progress_handle_ = 0;
+    }
+}
+
+void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_uploaded) {
+    // Resolve any changes before installing a completed build. A backend
+    // swap or an unrelated edit may still deliver byte-identical inputs.
+    if (project != nullptr) {
+        project->poll();
+        session_.refresh(*project);
+    }
+    if (in_progress_) {
+        updateProgress();
+        if (!job_.poll()) {
+            return;
+        }
+    }
+    auto inputs = project ? session_.takeInputs() : nullptr;
+    if (in_progress_) {
+        finishBuild(cut, inputs.get());
     }
 
-    // Drive the project + build pipeline unconditionally so switching the root
-    // selection after a scene is already rendered still walks → parse → build
-    // the new selection. The build-job completion above swaps the scene over
-    // when the new build lands.
-    if (project != nullptr) {
-        project->poll();            // drain change signals raised on a watcher thread
-        session_.refresh(*project); // re-derive if the project moved
-
-        if (!in_progress_ && session_.phase() == BuildPhase::ResolvedReady) {
-            if (auto inputs = session_.takeInputs()) {
-                // Byte-identical inputs to the resident scene (e.g. a backend
-                // swap that resolves the same content, like promoting a project
-                // to an archive): the parse → import → tessellate pipeline is
-                // deterministic, so keep the live scene and cut bake untouched
-                // instead of re-tessellating an identical result. Refresh only
-                // the pristine labels the cut path uses.
-                if (pristine_scene_ && inputs->input_hash == last_built_input_hash_) {
-                    pristine_config_label_ = std::move(inputs->config_key);
-                    pristine_geometry_label_ = std::move(inputs->geometry_key);
-                } else {
-                    // Cache pristine (uncut) inputs so cut bakes re-derive cleanly.
-                    pristine_config_ =
-                        std::make_shared<const config::NHConfig>(std::move(inputs->config.config));
-                    pristine_scene_ = std::make_shared<const ir::semantic::Scene>(
-                        std::move(inputs->import.scene));
-                    pristine_config_label_ = std::move(inputs->config_key);
-                    pristine_geometry_label_ = std::move(inputs->geometry_key);
-                    // Promoted to last_built_input_hash_ once this base build
-                    // lands successfully (see the completion handler).
-                    in_flight_input_hash_ = inputs->input_hash;
-                    // A new base build invalidates any resident cut bake (App drops
-                    // the GPU-side cut scene + clears the cut renderer).
-                    if (cb_.on_project_build_starting) {
-                        cb_.on_project_build_starting();
-                    }
-                    pending_cut_rebuild_ = false;
-                    // The base scene is always uncut (wedge = nullopt); the cut bake
-                    // follows once the base lands (see the completion handler).
-                    startBuild(pristine_config_, pristine_scene_, pristine_config_label_,
-                               pristine_geometry_label_, std::nullopt, cut);
-                }
+    if (inputs) {
+        if (resident_.scene && inputs->input_hash == resident_.input_hash) {
+            // Same source and config. Reuse the base and any surviving cut.
+            base_error_.clear();
+            resident_.config_label = std::move(inputs->config_key);
+            resident_.geometry_label = std::move(inputs->geometry_key);
+        } else {
+            pending_ = {
+                std::make_shared<const config::NHConfig>(std::move(inputs->config.config)),
+                std::make_shared<const ir::semantic::Scene>(std::move(inputs->import.scene)),
+                std::move(inputs->config_key),
+                std::move(inputs->geometry_key),
+                inputs->input_hash,
+                inputs->geometry_hash};
+            if (cb_.on_project_build_starting) {
+                cb_.on_project_build_starting();
             }
+            cut_error_.clear();
+            pending_cut_rebuild_ = false;
+            startBuild(pending_, std::nullopt, cut);
         }
     }
 
@@ -231,12 +221,10 @@ void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_upl
     // resident cut already matches the committed angle.
     const bool cut_fresh =
         cut_uploaded && cut_built_start_deg_ == cut.start_deg && cut_built_end_deg_ == cut.end_deg;
-    if (pending_cut_rebuild_ && !in_progress_ && pristine_scene_) {
+    if (pending_cut_rebuild_ && !in_progress_ && resident_.scene) {
         pending_cut_rebuild_ = false;
         if (cut.enabled && !cut_fresh) {
-            startBuild(pristine_config_, pristine_scene_, pristine_config_label_,
-                       pristine_geometry_label_,
-                       tessellation::WedgeCutParams{cut.start_deg, cut.end_deg}, cut);
+            startBuild(resident_, tessellation::WedgeCutParams{cut.start_deg, cut.end_deg}, cut);
         }
     }
 }

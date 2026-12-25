@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace nodehammer;
@@ -146,6 +147,33 @@ TEST_CASE("BuildSession input_hash is content-addressed and backend-independent"
     bagC->addBytes("scene.toml", stringBytes("# minimal nodehammer config!\n"));
     bagC->addBytes("scene.nhb.zst", std::span<const std::byte>{geom});
     REQUIRE(build(*bagC) != hashA);
+}
+
+TEST_CASE("BuildSession geometry_hash depends only on the raw detector file",
+          "[viewer][build_session]") {
+    const auto path = std::filesystem::path{NODEHAMMER_FIXTURES_DIR}.parent_path() / "odd.nhb.zst";
+    const auto odd = detail::file_io::readFile(path);
+    const auto hashes = [](std::string name, std::span<const std::byte> geometry,
+                           std::string_view config) {
+        BagProjectFs bag;
+        bag.addBytes("scene.toml", stringBytes(config));
+        bag.addBytes(name, geometry);
+        BuildSession session;
+        session.setRootKeys("scene.toml", name);
+        session.refresh(bag);
+        auto inputs = session.takeInputs();
+        REQUIRE(inputs);
+        return std::pair{inputs->geometry_hash, inputs->input_hash};
+    };
+
+    const auto original = hashes("odd.nhb.zst", odd, "# original\n");
+    CHECK(original.first == 0x1dc9407b4584e87aULL);
+    const auto renamed = hashes("copy.nhb.zst", odd, "deduplicate_shapes = true\n");
+    CHECK(renamed.first == original.first);
+    CHECK(renamed.second != original.second);
+    const auto replaced = hashes("odd.nhb.zst", minimalNhbZstBytes(), "# original\n");
+    CHECK(replaced.first != original.first);
+    CHECK(replaced.second != original.second);
 }
 
 TEST_CASE("BuildSession surfaces missing geometry as WaitingForUser", "[viewer][build_session]") {

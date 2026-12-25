@@ -8,6 +8,7 @@
 #include "build_controller.hpp"
 #include "composite_pass.hpp"
 #include "diagnostic_codes.hpp"
+#include "event_outlines.hpp"
 #include "event_pick.hpp"
 #include "event_renderer.hpp"
 #include "event_source.hpp"
@@ -15,6 +16,7 @@
 #include "ibl.hpp"
 #include "ibl_baker.hpp"
 #include "imgui_backend.hpp"
+#include "outline_renderer.hpp"
 #include "png_export_readback.hpp"
 #include "png_exporter.hpp"
 #include "progressive_aa.hpp"
@@ -208,6 +210,9 @@ struct App::Impl {
     std::optional<ZipWorkingSet> package_ws_;
     EventView events;
     EventRenderer event_renderer;
+    OutlineRenderer outline_renderer;
+    std::optional<EventOutlines> outlines;
+    bool outlines_dirty{};
     bool event_render_failed{};
     bool event_capture{};
     // Keep the detector view through event changes and unloads until a
@@ -429,11 +434,14 @@ struct App::Impl {
     void openEvents(EventSource source);
     void selectEvent(std::size_t index, float scale);
     void frameEvent();
+    void resetOutlines();
+    void prepareOutlines();
+    void outlineError(const std::string &message);
     void clearEvents();
     void eventError(const std::string &message);
     ViewerContent content() const {
         return {.has_detector = static_cast<bool>(scene),
-                .has_event = events.current.instance_count != 0,
+                .has_event = events.current.instance_count != 0 || events.visible_outlines != 0,
                 .has_roots = !build_controller_.rootGeometryKey().empty() ||
                              !build_controller_.rootConfigKey().empty()};
     }
@@ -801,6 +809,7 @@ void App::Impl::onInit() {
                                     .on_base_scene_ready =
                                         [this](std::shared_ptr<const ir::render::Scene> s) {
                                             scene = std::move(s);
+                                            resetOutlines();
                                             scene_renderer.clearScene();
                                             scene_uploaded = false;
                                             scene_presented_ = false;
@@ -895,6 +904,7 @@ void App::Impl::onInit() {
                 throw std::runtime_error("The selected event has no drawable objects");
             }
             event_renderer.upload(events.current);
+            prepareOutlines();
         } catch (const std::exception &error) {
             eventError(error.what());
         }
@@ -902,15 +912,80 @@ void App::Impl::onInit() {
     benchInit();
 }
 
+void App::Impl::resetOutlines() {
+    outlines.reset();
+    outline_renderer.clear();
+    events.visible_outlines = 0;
+    events.outline_note.clear();
+    outlines_dirty = false;
+}
+
+void App::Impl::outlineError(const std::string &message) {
+    resetOutlines();
+    events.outline_note = "Outlines unavailable: " + message;
+    std::println(stderr, "viewer: {}", events.outline_note);
+    if (bench_pending_ || bench_ || startup_screenshot_pending || exporter_.active()) {
+        event_render_failed = true;
+        sapp_quit();
+    }
+}
+
+void App::Impl::prepareOutlines() {
+    events.visible_outlines = 0;
+    events.outline_note.clear();
+    const auto &detector = events.source.detector;
+    if (!events.current.has_elements) {
+        // Keep local meshes across gaps, but retire every previous contributor.
+        if (outlines) {
+            outlines->prepare({});
+            outline_renderer.setInstances({});
+        }
+        return;
+    }
+    if (!scene_uploaded || !detector || !build_controller_.sourceScene() ||
+        !detector->matches(build_controller_.geometryHash(), cfg.event_world_scale)) {
+        resetOutlines();
+        events.outline_note = detector
+                                  ? "Sensor outlines need the bundled odd.nhb.zst and cm units."
+                                  : "No matching detector catalog.";
+        return;
+    }
+    try {
+        if (!outlines) {
+            outlines.emplace(
+                ir::semantic::ElementCatalog{build_controller_.sourceScene(), detector->bindings});
+        }
+        const auto previous = outlines->meshes().size();
+        outlines->prepare(events.current);
+        if (outlines->meshes().size() != previous) {
+            outline_renderer.upload(outlines->meshes());
+        }
+        if (outlines->unresolved()) {
+            events.outline_note = std::format("{} unresolved elements", outlines->unresolved());
+        }
+        outlines_dirty = true;
+    } catch (const std::exception &error) {
+        outlineError(error.what());
+    }
+}
+
 void App::Impl::frameEvent() {
-    if (events.current.instance_count) {
-        scene_radius = camera.frameBounds(events.current.min, events.current.max, 1.35f);
+    const bool has_outlines = outlines && outlines->size() && events.show_outlines;
+    if (events.current.instance_count || has_outlines) {
+        auto lo = events.current.min;
+        auto hi = events.current.max;
+        if (has_outlines) {
+            lo = events.current.instance_count ? glm::min(lo, outlines->min()) : outlines->min();
+            hi = events.current.instance_count ? glm::max(hi, outlines->max()) : outlines->max();
+        }
+        scene_radius = camera.frameBounds(lo, hi, 1.35f);
         camera_framed = true;
         ++scene_revision_;
     }
 }
 
 void App::Impl::clearEvents() {
+    resetOutlines();
     event_renderer.clear();
     event_click_armed = false;
     events = {};
@@ -941,6 +1016,8 @@ void App::Impl::openEvents(EventSource source) {
             detector_view_before_events = viewerConfigStateFrom(cfg, camera);
         }
         events = std::move(next);
+        resetOutlines();
+        prepareOutlines();
         ui_state.show_events = ui_state.focus_events = true;
         if (!scene_uploaded) {
             frameEvent();
@@ -958,10 +1035,12 @@ void App::Impl::selectEvent(std::size_t index, float scale) {
         events.current = std::move(next);
         events.index = index;
         events.select(std::nullopt);
-        if (!scene_uploaded && (!camera_framed || cfg.event_world_scale != scale)) {
+        const bool reframe = !scene_uploaded && (!camera_framed || cfg.event_world_scale != scale);
+        cfg.event_world_scale = scale;
+        prepareOutlines();
+        if (reframe) {
             frameEvent();
         }
-        cfg.event_world_scale = scale;
         ++scene_revision_;
     } catch (const std::exception &error) {
         notifications.error(error.what());
@@ -1347,7 +1426,7 @@ void App::Impl::updateCameraInput() {
     // Both ends of the click must belong to the scene. Do not pick on
     // release after an orbit, even if the mouse returned to the press point.
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        event_click_armed = !io.WantCaptureMouse && events.current.instance_count != 0;
+        event_click_armed = !io.WantCaptureMouse && content().has_event;
     }
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         if (event_click_armed && !io.WantCaptureMouse &&
@@ -1355,6 +1434,7 @@ void App::Impl::updateCameraInput() {
             quality.debug_view != DebugView::Overdraw) {
             events.select(pickEvent(events.current, camera, cfg, {io.MousePos.x, io.MousePos.y},
                                     {io.DisplaySize.x, io.DisplaySize.y}));
+            outlines_dirty = true;
             if (events.current.selection) {
                 ui_state.show_events = ui_state.focus_events = true;
             }
@@ -1566,6 +1646,7 @@ void App::Impl::render() {
             // Its completion must invalidate the cached background/old scene.
             ++scene_revision_;
             if (scene_uploaded) {
+                prepareOutlines();
                 // A temporary event framing must not suppress detector framing.
                 camera_framed = false;
                 detector_view_before_events.reset();
@@ -1589,6 +1670,18 @@ void App::Impl::render() {
         }
     }
 
+    if (outlines_dirty && outlines) {
+        try {
+            const auto instances = events.show_outlines ? outlines->visible(events.current)
+                                                        : std::vector<OutlineInstance>{};
+            outline_renderer.setInstances(instances);
+            events.visible_outlines = instances.size();
+            outlines_dirty = false;
+        } catch (const std::exception &error) {
+            outlineError(error.what());
+        }
+    }
+
     // Finish framing before detecting motion. This also keeps event-only
     // cameras and their expanded depth range in the same sample sequence.
     if (!camera_framed && !scene_uploaded && content().has_event) {
@@ -1605,12 +1698,16 @@ void App::Impl::render() {
             camera_framed = true;
         }
     }
+    if (events.visible_outlines) {
+        camera.includeBounds(outlines->min(), outlines->max());
+    }
     if (events.current.instance_count) {
-        // Framing chooses a target and zoom. Both layers still need to
-        // fit in the same depth interval, also after an orbit or dolly.
         camera.includeBounds(events.current.min, events.current.max);
+    }
+    // Framing even an ID-only event must leave the detector in range.
+    if (content().has_event && scene_uploaded && events.show_detector) {
         glm::vec3 bmin{}, bmax{};
-        if (scene_uploaded && events.show_detector && scene_renderer.worldBounds(bmin, bmax)) {
+        if (scene_renderer.worldBounds(bmin, bmax)) {
             camera.includeBounds(bmin, bmax);
         }
     }
@@ -1712,7 +1809,7 @@ void App::Impl::render() {
                      fb_height);
     }
 
-    // Keep detector, event, AO reconstruction and sky on the same projection.
+    // Keep the detector, events, outlines, AO reconstruction and sky on one projection.
     const auto offset_ndc =
         ProgressiveAa::offsetNdc(frame.sample, quality.progressive_aa_samples,
                                  {scene_rt.width, scene_rt.height}, output_size);
@@ -1822,8 +1919,22 @@ void App::Impl::render() {
                 render_error = error.what();
             }
         }
+        std::string outline_error;
+        if (events.visible_outlines && quality.debug_view != DebugView::Overdraw) {
+            try {
+                const float scale =
+                    exporting_frame ? static_cast<float>(exporter_.supersample()) : render_scale;
+                outline_renderer.render(camera, view_proj, scene_rt.width, scene_rt.height,
+                                        scene_rt.color_format, cfg, cfg.event_outline_xray, scale);
+            } catch (const std::exception &error) {
+                outline_error = error.what();
+            }
+        }
         sg_end_pass();
         gpu_pass_timer_.stamp("scene");
+        if (!outline_error.empty()) {
+            outlineError(outline_error);
+        }
         if (!render_error.empty()) {
             eventError(render_error);
         }
@@ -3030,15 +3141,23 @@ void App::Impl::onFrame() {
     ui_actions.demo_events = [this]() { openEvents(demoEvents()); };
     ui_actions.clear_events = [this]() { clearEvents(); };
     ui_actions.frame_event = [this]() { frameEvent(); };
-    ui_actions.event_changed = [this]() {
+    ui_actions.event_style_changed = [this]() { ++scene_revision_; };
+    ui_actions.event_visibility_changed = [this]() {
         events.clearHiddenSelection();
+        outlines_dirty = true;
         ++scene_revision_;
     };
     ui_actions.clear_event_selection = [this]() {
         events.select(std::nullopt);
+        outlines_dirty = true;
         ++scene_revision_;
     };
     ui_actions.select_event = [this](std::size_t index, float scale) { selectEvent(index, scale); };
+    ui_actions.select_event_row = [this](std::size_t layer, std::size_t row) {
+        events.select(EventSelection{layer, row});
+        outlines_dirty = true;
+        ++scene_revision_;
+    };
     ui_actions.open_events = [this](std::string_view key, std::string_view format, double scale) {
         try {
             const auto resolved = project_->resolve(key);
@@ -3246,6 +3365,7 @@ void App::Impl::onCleanup() {
     bench_readback_.reset();
     scene_rt.destroy();
     event_renderer.release();
+    outline_renderer.release();
     scene_renderer.release();
     cut_renderer.release();
     // simgui_shutdown destroys the ImGui context — don't call

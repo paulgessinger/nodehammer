@@ -65,6 +65,7 @@ struct Config {
     std::string event_format{"phoenix"};
     std::string event_key;
     bool event_demo{};
+    bool event_outline_xray{};      ///< Show sensor outlines through detector material.
     bool event_full_azimuth{};      ///< Keep event geometry when cutting away the detector.
     double event_energy_scale{1.0}; ///< GeV per Phoenix input energy unit.
     float event_world_scale{1.f};   ///< Detector world units per mm.
