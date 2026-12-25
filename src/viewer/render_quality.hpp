@@ -157,7 +157,7 @@ struct RenderQualitySettings {
     float lod_hull_band_px{24.f};
     static constexpr int kMaxProgressiveSamples = 32;
     /// Number of subpixel samples to average when the view is stationary.
-    /// One sample disables progressive AA. FXAA is controlled independently.
+    /// One sample disables progressive AA.
     int progressive_aa_samples{8};
     bool enable_fxaa{true};
     /// FXAA (PC-quality variant) tunables. Only consulted when enable_fxaa.
@@ -225,6 +225,22 @@ struct RenderQualitySettings {
     /// bake the IBL specular reflections come from, so the on-screen sky
     /// matches the reflected sky.
     bool enable_background{true};
+
+    struct Fxaa {
+        bool enabled;
+        float subpix;
+    };
+
+    /// Direct draws (including navigation and exports) use the configured FXAA.
+    /// A single opposite pair, with or without a center sample, covers only
+    /// one diagonal. Keep some smoothing there. With two or more pairs, let
+    /// the coverage average resolve thin features without filtering them twice.
+    [[nodiscard]] Fxaa compositeFxaa(bool accumulating) const {
+        if (!accumulating) {
+            return {enable_fxaa, fxaa_subpix};
+        }
+        return {enable_fxaa && progressive_aa_samples < 4, 0.5f * fxaa_subpix};
+    }
 
     bool operator==(const RenderQualitySettings &) const = default;
 };

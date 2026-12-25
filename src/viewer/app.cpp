@@ -1712,14 +1712,10 @@ void App::Impl::render() {
                      fb_height);
     }
 
-    // Use one projection for detector, event and sky. The offset spans one
-    // output pixel even when the scene is rendered at a different resolution.
-    glm::vec2 offset_ndc{0.f};
-    if (frame.sample > 0) {
-        offset_ndc = 2.f *
-                     ProgressiveAa::offsetPixels(frame.sample, quality.progressive_aa_samples) /
-                     glm::vec2(output_size);
-    }
+    // Keep detector, event, AO reconstruction and sky on the same projection.
+    const auto offset_ndc =
+        ProgressiveAa::offsetNdc(frame.sample, quality.progressive_aa_samples,
+                                 {scene_rt.width, scene_rt.height}, output_size);
     const auto backend = sg_query_backend();
     const bool gl = backend == SG_BACKEND_GLCORE || backend == SG_BACKEND_GLES3;
     const float aspect = static_cast<float>(scene_rt.width) / static_cast<float>(scene_rt.height);
