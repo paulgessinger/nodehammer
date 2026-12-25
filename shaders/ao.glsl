@@ -42,7 +42,7 @@ layout(binding=0) uniform ao_params_block {
     //   In ortho the per-pixel ray direction is constant; view-space x/y do
     //   not scale with depth. The shader picks the right reconstruction
     //   from `proj_params.x` (perspective flag).
-    // zw reserved.
+    // zw = subpixel projection shift in the sampled depth map's NDC.
     vec4 inv_proj;
     // x = depth_mode (0=normalZ, 1=reversedZ, 2=logZ — same convention as
     //     composite.glsl's depth_params).
@@ -104,7 +104,7 @@ const int NUM_STEPS_MAX  = 8;
 //   x = ndc.x * half_width.
 // `frame_params.y` selects between the two.
 vec3 viewPosFromUV(vec2 uv, float linear_z) {
-    vec2 ndc = uv * 2.0 - 1.0;
+    vec2 ndc = uv * 2.0 - 1.0 - inv_proj.zw;
     bool is_perspective = frame_params.y > 0.5;
     vec2 xy = is_perspective ? (ndc * inv_proj.xy * linear_z) : (ndc * inv_proj.xy);
     return vec3(xy, -linear_z);
@@ -166,7 +166,10 @@ void main() {
     // Floored at the AO texel so the two taps never collapse into one texel under
     // nearest depth sampling (which would give a degenerate gradient).
     const float NORMAL_RECON_UV = 0.0015;
-    vec2 texel = max(vec2(NORMAL_RECON_UV), ao_params.zw);
+    // Express distances in fractions of the viewport height. Equal
+    // distances in view space require smaller U steps on wide targets.
+    vec2 uv_per_height = vec2(inv_proj.y / inv_proj.x, 1.0);
+    vec2 texel = max(NORMAL_RECON_UV * uv_per_height, ao_params.zw);
     vec2 uv_l = depthUV(uv - vec2(texel.x, 0.0));
     vec2 uv_r = depthUV(uv + vec2(texel.x, 0.0));
     vec2 uv_dn = depthUV(uv - vec2(0.0, texel.y));
@@ -233,17 +236,16 @@ void main() {
     } else {
         radius_uv = radius_world / max(inv_proj.y * 2.0, 1e-4);
     }
-    // Tight clamp: at extreme zoom an unbounded step would land 4 taps far
-    // off the surface and bake the slice direction into the output. Cap at
-    // ~5% of the screen so banding stays sub-perceptual at any zoom.
-    radius_uv = clamp(radius_uv, ao_params.z * 2.0, 0.05);
+    // Limit the march to 5% of the viewport height to avoid banding at
+    // extreme zoom. Keep at least two AO texels even on tiny targets.
+    radius_uv = max(ao_params.w * 2.0, min(radius_uv, 0.05));
 
     // Per-frame loop counts (from the AO quality preset). Clamp to the
     // compile-time caps and to a minimum of 1 so the inner loops do at
     // least one iteration even if a bogus value sneaks through.
     int num_slices = int(clamp(ao_quality.x, 1.0, float(NUM_SLICES_MAX)));
     int num_steps  = int(clamp(ao_quality.y, 1.0, float(NUM_STEPS_MAX)));
-    float step_len = radius_uv / float(num_steps);
+    vec2 step_uv = uv_per_height * (radius_uv / float(num_steps));
 
     // Per-pixel slice rotation. Without this the hardcoded slice azimuths
     // bake into visible streaks on uniform surfaces at large radius_uv. IGN
@@ -286,7 +288,7 @@ void main() {
         float max_cos_neg = -1.0;
         for (int i = 1; i <= NUM_STEPS_MAX; ++i) {
             if (i > num_steps) break;
-            vec2 du = dir * step_len * float(i);
+            vec2 du = dir * step_uv * float(i);
 
             vec2 uv_p = depthUV(uv + du);
             // Explicit LOD 0: sampling inside this varying-count loop with an

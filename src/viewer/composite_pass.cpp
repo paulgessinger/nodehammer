@@ -18,6 +18,25 @@
 namespace nodehammer::viewer {
 
 namespace {
+// Prefer half floats so small contributions survive successive blends.
+sg_pixel_format pickAccumulationFormat() {
+    const sg_pixel_format candidates[] = {
+        SG_PIXELFORMAT_RGBA16F,
+        sg_query_desc().environment.defaults.color_format,
+        SG_PIXELFORMAT_RGBA8,
+    };
+    for (const auto format : candidates) {
+        if (format <= SG_PIXELFORMAT_NONE) {
+            continue;
+        }
+        const auto info = sg_query_pixelformat(format);
+        if (info.render && info.blend && info.sample && info.filter) {
+            return format;
+        }
+    }
+    return SG_PIXELFORMAT_NONE;
+}
+
 // FXAA edge-search step budget per quality preset. The FS loops to the Ultra
 // count (compile-time bound in composite.glsl) and bails early at this value.
 int fxaaMaxSteps(FxaaQualityPreset preset) {
@@ -72,6 +91,25 @@ void CompositePass::initialize() {
     pdesc.label = "composite_pipeline";
     pipeline_ = sg_make_pipeline(&pdesc);
 
+    // Fixed-function blending computes (1 - 1/N) * history + sample / N.
+    // Keep the opaque alpha from the first clear for the final blit.
+    const auto format = pickAccumulationFormat();
+    if (format != SG_PIXELFORMAT_NONE) {
+        pdesc.depth.pixel_format = SG_PIXELFORMAT_NONE;
+        pdesc.sample_count = 1;
+        auto &color = pdesc.colors[0];
+        color.pixel_format = format;
+        color.write_mask = SG_COLORMASK_RGB;
+        color.blend.enabled = true;
+        color.blend.src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA;
+        color.blend.dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        pdesc.label = "composite_accumulation_pipeline";
+        accumulation_pipeline_ = sg_make_pipeline(&pdesc);
+        if (sg_query_pipeline_state(accumulation_pipeline_) == SG_RESOURCESTATE_VALID) {
+            accumulation_format_ = format;
+        }
+    }
+
     initialized_ = true;
 }
 
@@ -82,6 +120,11 @@ void CompositePass::release() {
     if (pipeline_.id != SG_INVALID_ID) {
         sg_destroy_pipeline(pipeline_);
         pipeline_ = sg_pipeline{};
+    }
+    if (accumulation_pipeline_.id != SG_INVALID_ID) {
+        sg_destroy_pipeline(accumulation_pipeline_);
+        accumulation_pipeline_ = sg_pipeline{};
+        accumulation_format_ = SG_PIXELFORMAT_NONE;
     }
     if (vbuf_.id != SG_INVALID_ID) {
         sg_destroy_buffer(vbuf_);
@@ -98,12 +141,14 @@ void CompositePass::draw(const SceneRenderTarget &scene_target, const AoRenderTa
                          const AoPass &ao_pass, const RenderQualitySettings &quality,
                          float near_plane, float far_plane, sg_view background_env,
                          sg_sampler env_sampler, const glm::mat4 &inv_view_proj,
-                         const glm::vec3 &camera_pos) {
-    if (!initialized_ || scene_target.color.id == SG_INVALID_ID) {
+                         const glm::vec3 &camera_pos, int accumulation_sample) {
+    const bool accumulating = accumulation_sample > 0;
+    if (!initialized_ || scene_target.color.id == SG_INVALID_ID ||
+        (accumulating && accumulation_format_ == SG_PIXELFORMAT_NONE)) {
         return;
     }
 
-    sg_apply_pipeline(pipeline_);
+    sg_apply_pipeline(accumulating ? accumulation_pipeline_ : pipeline_);
 
     // AO binding: real AO target view+sampler when AO is on, AoPass's 1×1
     // white dummy otherwise. Keeping the binding always-valid avoids a
@@ -140,7 +185,7 @@ void CompositePass::draw(const SceneRenderTarget &scene_target, const AoRenderTa
     params.fxaa_params[0] = quality.enable_fxaa ? 1.0f : 0.0f;
     params.fxaa_params[1] = inv_w;
     params.fxaa_params[2] = inv_h;
-    params.fxaa_params[3] = 0.0f;
+    params.fxaa_params[3] = accumulating ? 1.0f / static_cast<float>(accumulation_sample) : 1.0f;
 
     // FXAA quality knobs (consumed only when enable_fxaa). subpix / thresholds
     // are passed straight through; the preset becomes a max-step count.

@@ -102,6 +102,8 @@ class SceneRenderer {
         /// Width of the prefilter transition, in feature-size widths. See
         /// RenderQualitySettings::material_prefilter_band.
         float material_prefilter_band{3.0f};
+        /// Fraction of the metallic response removed on fully unresolved stacks.
+        float material_prefilter_metallic{0.0f};
 
         /// Per-distance hull LOD: merged stacks that carry an LOD proxy pick
         /// between their detailed slabs and the coarse convex-hull proxy per
@@ -140,7 +142,8 @@ class SceneRenderer {
 
     /// Submit draw calls for the active scene. Caller must have an active
     /// sg_begin_pass / sg_end_pass bracket around the call.
-    void render(const Camera &camera, uint32_t fb_width, uint32_t fb_height, RenderFlags flags);
+    void render(const Camera &camera, const glm::mat4 &proj, uint32_t fb_width, uint32_t fb_height,
+                RenderFlags flags);
 
     /// Stats for the most recent render() call. Useful for the perf experiment.
     struct FrameStats {

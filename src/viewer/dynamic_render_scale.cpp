@@ -32,7 +32,6 @@ float DynamicRenderScale::update(const RenderQualitySettings &q, const CameraSna
         // through intermediate resolutions) because each step reallocates the
         // offscreen targets *and* resets the AO temporal history — a staircase
         // of AO re-converges on a still image reads as flicker.
-        constexpr double kSettleDelaySeconds = 0.2;
         if (interacting) {
             if (q.adaptive_render_scale) {
                 // Closed-loop: hold the highest scale in [lo, hi] that meets the
@@ -127,13 +126,20 @@ float DynamicRenderScale::update(const RenderQualitySettings &q, const CameraSna
     // per-pixel byte cost (bytes_per_scene_px) is computed by the caller from
     // the live backend pixel formats; the budget arithmetic is pure. See the
     // note in ensureSceneTarget for which targets are counted.
+    history_fits_ = in.bytes_per_history_px > 0.f;
     if (q.render_scale_memory_budget_mb > 0.f && in.fb_w > 0 && in.fb_h > 0 &&
         in.bytes_per_scene_px > 0.f) {
         const double budget_bytes =
             static_cast<double>(q.render_scale_memory_budget_mb) * 1024.0 * 1024.0;
         const double base_px = static_cast<double>(in.fb_w) * static_cast<double>(in.fb_h);
-        // total_bytes(scale) = base_px * scale² * bytes_per_scene_px ≤ budget.
-        const double max_scale_sq = budget_bytes / (base_px * in.bytes_per_scene_px);
+        // Reserve the window-sized image once. If even the 0.25x scene
+        // wouldn't fit alongside it, keep the scene and skip progressive AA.
+        const double budget_per_px = budget_bytes / base_px;
+        if (budget_per_px < in.bytes_per_history_px + 0.25 * 0.25 * in.bytes_per_scene_px) {
+            history_fits_ = false;
+        }
+        const double remaining = budget_per_px - (history_fits_ ? in.bytes_per_history_px : 0.f);
+        const double max_scale_sq = remaining / in.bytes_per_scene_px;
         float budget_cap = static_cast<float>(std::sqrt(std::max(0.0, max_scale_sq)));
         if (budget_cap < 0.25f) {
             budget_cap = 0.25f; // never strangle below the hard floor, even on a tiny budget

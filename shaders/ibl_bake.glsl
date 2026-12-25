@@ -28,13 +28,8 @@ layout(binding=0) uniform ibl_settings {
     // x = face index (0..5)
     // y = roughness (prefilter)
     // z = sample count (irradiance / prefilter)
-    // w = flip_cube_v: 1.0 on backends whose framebuffer origin disagrees
-    //     with the cubemap-face texture origin (WebGL2/GLES3/desktop GL —
-    //     framebuffer is bottom-left, cubemap face is top-left per
-    //     RenderMan convention, so writing into a face FBO produces a
-    //     V-flipped texture). 0.0 on Metal/D3D/WebGPU which agree.
-    //     Applied per-face by negating `v` before cubeDir(); restores
-    //     identical sky orientation across backends.
+    // w = 1 on top-left-origin backends (Metal, D3D11, WebGPU).
+    // Convert NDC Y to texture row order for the LUT and cube faces.
     vec4 face_rough_samples;
     vec4 zenith_color;       // rgb (gradient model)
     vec4 horizon_color;      // rgb (gradient model)
@@ -286,7 +281,9 @@ out vec4 frag_color;
 
 void main() {
     float ndotv     = clamp(v_uv.x * 0.5 + 0.5, 0.0, 1.0);
-    float roughness = clamp(v_uv.y * 0.5 + 0.5, 0.0, 1.0);
+    // scene.glsl indexes the lookup table at (NdotV, roughness).
+    float v_local   = mix(v_uv.y, -v_uv.y, face_rough_samples.w);
+    float roughness = clamp(v_local * 0.5 + 0.5, 0.0, 1.0);
     vec3 v = vec3(sqrt(1.0 - ndotv * ndotv), 0.0, ndotv);
     vec3 n = vec3(0.0, 0.0, 1.0);
 
