@@ -8,7 +8,7 @@ For events it supports [building an event](#events-in-memory),
 [Phoenix JSON import and export](#phoenix-json),
 [EDM4hep JSON import](#reading-edm4hep-json) and experimental
 [NHE records](event-record.md) with [indexed replay](event-recording.md).
-The [Geant4 example](framework-events.md) demonstrates live debugging
+The [ACTS](acts-events.md) and [Geant4](framework-events.md) examples demonstrate live debugging
 and [detector-element bindings](event-catalog.md).
 The [public API guide](public-api-sketch.md) lists the available functions.
 

@@ -15,7 +15,7 @@ can travel on its own or occupy a byte range in a recording.
 The [viewer guide](event-viewer.md) covers local files, published datasets,
 blocking debugging and optional monitoring. Native and locally served WASM
 viewers share the [same producer protocol](#6-native-web-and-embedded-control).
-The [Geant4 example](framework-events.md) demonstrates a real producer.
+The [Geant4](framework-events.md) and [ACTS](acts-events.md) examples use real framework producers.
 The [binary format](event-record.md) remains experimental until the earlier
 NHE prototype can be compared. Its version tag describes this implementation
 only.

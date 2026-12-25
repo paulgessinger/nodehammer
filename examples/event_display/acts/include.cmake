@@ -1,0 +1,90 @@
+# Add the writer after ACTS has declared its build-tree-only Examples targets.
+# Pass this file to CMake as CMAKE_PROJECT_Acts_INCLUDE.
+function(nodehammer_add_acts_writer)
+    set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    if(NOT TARGET Acts::ExamplesFramework)
+        message(FATAL_ERROR "Load include.cmake from ACTS with ACTS_BUILD_EXAMPLES=ON")
+    endif()
+
+    set(NODEHAMMER_BUILD_DIR "" CACHE PATH "Optional native nodehammer build tree")
+    if(NODEHAMMER_BUILD_DIR)
+        list(PREPEND CMAKE_PREFIX_PATH "${NODEHAMMER_BUILD_DIR}/generators")
+        find_library(CONNECTOR_LIBRARY nodehammer_connector
+            PATHS "${NODEHAMMER_BUILD_DIR}" NO_DEFAULT_PATH REQUIRED)
+        add_library(nodehammer::connector UNKNOWN IMPORTED)
+        set_target_properties(nodehammer::connector PROPERTIES
+            IMPORTED_LOCATION "${CONNECTOR_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${NODEHAMMER_BUILD_DIR}/include")
+    else()
+        find_package(nodehammer CONFIG REQUIRED COMPONENTS Connector)
+    endif()
+    block()
+        if(NODEHAMMER_BUILD_DIR)
+            # Map the native build's Conan header packages only. Applying these
+            # mappings to the Python interpreter can hide its imported location.
+            foreach(config IN ITEMS DEBUG RELEASE MINSIZEREL)
+                set(CMAKE_MAP_IMPORTED_CONFIG_${config} "${config};RelWithDebInfo;")
+            endforeach()
+        endif()
+        find_package(httplib CONFIG REQUIRED)
+        include("${src}/../../../cmake/EventHttp.cmake")
+        if(NOT TARGET nlohmann_json::nlohmann_json)
+            find_package(nlohmann_json CONFIG REQUIRED)
+        endif()
+    endblock()
+
+    add_library(NodehammerActs STATIC "${src}/convert.cpp" "${src}/writer.cpp" "${src}/geometry.cpp")
+    set_target_properties(NodehammerActs PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(NodehammerActs PUBLIC Acts::ExamplesFramework nodehammer::connector
+        PRIVATE nodehammer_event_http nlohmann_json::nlohmann_json)
+    target_include_directories(NodehammerActs PUBLIC "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+
+    add_custom_target(nodehammer_acts_examples)
+    if(TARGET ActsExamplesPythonBindings)
+        pybind11_add_module(nodehammer_acts NO_EXTRAS "${src}/python.cpp")
+        target_link_libraries(nodehammer_acts PRIVATE NodehammerActs)
+        add_dependencies(nodehammer_acts_examples nodehammer_acts ActsPythonBindings)
+        set_target_properties(nodehammer_acts PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python")
+    endif()
+
+    add_executable(nodehammer_acts_fixture "${src}/fixture.cpp")
+    target_link_libraries(nodehammer_acts_fixture PRIVATE NodehammerActs)
+    add_executable(nodehammer_acts_check "${src}/check_recording.cpp")
+    target_compile_features(nodehammer_acts_check PRIVATE cxx_std_20)
+    target_link_libraries(nodehammer_acts_check PRIVATE nodehammer::connector)
+    target_include_directories(nodehammer_acts_check PRIVATE "${src}/../../../src")
+
+    add_dependencies(nodehammer_acts_examples nodehammer_acts_fixture nodehammer_acts_check)
+
+    set(recording "${CMAKE_CURRENT_BINARY_DIR}/nodehammer-fixture.nhe")
+    add_test(NAME acts_record COMMAND nodehammer_acts_fixture "${recording}")
+    set_tests_properties(acts_record PROPERTIES FIXTURES_SETUP acts_recording TIMEOUT 60)
+    add_test(NAME acts_replay COMMAND nodehammer_acts_check "${recording}")
+    set_tests_properties(acts_replay PROPERTIES FIXTURES_REQUIRED acts_recording TIMEOUT 30)
+    if(NOT TARGET Python::Interpreter)
+        find_package(Python COMPONENTS Interpreter QUIET)
+    endif()
+    if(TARGET Python::Interpreter)
+        add_test(NAME acts_live COMMAND Python::Interpreter "${src}/check_live.py"
+            $<TARGET_FILE:nodehammer_acts_fixture> $<TARGET_FILE:nodehammer_acts_check>)
+        set_tests_properties(acts_live PROPERTIES TIMEOUT 60)
+    endif()
+    if(TARGET nodehammer_acts AND TARGET ActsPluginJson)
+        set(NODEHAMMER_ACTS_CLI "" CACHE FILEPATH "Optional CLI to include detector export in the reconstruction test")
+        set(geometry_args)
+        set(detector)
+        if(NODEHAMMER_ACTS_CLI)
+            set(detector "${CMAKE_CURRENT_BINARY_DIR}/acts-sensors.nhb")
+            list(APPEND geometry_args --detector "${detector}" --cli "${NODEHAMMER_ACTS_CLI}")
+        endif()
+        set(job "${CMAKE_CURRENT_BINARY_DIR}/acts-ckf.nhe")
+        add_test(NAME acts_ckf COMMAND Python::Interpreter "${src}/ckf.py"
+            --acts "${PROJECT_SOURCE_DIR}" --recording "${job}" ${geometry_args})
+        set_tests_properties(acts_ckf PROPERTIES FIXTURES_SETUP acts_job TIMEOUT 120
+            ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_BINARY_DIR}/python")
+        add_test(NAME acts_ckf_replay COMMAND nodehammer_acts_check "${job}" ckf ${detector})
+        set_tests_properties(acts_ckf_replay PROPERTIES FIXTURES_REQUIRED acts_job TIMEOUT 30)
+    endif()
+endfunction()
+enable_testing()
+cmake_language(DEFER CALL nodehammer_add_acts_writer)

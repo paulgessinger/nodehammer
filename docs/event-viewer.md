@@ -111,7 +111,8 @@ collections with the same kind and name.
 ## Open or publish a recording
 
 [Pack a JSON map](events-cli.md) once, or take an indexed recording from
-a [Geant4 run](framework-events.md). An NHE recording contains independent
+[ACTS reconstruction](acts-events.md) or a [Geant4 run](framework-events.md).
+An NHE recording contains independent
 events, an index and a footer. The format is experimental. It preserves
 detector references and associations across live delivery and replay.
 
@@ -215,7 +216,10 @@ thread for each step. After the final **Next**, call `finish()` to release
 the session. The default binary format preserves the full event. Use
 `showRecordAndWait` to send a stored record unchanged, or choose
 `Format::Phoenix` for [Phoenix-compatible data](connector.md#phoenix-json).
-The [Geant4 example](framework-events.md) records the same bytes it sends.
+The [Geant4 example](framework-events.md) and [ACTS writer](acts-events.md)
+record the same bytes they send. For fitted tracks, select a row and browse
+**State** to see flags, parameters and attributes. Use **Inspect linked hit**
+to select the associated measurement when its collection is visible.
 
 ## Follow a running job
 
