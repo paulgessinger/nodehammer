@@ -18,12 +18,13 @@ else()
     find_package(nodehammer CONFIG REQUIRED COMPONENTS Connector)
 endif()
 find_package(httplib CONFIG REQUIRED)
+include(../../../cmake/EventHttp.cmake)
 find_package(nlohmann_json CONFIG REQUIRED)
 
 add_executable(nodehammer_geant4 producer.cpp)
 target_compile_features(nodehammer_geant4 PRIVATE cxx_std_20)
 target_link_libraries(nodehammer_geant4 PRIVATE
-    nodehammer::connector httplib::httplib nlohmann_json::nlohmann_json
+    nodehammer::connector nodehammer_event_http nlohmann_json::nlohmann_json
     Geant4::G4run Geant4::G4physicslists Geant4::G4gdml)
 target_compile_definitions(nodehammer_geant4 PRIVATE
     TRACKER_DIR="${CMAKE_CURRENT_BINARY_DIR}")

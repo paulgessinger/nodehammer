@@ -509,16 +509,17 @@ if(NOT EMSCRIPTEN)
     # The native event listener depends on the viewer mailbox, which lives
     # in the application archive, outside the installed headless library.
     list(APPEND NH_APP_SOURCES src/web/event_server.cpp)
+    include(cmake/EventHttp.cmake)
     add_executable(nodehammer_event_producer examples/event_display/producer.cpp)
     if(NOT NODEHAMMER_BUILD_TESTS)
         set_target_properties(nodehammer_event_producer PROPERTIES EXCLUDE_FROM_ALL YES)
     endif()
     set_target_properties(nodehammer_event_producer PROPERTIES CXX_STANDARD 20)
     target_link_libraries(nodehammer_event_producer PRIVATE
-        nodehammer::connector httplib::httplib nlohmann_json::nlohmann_json)
+        nodehammer::connector nodehammer_event_http nlohmann_json::nlohmann_json)
     # Private: httplib.h stays inside the servers. The shared library gains no link
     # dependency and its package config gains no requirement.
-    list(APPEND NH_CORE_PRIVATE_DEPS httplib::httplib)
+    list(APPEND NH_CORE_PRIVATE_DEPS nodehammer_event_http)
 
     # ── Agent skills, compiled in ─────────────────────────────────────────────
     #

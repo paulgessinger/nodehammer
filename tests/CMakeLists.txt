@@ -82,7 +82,7 @@ if(NOT EMSCRIPTEN)
     # PRIVATE to the core, so this suite declares it rather than inheriting it
     # by accident -- the same rule tinygltf follows below.
     target_sources(nodehammer_tests PRIVATE web/test_static_server.cpp web/test_stage.cpp)
-    target_link_libraries(nodehammer_tests PRIVATE httplib::httplib)
+    target_link_libraries(nodehammer_tests PRIVATE nodehammer_event_http)
 
     target_sources(nodehammer_tests PRIVATE
         cli/test_cli_events.cpp
