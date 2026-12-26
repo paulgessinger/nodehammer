@@ -1,0 +1,287 @@
+// One size-prefixed payload per NHE1 record. Append fields to tables only.
+// Set a required_features bit if ignoring a new field would change the event.
+namespace nodehammer.event_fbs;
+
+struct Vec2 { x:double; y:double; }
+struct Vec3 { x:double; y:double; z:double; }
+struct Segment { start:Vec3; end:Vec3; }
+struct Box { center:Vec3; dimensions:Vec3; }
+// Each *_delta field starts at zero in its containing vector, in source
+// order. Skip missing entries and wrap at the declared unsigned width.
+// Recover the subset index as signed int32 after adding the uint32 delta.
+struct ObjectId { collection_id_delta:uint; index_delta:uint; }
+
+// No field means null. Otherwise exactly one field is set. Object members
+// are ordered, and strings can contain embedded NULs.
+table Value {
+    boolean:bool = null;
+    signed_integer:long = null;
+    unsigned_integer:ulong = null;
+    real:double = null;
+    text:string;
+    array:[Value];
+    object:[Attribute];
+}
+table Attribute { key:string (required); value:Value (required); }
+
+table SourceCollection {
+    name:string (required);
+    type:string (required);
+    id_delta:uint;
+    schema_version:uint = null;
+    subset:[ObjectId];
+    untyped_rows:[Value];
+    attributes:[Attribute];
+}
+
+// The containing field specifies the target kind. A missing relation vector
+// is unknown, while a present zero-length vector is known to be empty.
+table Ref {
+    collection:string (required);
+    row_delta:ulong;
+    unresolved_collection_id_delta:uint = null;
+}
+table Element { readout:string (required); id_delta:ulong; }
+
+// At most one shape. A hit without a shape requires an element.
+table Hit {
+    position:Vec3;
+    segment:Segment;
+    box:Box;
+    channel_id:string;
+    element:Element;
+    source_id:string;
+    time:double = null;
+    energy_deposit:double = null;
+    particle:Ref;
+    circular:bool;
+    attributes:[Attribute];
+    channel_id_delta:ulong = null;
+}
+table Hits { name:string (required); rows:[Hit] (required); }
+
+table Parameters {
+    position:Vec3 (required);
+    momentum:Vec3;
+    direction:Vec3;
+    time:double = null;
+}
+struct PhoenixParameters { d0:double; z0:double; phi:double; theta:double; q_over_p:double; }
+table Helix {
+    location:int = null;
+    reference_point:Vec3;
+    d0:double = null;
+    z0:double = null;
+    phi:double = null;
+    omega:double = null;
+    tan_lambda:double = null;
+    time:double = null;
+}
+enum Location:ubyte { Unspecified, Perigee, InteractionPoint, FirstHit, LastHit, Calorimeter, Vertex }
+table State {
+    // At most one of global and helix.
+    parameters:Parameters;
+    helix:Helix;
+    measurement:bool;
+    outlier:bool;
+    hole:bool;
+    material:bool;
+    location:Location;
+    hit:Ref;
+    element:Element;
+    attributes:[Attribute];
+}
+table Track {
+    charge:double = null;
+    chi2:double = null;
+    ndof:double = null;
+    momentum:double = null;
+    pt:double = null;
+    d0:double = null;
+    z0:double = null;
+    dca:double = null;
+    attributes:[Attribute];
+    trajectory:[Vec3];
+    // At most one reference representation.
+    reference:Parameters;
+    phoenix:PhoenixParameters;
+    states:[State];
+    hits:[Ref];
+    segments:[Ref];
+}
+table Tracks { name:string (required); rows:[Track] (required); }
+table TrackGroup { collection:string (required); row_deltas:[ulong] (required); }
+table Vertex {
+    position:Vec3 (required);
+    attributes:[Attribute];
+    tracks:[TrackGroup];
+    particles:[Ref];
+    associated_particle:Ref;
+}
+table Vertices { name:string (required); rows:[Vertex] (required); }
+
+// Dense columns omit rows. For a sparse column, rows gives one strictly
+// increasing source row per value. Omit an entirely absent column.
+table Doubles { values:[double] (required); rows:[uint]; }
+table IdDeltas { values:[ulong] (required); rows:[uint]; }
+// Concatenated bytes in row order, including empty strings and embedded NULs.
+table Strings { lengths:[uint] (required); bytes:[ubyte] (required); rows:[uint]; }
+table Positions { values:[Vec3] (required); rows:[uint]; }
+table Elements { values:[Element] (required); rows:[uint]; }
+table CellExtra { row:uint; attributes:[Attribute]; contributions:[Ref]; }
+table CaloCells {
+    name:string (required);
+    energy:[double] (required);
+    eta:Doubles;
+    phi:Doubles;
+    theta:Doubles;
+    radius:Doubles;
+    z:Doubles;
+    side:Doubles;
+    length:Doubles;
+    cell_id:Strings;
+    position:Positions;
+    time:Doubles;
+    element:Elements;
+    extras:[CellExtra];
+    // At most one of cell_id and cell_id_delta per source row.
+    cell_id_delta:IdDeltas;
+}
+table Contribution {
+    energy:double;
+    time:double = null;
+    step_length:double = null;
+    step_position:Vec3;
+    pdg:int = null;
+    attributes:[Attribute];
+    particle:Ref;
+}
+table Contributions { name:string (required); rows:[Contribution] (required); }
+table Cluster {
+    energy:double;
+    phi:double = null;
+    eta:double = null;
+    theta:double = null;
+    radius:double = null;
+    z:double = null;
+    side:double = null;
+    length:double = null;
+    cell_id:string;
+    position:Vec3;
+    time:double = null;
+    intrinsic_theta:double = null;
+    intrinsic_phi:double = null;
+    attributes:[Attribute];
+    hits:[Ref];
+    weights:Doubles;
+    clusters:[Ref];
+    cell_id_delta:ulong = null;
+}
+table Clusters { name:string (required); rows:[Cluster] (required); }
+table PlanarCell {
+    position:Vec2 (required);
+    cell_size:double;
+    energy:double;
+    cell_id:string;
+    attributes:[Attribute];
+    cell_id_delta:ulong = null;
+}
+table Plane {
+    name:string (required);
+    normal:Vec3 (required);
+    distance:double;
+    attributes:[Attribute];
+    cells:[PlanarCell] (required);
+}
+table IrregularCell {
+    corners:[Vec3] (required); // Eight points in source order.
+    energy:double = null;
+    cell_id:string;
+    attributes:[Attribute];
+    cell_id_delta:ulong = null;
+}
+table IrregularCells { name:string (required); rows:[IrregularCell] (required); }
+
+table Jet {
+    phi:double;
+    eta:double = null;
+    theta:double = null;
+    energy:double = null;
+    et:double = null;
+    pt:double = null;
+    origin_x:double = null;
+    origin_y:double = null;
+    origin_z:double = null;
+    attributes:[Attribute];
+}
+table Jets { name:string (required); rows:[Jet] (required); }
+table MissingEnergy { etx:double; ety:double; attributes:[Attribute]; }
+table MissingEnergies { name:string (required); rows:[MissingEnergy] (required); }
+table Particle {
+    energy:double = null;
+    eta:double = null;
+    phi:double = null;
+    pt:double = null;
+    attributes:[Attribute];
+    tracks:[Ref];
+    clusters:[Ref];
+}
+table Particles { name:string (required); rows:[Particle] (required); }
+table ReconstructedParticle {
+    pdg:int = null;
+    mass:double = null;
+    charge:double = null;
+    energy:double = null;
+    momentum:Vec3;
+    reference_point:Vec3;
+    attributes:[Attribute];
+    tracks:[Ref];
+    clusters:[Ref];
+    start_vertex:Ref;
+    decay_vertex:Ref;
+    particles:[Ref];
+}
+table ReconstructedParticles { name:string (required); rows:[ReconstructedParticle] (required); }
+table MCParticle {
+    pdg:int = null;
+    mass:double = null;
+    charge:double = null;
+    time:double = null;
+    momentum:Vec3;
+    vertex:Vec3;
+    endpoint:Vec3;
+    attributes:[Attribute];
+    parents:[Ref];
+    daughters:[Ref];
+}
+table MCParticles { name:string (required); rows:[MCParticle] (required); }
+
+table Event {
+    required_features:ulong;
+    key:string (required);
+    run_number:string;
+    event_number:string;
+    time_stamp:ulong = null;
+    detector_revision:string;
+    header_attributes:[Attribute];
+    attributes:[Attribute];
+    source_collections:[SourceCollection];
+    hits:[Hits];
+    tracks:[Tracks];
+    vertices:[Vertices];
+    calo_clusters:[Clusters];
+    calo_cells:[CaloCells];
+    calo_contributions:[Contributions];
+    planar_calo_cells:[Plane];
+    irregular_calo_cells:[IrregularCells];
+    jets:[Jets];
+    missing_energy:[MissingEnergies];
+    muons:[Particles];
+    electrons:[Particles];
+    photons:[Particles];
+    reconstructed_particles:[ReconstructedParticles];
+    mc_particles:[MCParticles];
+}
+
+root_type Event;
+file_identifier "NHF2";

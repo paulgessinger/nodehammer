@@ -1,0 +1,13 @@
+[materials.silicon]
+base_color = "#566D85"
+metallic = 0.3
+roughness = 0.6
+
+[[rules]]
+match = 'material ~= "Vacuum"'
+[rules.tessellation]
+skip_geometry = true
+
+[[rules]]
+match = 'material ~= "Silicon"'
+material = "silicon"

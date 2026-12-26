@@ -19,6 +19,9 @@ class ViewerConnection {
     [[nodiscard]] std::vector<commands::Command> takeCommands();
     void publish(events::Event event);
     [[nodiscard]] std::vector<events::Event> takeEvents();
+    /// Producers may build CPU instances against this snapshot off the render thread.
+    void setEventOptions(const EventDisplayOptions &options);
+    [[nodiscard]] EventDisplayOptions eventOptions();
 
     /// Nonblocking transport housekeeping on the viewer thread, including while
     /// rendering is idle. A server using its own thread needs no override.
@@ -26,6 +29,7 @@ class ViewerConnection {
 
   private:
     std::mutex mutex_;
+    EventDisplayOptions event_options_;
     std::vector<commands::Command> commands_;
     std::vector<events::Event> events_;
 };

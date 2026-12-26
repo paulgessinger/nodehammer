@@ -25,6 +25,8 @@ class EventScene {
     [[nodiscard]] NH_API std::string key() const;
     [[nodiscard]] NH_API std::optional<std::string> runNumber() const;
     [[nodiscard]] NH_API std::optional<std::string> eventNumber() const;
+    /// Opaque identity of the annotated detector, when the event binds to one.
+    [[nodiscard]] NH_API std::optional<std::string> detectorRevision() const;
 
   private:
     friend struct detail::EventAccess;

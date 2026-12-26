@@ -9,9 +9,11 @@ nodehammer viewer open --event-demo
 ```
 
 Use the arrows or the event key to switch collisions. **Frame event** fits the
-event to the camera. **Detector** toggles the detector independently. Turn on
-**Ignore detector cut** to keep tracks and deposits visible across a cutaway.
-By default the event follows the same azimuth cut as the detector.
+event to the camera. **Detector** toggles the detector independently.
+By default, a wedge cut removes only detector geometry. Uncheck **Ignore
+detector cut** to apply the same cut to event objects, sensor outlines and
+picking. Native `open`, `shot` and `bench` accept `--event-follow-cut` for
+this behavior. `--event-full-azimuth` explicitly selects the default.
 
 ## Reproduce the ODD cutaway
 
@@ -19,7 +21,7 @@ From the repository root, with the built executable on your path, run
 
 ```bash
 nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml shot \
-  --event-demo --event-world-scale 0.1 --event-full-azimuth \
+  --event-demo --event-world-scale 0.1 \
   --angle-cut --cut-start 340 --cut-end 205 \
   --camera-target-x 0 --camera-target-y 0 --camera-target-z 0 \
   --camera-distance 377 --camera-yaw 27 --camera-pitch 64 \
@@ -31,6 +33,51 @@ Event positions are in millimetres. The ODD detector uses centimetres, so
 choose **cm** in the Events panel or supply 0.1 world units per mm. The
 default scale is 1 for detectors in millimetres.
 
+## Inspect and hide detector parts
+
+Open the full ODD geometry to try the calorimeter controls.
+
+```bash
+nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd.toml open
+```
+
+Open the **Geometry** tab beside **Project**. If you closed it, choose
+**View > Geometry**. Click the eyes beside **ECal** and **HCal** to hide
+both calorimeters. A partial eye means some children are hidden. **Isolate**
+keeps just the selected branch. **Show all** restores every branch in the
+current build. These controls leave event objects and their outlines alone.
+Visibility and selection carry over to matching placements when you rebuild
+with the same geometry. They stay local to the session.
+
+Click a search result or a part in the scene to reveal it in the tree and
+highlight it in the scene. The search matches part names regardless of case.
+**Frame** fits the selection to the camera. **Parent** moves up one level.
+The inspector shows the placement path and, when available, the logical
+volume, material, shape, position, tags and readout IDs. If the detector
+supplies an [ID layout](event-catalog.md#describing-element-ids), the
+inspector shows the named fields below the exact ID. Click a value to copy
+it. **Pick** controls what a scene click selects.
+
+- **Auto** tries event objects first, even through material, then the detector.
+- **Detector** picks the nearest visible detector surface, ignoring events.
+- **Sensitive** looks through passive material for the nearest sensor. It
+  requires sensitivity tags or a detector catalog.
+
+Detector picks respect the wedge and hidden branches. If a Boolean cut
+falls back to a bounding box, **Sensitive** can differ from what you see
+because it tests the original sensor inside a merged mesh.
+
+You can hide individual placements with an eye. A lock means the renderer
+merged that part into a larger mesh. You can still inspect a retained
+sensor and see its outline.
+Follow **Merged into** to hide the whole mesh.
+
+With a matching event, **Event links** lists hits and cells on that
+placement, along with tracks that reference it in a track state. Click
+an enabled link to inspect the row in **Events**. A track opens at its first
+state on that placement. **Inspect geometry** takes you back to the element
+for the selected hit, cell or track state if it is in the current build.
+
 ## Inspect the sensors on a track
 
 With the bundled `odd.nhb.zst` loaded, choose **Load ODD demo**, select
@@ -41,7 +88,7 @@ material. This command opens a cutaway with the event visible in the gap.
 ```bash
 nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml open \
   --event-demo --event-key demo/sensors --event-world-scale 0.1 \
-  --event-full-azimuth --angle-cut --cut-start 300 --cut-end 57 \
+  --angle-cut --cut-start 300 --cut-end 57 \
   --camera-target-x 5.1 --camera-target-y 0 --camera-target-z -49.5 \
   --camera-distance 27 --camera-yaw 55 --camera-pitch 25
 ```
@@ -57,8 +104,8 @@ to clear the outlines and select **Frame event** to see the full collision.
 **Sensor outlines** uses the original placements even when detector meshes
 are merged. Outlines normally respect depth and event clipping. **X-ray**
 (`--event-outline-xray`) disables depth testing for outlines only. Click a
-hit or select a tree row to highlight a sensor. Clicking a detector module
-directly is still future work.
+hit or select an event row to highlight a sensor. To pick the sensor itself,
+show **Detector** and choose **Sensitive** in [Geometry](#inspect-and-hide-detector-parts).
 
 The readout IDs are synthetic and live in memory. The example checks the
 compressed fixture bytes and the unit scale. A different file, even a
@@ -67,23 +114,35 @@ still draw. External JSON events do not carry this demo mapping.
 
 ## Load JSON
 
-In the native or web viewer, add a JSON file to **Project** and right-click
-the file. Choose **Open Phoenix events (GeV)**, **Open Phoenix events (MeV)**
-or **Open EDM4hep events**. Import reads the entire file into memory. Only
-the selected event has display geometry on the GPU. The arrows follow the
-file's key order, which can differ from numerical event order.
+Open **View > Events** and choose **Open events…**. In the native and web
+viewers the file stays local, even on a locked detector, and leaves the
+saved project unchanged. **Unload** removes the overlay. For a JSON file
+already in **Project**, right-click it and choose **Open events**.
+
+The viewer detects Phoenix or EDM4hep from the collections inside each
+event. If the file is inconclusive, choose a reader in **Events**. To
+override detection up front, use the arrow beside **Open events…** or the
+project file's context menu. Choose **Phoenix (GeV)**, **Phoenix (MeV)**
+or **EDM4hep**. Automatic detection assumes GeV. A file mixing both formats
+is rejected. A failed import keeps the previous event visible.
+
+Import reads the entire file into memory. Only the selected event has
+display geometry on the GPU. The arrows follow the file's key order,
+which can differ from numerical event order.
 
 You can navigate an event while the detector project is incomplete or still
 loading. The viewer keeps the saved detector camera and cut settings during
 an event-only session. Scripted captures with detector geometry require
 both `--input` and `--config` and wait for the detector to finish loading.
 
-The native `open`, `shot` and `bench` commands also accept a path. Phoenix
-is the default. Here is an example using the
+The native `open`, `shot` and `bench` commands accept `--event-file`.
+`--event-format` defaults to `auto`. Override it with `phoenix` or
+`edm4hep`. Only Phoenix accepts `--event-energy-scale`. For the
 [ATLAS AllCalo sample](event-data-and-outlines.md#rendering-stress-test-with-atlas-allcalo)
-saved as `atlas.json`. The energy scale converts MeV to GeV.
+saved as `atlas.json`, use 0.001 to convert MeV to GeV.
 
 ```bash
+nodehammer viewer open --event-file events.json
 nodehammer viewer open --event-file atlas.json --event-energy-scale 0.001 \
   --event-key 8504001/330000 --event-cut 1
 nodehammer viewer open --event-file events.json --event-format edm4hep
@@ -95,6 +154,136 @@ absolute energy in GeV. Negative deposits are blue. The command-line cut
 initializes the cell thresholds. The counts show how many source rows have
 display geometry before filtering. Changing events preserves controls for
 collections with the same kind and name.
+
+## Open or publish a recording
+
+[Pack a JSON map](events-cli.md) once, or take an indexed recording from
+[ACTS reconstruction](acts-events.md) or a [Geant4 run](framework-events.md).
+An NHE recording contains independent
+events, an index and a footer. The format is experimental. It preserves
+detector references and associations across live delivery and replay.
+
+```bash
+nodehammer events pack -i events.json -o run.nhe
+nodehammer events list -i run.nhe
+nodehammer viewer open --event-file run.nhe --event-index 1
+nodehammer viewer serve --event-file run.nhe --event-index 1
+nodehammer project publish --event-file run.nhe --event-index 1 -o build/replay
+```
+
+The examples select the second event. Use `--event-key` for a unique key.
+Use **Open events…** to browse a local recording on either platform, or
+right-click a recording in a project. Disk and browser file pickers read
+the index and requested event. An archive entry is already in memory.
+A single extracted NHE record also opens without an index.
+
+`viewer serve` and `project publish` accept a detector project or loose
+geometry and configuration alongside the recording. The detector stays in
+its own archive. Append `--web-assets build/emscripten/RelWithDebInfo`
+for a local WASM build. Both commands also accept a JSON map up to 64 MiB
+and the same format and energy options as native replay.
+
+Share a particular event with `?event=8504001%2F330000` or `?eventIndex=1`.
+A URL choice overrides the manifest default. Repeated keys require the
+zero-based index. For a published source, **Sync to URL** writes the
+displayed event's index and removes any earlier key. Local files and live
+steps leave the URL's event selection unchanged.
+The default fetches one event at a time. Add
+`&eventWindow=4` to read up to four adjacent records together. The viewer
+keeps one window of stored bytes, capped at eight records and 16 MiB,
+and decodes each record when selected. A larger event loads on its own.
+
+Serve `.nhe` with byte ranges and no extra HTTP compression. A server that
+ignores ranges can serve whole recordings up to 64 MiB. Keep recording
+URLs immutable. See the [manifest and range requirements](event-display-design.md#5-static-hosting-and-wasm).
+
+For exact [catalog matches](event-catalog.md), the viewer uses the
+detector's units automatically. Use `--event-world-scale 0.1` for a cm
+detector when there is no catalog. A manual scale takes precedence.
+World-space hits can still draw without a matching catalog.
+
+## Step through a running job
+
+Start one viewer in a terminal. For a native window, run
+
+```bash
+nodehammer viewer open --event-port 8080
+```
+
+For a browser, use the [bundle](../README.md#building). With a separate
+`just wasm` build, append `--web-assets build/emscripten/RelWithDebInfo`.
+If the browser does not open automatically, open the printed URL including
+`?liveEvents=1` in a single tab.
+
+```bash
+nodehammer viewer serve --live-events --port 8080
+```
+
+Both listeners use loopback and work without a detector. In a second
+terminal at the repository root, send two synthetic events with the
+[Python example](../examples/event_display/producer.py).
+
+```bash
+python3 examples/event_display/producer.py 8080
+```
+
+Inspect the first event in **View > Events**. The producer waits while you
+orbit, pick rows or change cuts. Once the event appears, choose **Next**
+to release one step. The next event keeps the camera and collection
+settings. **Stop** ends the session, even during loading. Closing the
+viewer cancels a pending step. When a job finishes or stops, you can
+start another producer against the same viewer.
+
+If a job crashes between events, choose **Stop** to free the viewer.
+The browser can connect after the first event is sent. Once connected,
+it renews a three-minute lease. A lost connection, sleeping computer or
+frozen tab that misses this window cancels the pending event. A replacement
+tab waits for control. Reload a disconnected tab to rejoin.
+
+To try a locked detector, run the browser viewer with the bundled ODD tracker.
+The bundled geometry uses cm.
+
+```bash
+nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml \
+  serve --live-events --port 8080 --event-world-scale 0.1
+```
+
+To send your own event map, append `events.json` to the Python command for
+Phoenix or `events.json --format edm4hep` for EDM4hep. Live input uses GeV
+and accepts up to 32 MiB per JSON or binary submission.
+
+For a C++20 producer, run the [example](../examples/event_display/producer.cpp)
+from a configured native tree.
+
+```bash
+cmake --build --preset conan-relwithdebinfo --target nodehammer_event_producer
+build/RelWithDebInfo/nodehammer_event_producer 8080
+```
+
+Replace `makeScene` with your framework's conversion to `EventScene`. Call
+[`showAndWait`](../examples/event_display/event_client.hpp) on the producer
+thread for each step. After the final **Next**, call `finish()` to release
+the session. The default binary format preserves the full event. Use
+`showRecordAndWait` to send a stored record unchanged, or choose
+`Format::Phoenix` for [Phoenix-compatible data](connector.md#phoenix-json).
+The [Geant4 example](framework-events.md) and [ACTS writer](acts-events.md)
+record the same bytes they send. For fitted tracks, select a row and browse
+**State** to see flags, parameters and attributes. Use **Inspect linked hit**
+to select the associated measurement when its collection is visible.
+
+## Follow a running job
+
+Start either live viewer above. For a producer that should keep running
+during inspection, try the optional monitor.
+
+```bash
+python3 examples/event_display/producer.py 8080 --monitor --repeat 30 --interval 0.3
+```
+
+**Pause** holds the displayed event. The server can replace a queued
+sample while the producer continues. **Resume** resumes delivery, skipping
+superseded samples. **Stop** ends monitoring. Use blocking mode to inspect
+every step. The two modes cannot run concurrently in one viewer.
 
 ## Inspect an event object
 
@@ -110,8 +299,8 @@ whole source row in white, including every segment of a selected track.
 event units. It also previews attributes, track states and linked cells with
 weights when available. A missing momentum stays absent.
 
-Picking uses the nearest event surface along the camera ray. It respects
-collection visibility, energy cuts and event clipping. You can pick through
+In **Auto** mode, picking uses the nearest event surface along the camera ray.
+It respects collection visibility, energy cuts and event clipping. You can pick through
 detector material. Hide the detector or use a cutaway to see an obscured
 highlight. Curved shapes use analytic intersections, so clicks next to a
 faceted edge can differ slightly from the rendered silhouette.
@@ -120,11 +309,50 @@ Click empty space or **Clear selection** to deselect. Hiding the selected
 collection, filtering out the row or changing events also clears selection.
 Dragging to orbit keeps the selection.
 
+## Hits and tracks
+
+Open **Events → Hits and tracks**. To study one candidate, click its line
+or select its collection row, enable **Isolate selected track** and set
+**Hits** to **Selected only**. This follows both direct track links and
+state-to-hit links. You can still select another candidate from the list.
+Clear the selection to restore the other tracks.
+
+- **Hits** can show all hits, only linked hits or the inspected hit, or no
+  hits. Collection visibility still applies. **Sensor outlines** is separate.
+- **States** defaults to **Selected track**. Choose **All** to compare
+  estimates or **Hidden** to remove the markers. A track without a drawable
+  path retains its point markers by default so you can pick it.
+- **Size**, **Minimum** and **Opacity** control hits and tracks independently.
+  Point hits start at 2.5 mm diameter with a 3 px minimum. Track lines start
+  at 1 mm with a 1.5 px minimum. Set a minimum to zero for pure world sizing.
+  Explicit hit boxes retain their dimensions.
+- **Track color** uses collection colors, charge sign or logarithmic momentum
+  magnitude. The panel shows the color key. Missing values use the collection
+  color. For Phoenix fits, a nonzero signed inverse momentum gives the sign
+  and, assuming unit charge when unspecified, the momentum magnitude.
+
+The inspector's **Display path** identifies the source of each line.
+The viewer uses the following order and leaves the recording unchanged.
+
+1. Follow a supplied trajectory of at least two points exactly.
+2. With two or more distinct global fitted positions, interpolate in state
+   order with cubic Hermite segments. Momentum or direction gives the tangent.
+   Missing tangents follow the chord. When possible, use fitted states at
+   accepted measurements. **Curve through all states** also includes material
+   crossings, outliers and holes with global estimates. You can always inspect
+   the original states, even when they lie off the displayed curve.
+3. For an isolated global initial estimate, **Fallback Bz** specifies an
+   approximate uniform axial field in tesla. The default is +2 T. A bend
+   requires charge and vector momentum. Neutral particles and zero-field
+   estimates follow a straight line given a direction. The preview stops
+   at 1,800 mm radius, 3,600 mm in either z direction, or one turn, whichever
+   comes first. This approximation omits material effects and field variation.
+
+Hit links never supply a fitted position. A local helix pivot or Phoenix
+`dparams` alone cannot place a track in the detector.
+
 ## What the display represents
 
-- Tracks follow supplied trajectory points. Without a path the viewer marks
-  available global positions. It does not extrapolate helices or infer a path
-  from links to measurements.
 - Hits and vertices use their supplied positions or shapes. An element ID
   alone can identify a sensor but provides no hit position.
 - Calorimeter deposits and clusters use display towers. Direction-only data
@@ -136,5 +364,6 @@ Dragging to orbit keeps the selection.
 - **Import notes** shows the first 100 diagnostics for the file. The
   EDM4hep reader groups repeated missing links by collection and relation.
 
-See the [event design](event-data-and-outlines.md) for the data model and
-the proposed on-disk detector catalog.
+See [event data and detector outlines](event-data-and-outlines.md) for the
+data model, catalog and proposed extensions. The [event display design](event-display-design.md)
+describes the live protocol and hosted recordings.

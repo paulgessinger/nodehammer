@@ -1,24 +1,85 @@
 #include <viewer/event_outlines.hpp>
 #include <viewer/event_source.hpp>
 
-#include "diagnostic_codes.hpp"
+#include "detail/file_io.hpp"
+#include "event/event_json.hpp"
+#include <fstream>
 
-#include <nodehammer/edm4hep_json.hpp>
 #include <nodehammer/event_builder.hpp>
-#include <nodehammer/phoenix_json.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
 namespace nodehammer::viewer {
 
+std::size_t EventSource::size() const {
+    if (browser) {
+        return browser->index.size();
+    }
+    return recording ? recording->index().size() : events.size();
+}
+
+std::string EventSource::key(std::size_t i) const {
+    if (browser) {
+        return browser->index.at(i).key;
+    }
+    return recording ? recording->index().at(i).key : events.at(i).key();
+}
+
+std::size_t EventSource::find(std::string_view wanted, std::optional<std::size_t> position) const {
+    if (position) {
+        if (*position >= size() || (!wanted.empty() && key(*position) != wanted)) {
+            throw Error(codes::kFatalCliUsage, "No matching event ordinal",
+                        std::to_string(*position));
+        }
+        return *position;
+    }
+    if (wanted.empty() && size()) {
+        return 0;
+    }
+    std::optional<std::size_t> found;
+    for (std::size_t i = 0; i < size(); ++i) {
+        if (key(i) == wanted) {
+            if (found) {
+                throw Error(codes::kFatalCliUsage, "Ambiguous event key, select an ordinal",
+                            wanted);
+            }
+            found = i;
+        }
+    }
+    if (!found) {
+        throw Error(codes::kFatalCliUsage, "No matching event", wanted);
+    }
+    return *found;
+}
+
+EventScene EventSource::read(std::size_t i) const {
+    if (browser) {
+        if (ordinal != i) {
+            throw Error(codes::kFatalEventRecording, "Event has not arrived");
+        }
+        return events.at(0);
+    }
+    return recording ? recording->read(i) : events.at(i);
+}
+
 void EventView::select(std::optional<EventSelection> picked) {
     fields = picked ? inspectEvent(current, *picked) : EventFields{};
     current.selection = picked;
+    reset_inspector_scroll = true;
+    track_state = picked ? inspectTrackState(current, *picked, 0) : std::nullopt;
+}
+
+void EventView::selectState(std::size_t state_index) {
+    if (current.selection && track_state && state_index < track_state->count &&
+        state_index != track_state->index) {
+        track_state = inspectTrackState(current, *current.selection, state_index);
+    }
 }
 
 void EventView::clearHiddenSelection() {
@@ -28,14 +89,18 @@ void EventView::clearHiddenSelection() {
 }
 
 EventRenderData EventView::prepare(std::size_t next, const EventDisplayOptions &options) {
-    auto display = options;
-    const auto &event = source.events.at(next);
-    if (source.detector && event.key() == "demo/sensors") {
-        // The full-detector demo markers are bigger than a pixel module.
-        display.hit_diameter = 3.5f;
-        display.track_diameter = 0.9f;
-    }
-    auto result = prepareEvent(event, display);
+    return prepare(source, next, options);
+}
+
+EventRenderData EventView::prepare(const EventSource &candidate, std::size_t next,
+                                   const EventDisplayOptions &options) {
+    auto result = prepareEvent(candidate.read(next), options);
+    applyStyles(result);
+    return result;
+}
+
+void EventView::applyStyles(EventRenderData &result) {
+    result.style = current.style;
     // Keep only presentation settings across gaps in collection coverage.
     for (const auto &layer : current.layers) {
         styles_.insert_or_assign({layer.kind, layer.name},
@@ -49,28 +114,93 @@ EventRenderData EventView::prepare(std::size_t next, const EventDisplayOptions &
             layer.energy_cut = it->second.energy_cut;
         }
     }
-    return result;
 }
 
-EventSource loadEvents(std::string_view json, std::string_view format, double energy_scale) {
-    if (format == "phoenix") {
-        auto result = fromPhoenixJson(json, {.energyToGeV = energy_scale});
-        if (result.events.empty()) {
-            throw Error(codes::kFatalPhoenixJson, "No events in Phoenix JSON");
+EventSource openEventPath(const std::filesystem::path &path, std::string_view format,
+                          std::optional<double> energy_scale) {
+    if (format == "auto" || format == "nhe") {
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        const auto size = file.tellg();
+        std::array<char, 4> tag{};
+        file.seekg(0);
+        const bool binary =
+            format == "nhe" || path.extension() == ".nhe" ||
+            (file.read(tag.data(), tag.size()) && (std::string_view{tag.data(), 4} == "NHE1" ||
+                                                   std::string_view{tag.data(), 4} == "NHI1"));
+        if (binary && size >= std::streamoff(eventFooterSize)) {
+            file.seekg(-std::streamoff(eventFooterSize), std::ios::end);
+            if (file.read(tag.data(), tag.size()) &&
+                std::string_view{tag.data(), tag.size()} == "NHT1") {
+                if (energy_scale) {
+                    throw Error(codes::kFatalCliUsage, "NHE energies are already in GeV");
+                }
+                EventSource source;
+                source.recording = std::make_shared<EventRecording>(path);
+                return source;
+            }
         }
-        return {std::move(result.events), std::move(result.diags)};
+        // Never load an interrupted multi-event recording as one raw record.
+        std::array<char, eventRecordHeaderSize> header{};
+        file.seekg(0);
+        if (file.read(header.data(), header.size()) && binary) {
+            if (std::streamoff(eventRecordSize(std::as_bytes(std::span{header}))) != size) {
+                throw Error(codes::kFatalEventRecording, "Missing NHE footer or truncated event");
+            }
+        }
     }
-    if (format == "edm4hep") {
-        if (energy_scale != 1.0) {
-            throw Error(codes::kFatalEdm4hepJson, "EDM4hep energies are already in GeV");
-        }
-        auto result = fromEdm4hepJson(json);
-        if (result.events.empty()) {
-            throw Error(codes::kFatalEdm4hepJson, "No events in EDM4hep JSON");
-        }
-        return {std::move(result.events), std::move(result.diags)};
+    std::vector<std::byte> bytes;
+    try {
+        bytes = nodehammer::detail::file_io::readFile(path);
+    } catch (const std::runtime_error &error) {
+        throw Error(codes::kFatalCliFileOpen, error.what(), path.string());
     }
-    throw Error(codes::kFatalImportFormatUnknown, "Unknown event format", format);
+    return loadEvents({reinterpret_cast<const char *>(bytes.data()), bytes.size()}, format,
+                      energy_scale);
+}
+
+EventSource loadEvents(std::string_view json, std::string_view format,
+                       std::optional<double> energy_scale) {
+    EventSource source;
+    const bool indexed =
+        json.size() >= eventFooterSize && json.substr(json.size() - eventFooterSize, 4) == "NHT1";
+    if (format == "nhe" ||
+        (format == "auto" && (json.starts_with("NHE1") || json.starts_with("NHI1")))) {
+        if (energy_scale) {
+            throw Error(codes::kFatalCliUsage, "NHE energies are already in GeV");
+        }
+        const auto bytes = std::as_bytes(std::span{json});
+        if (!indexed) {
+            source.events.push_back(decodeEventRecord(bytes));
+        } else {
+            // An archive member already lives in memory. Keep an immutable
+            // copy because ProjectFs may replace its backing storage.
+            auto buffer = std::make_shared<std::vector<std::byte>>(bytes.begin(), bytes.end());
+            source.recording = std::make_shared<EventRecording>(
+                buffer->size(), [buffer](std::uint64_t offset, std::size_t n) {
+                    if (offset > buffer->size() || n > buffer->size() - offset) {
+                        throw Error(codes::kFatalEventRecording, "Invalid NHE slice");
+                    }
+                    auto slice = std::span{*buffer}.subspan(static_cast<std::size_t>(offset), n);
+                    return std::vector<std::byte>(slice.begin(), slice.end());
+                });
+        }
+        return source;
+    }
+    event_json::readEventFile(json, format, energy_scale, source.events, source.diags,
+                              event_json::EventCount::Map);
+    return source;
+}
+
+EventSource loadSingleEvent(std::string_view json, std::string_view format,
+                            std::optional<double> energy_scale) {
+    EventSource source;
+    if (format == "nhe") {
+        source.events.push_back(decodeEventRecord(std::as_bytes(std::span{json})));
+        return source;
+    }
+    event_json::readEventFile(json, format, energy_scale, source.events, source.diags,
+                              event_json::EventCount::Single);
+    return source;
 }
 
 namespace {
@@ -81,8 +211,8 @@ constexpr std::array kPixels{34., 70., 116., 172.};
 constexpr std::array kStrips{260., 360., 500., 660., 820., 1020.};
 constexpr double kEcal = 1250.;
 
-// This example producer owns the samples and directions. The viewer itself
-// never assumes a magnetic field or fits a curve to the hit positions.
+// This producer supplies samples and directions. Explicit samples take
+// precedence over the viewer's fitted-state and initial-parameter paths.
 struct DemoTrack {
     double phi, dz_ds, signed_radius, shower_energy;
 

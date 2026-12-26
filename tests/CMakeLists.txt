@@ -1,5 +1,7 @@
 add_executable(nodehammer_tests
     test_main.cpp
+    event/test_event_record.cpp
+    event/test_event_recording.cpp
     geometry/test_approximation.cpp
     geometry/test_drift_chamber.cpp
     geometry/test_subtract_daughters.cpp
@@ -47,10 +49,16 @@ add_executable(nodehammer_tests
     viewer/test_byte_buffer.cpp
     viewer/test_app_state.cpp
     viewer/test_event_render_data.cpp
+    viewer/test_event_track_path.cpp
     viewer/test_event_source.cpp
+    viewer/test_event_session.cpp
+    viewer/test_event_step.cpp
     viewer/test_outline_data.cpp
     viewer/test_event_outlines.cpp
     viewer/test_event_pick.cpp
+    viewer/test_detector_inspector.cpp
+    viewer/test_detector_pick.cpp
+    viewer/test_detector_tree.cpp
     viewer/test_event_inspector.cpp
     viewer/test_wire_lod.cpp
     viewer/test_mesh_buffer_batch.cpp
@@ -78,9 +86,14 @@ if(NOT EMSCRIPTEN)
     # PRIVATE to the core, so this suite declares it rather than inheriting it
     # by accident -- the same rule tinygltf follows below.
     target_sources(nodehammer_tests PRIVATE web/test_static_server.cpp web/test_stage.cpp)
-    target_link_libraries(nodehammer_tests PRIVATE httplib::httplib)
+    target_link_libraries(nodehammer_tests PRIVATE nodehammer_event_http)
 
     target_sources(nodehammer_tests PRIVATE
+        cli/test_cli_events.cpp
+        viewer/test_event_producer.cpp
+        web/test_event_server.cpp
+        web/test_event_routes.cpp
+        web/test_event_client.cpp
         viewer/test_filesystem_project_fs.cpp
         viewer/test_native_bag_project_fs.cpp
     )
@@ -185,6 +198,7 @@ if(NODEHAMMER_WITH_VIEWER AND NOT EMSCRIPTEN)
     endfunction()
 
     nh_add_viewer_usage_test(missing_event_file NH0901 viewer open --event-file no-such-events.json)
+    nh_add_viewer_usage_test(live_non_loopback NH0900 viewer serve --host 0.0.0.0 --live-events)
     nh_add_viewer_usage_test(negative_event_cut NH0900 viewer open --event-demo --event-cut -1)
     nh_add_viewer_usage_test(unknown_event_key NH0900 viewer open --event-demo --event-key absent)
     nh_add_viewer_usage_test(partial_camera NH0900 viewer open --camera-distance 5)

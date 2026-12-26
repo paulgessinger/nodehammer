@@ -4,6 +4,7 @@
 #include <nodehammer/event_scene.hpp>
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -41,6 +42,50 @@ struct DetectorElementKey {
     std::uint64_t id{};
 };
 
+/// A source cell or channel ID. Ordinary IDs stay numeric. Keep the original
+/// text only when conversion would lose information, such as a leading zero.
+/// A default-constructed ID is absent. Zero is a valid ID.
+class CellId {
+  public:
+    CellId() = default;
+    template <std::integral T>
+        requires(!std::same_as<T, bool> && sizeof(T) <= sizeof(std::uint64_t))
+    CellId(T number) {
+        if constexpr (std::signed_integral<T>) {
+            if (number < 0) {
+                rejectNegative();
+            }
+        }
+        value_ = static_cast<std::uint64_t>(number);
+    }
+    CellId(std::nullptr_t) = delete;
+    NH_API CellId(std::string_view text);
+    template <std::convertible_to<std::string_view> T>
+    CellId(const T &text) : CellId(std::string_view{text}) {}
+
+    [[nodiscard]] explicit operator bool() const {
+        return !std::holds_alternative<std::monostate>(value_);
+    }
+    [[nodiscard]] std::optional<std::uint64_t> number() const {
+        if (const auto *n = std::get_if<std::uint64_t>(&value_)) {
+            return *n;
+        }
+        return {};
+    }
+    [[nodiscard]] const std::string *text() const { return std::get_if<std::string>(&value_); }
+    [[nodiscard]] std::string toString() const {
+        if (const auto n = number()) {
+            return std::to_string(*n);
+        }
+        return text() ? *text() : std::string{};
+    }
+    bool operator==(const CellId &) const = default;
+
+  private:
+    [[noreturn]] static NH_API void rejectNegative();
+    std::variant<std::monostate, std::uint64_t, std::string> value_;
+};
+
 namespace detail {
 struct BuilderAccess;
 
@@ -75,7 +120,8 @@ struct HitInput {
     std::optional<EventSegment> segment{};
     std::optional<EventBox> box{};
     std::optional<DetectorElementKey> element{};
-    std::optional<std::string> channelId{}, sourceId{};
+    CellId channelId{};
+    std::optional<std::string> sourceId{};
     std::optional<double> time{}, energyDeposit{};
     bool circular{};
     EventAttributes attributes{};
@@ -193,7 +239,7 @@ struct CaloCellInput {
     double energy{};
     EventDirection direction{};
     CaloDisplay display{};
-    std::optional<std::string> cellId{};
+    CellId cellId{};
     std::optional<Vec3> position{};
     std::optional<double> time{};
     std::optional<DetectorElementKey> element{};
@@ -223,7 +269,7 @@ struct CaloClusterInput {
     double energy{};
     EventDirection direction{};
     CaloDisplay display{};
-    std::optional<std::string> cellId{};
+    CellId cellId{};
     std::optional<Vec3> position{};
     std::optional<double> time{}, intrinsicTheta{}, intrinsicPhi{};
     EventAttributes attributes{};
@@ -251,14 +297,14 @@ struct CaloPlane {
 struct PlanarCellInput {
     std::array<double, 2> position{};
     double cellSize{}, energy{};
-    std::optional<std::string> cellId{};
+    CellId cellId{};
     EventAttributes attributes{};
 };
 
 struct IrregularCellInput {
     std::array<Vec3, 8> corners{};
     std::optional<double> energy{};
-    std::optional<std::string> cellId{};
+    CellId cellId{};
     EventAttributes attributes{};
 };
 
@@ -407,6 +453,8 @@ class EventBuilder {
     EventBuilder &operator=(EventBuilder &&) noexcept = default;
 
     NH_API void setAttributes(EventAttributes attributes);
+    /// Bind detector element keys to an exact annotated geometry revision.
+    NH_API void setDetectorRevision(std::string revision);
     NH_API HitCollection hits(std::string_view name);
     NH_API TrackCollection tracks(std::string_view name);
     NH_API VertexCollection vertices(std::string_view name);

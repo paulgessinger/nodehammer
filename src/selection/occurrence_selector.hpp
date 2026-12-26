@@ -15,6 +15,17 @@ struct OccurrenceIndex;
 struct OccurrenceMask;
 } // namespace detail
 
+// Selection and hoisting preserve preorder. Keep only the selection mask
+// and its rank index after the source tree and selection view go away.
+class SelectionOrdinals {
+  public:
+    [[nodiscard]] uint64_t sourceOrdinal(uint64_t retained) const;
+
+  private:
+    friend class SelectedOccurrences;
+    std::shared_ptr<const detail::OccurrenceMask> mask_;
+};
+
 struct OccurrenceSelectionOptions {
     // nullopt explicitly requests every detail. The default bounds retained
     // orphan messages; exact warning counts are independent of this limit.
@@ -76,6 +87,11 @@ class SelectedOccurrences {
     [[nodiscard]] uint64_t subtreeSize(const OccurrenceId &id) const;
     [[nodiscard]] bool contains(const OccurrenceId &id) const;
     [[nodiscard]] SelectedOccurrence materialize(const OccurrenceId &id) const;
+    [[nodiscard]] SelectionOrdinals ordinals() const {
+        SelectionOrdinals result;
+        result.mask_ = mask_;
+        return result;
+    }
     // Retained mask + rank array payload, excluding prototypes, tags, caches,
     // diagnostics and allocator/container overhead. Initially-all-present is zero.
     [[nodiscard]] std::size_t storageBytes() const;

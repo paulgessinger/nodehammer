@@ -115,6 +115,11 @@ table RenderNode {
     // across the worker→viewer round-trip or hull LOD is a no-op in WASM.
     lod_proxy_bindings:[MeshBinding];
     wire_lod:WireLod;
+    // Placement identity for picking survives the compute worker transfer.
+    // Zero is the source root. An absent ordinal means no mapping is known.
+    source_ordinal:ulong = null;
+    merged_descendants:bool;
+    merged_ordinals:[ulong];
     // Other free-form extras remain export-only and are omitted.
 }
 

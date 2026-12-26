@@ -33,13 +33,15 @@ prepareSceneForTessellationFromInputs(config::NHConfig config, const ir::semanti
     std::optional<ir::semantic::Scene> carved;
     if (geometry::hasDaughterSubtraction(prep.config)) {
         carved = source;
+        carved->detector.reset();
         prep.diags.append(geometry::subtractDaughters(*carved, prep.config));
     }
     const auto &selectionSource = carved ? *carved : source;
     if (!prep.config.selection.empty()) {
         DiagnosticList selectionDiags;
         scene = ir::semantic::selectCopy(selectionSource, prep.config.selection,
-                                         prep.config.hoistOrphans, selectionDiags);
+                                         prep.config.hoistOrphans, selectionDiags,
+                                         &prep.sourceMapping.selected);
         prep.diags.append(selectionDiags);
     } else {
         if (carved)
@@ -48,11 +50,14 @@ prepareSceneForTessellationFromInputs(config::NHConfig config, const ir::semanti
             scene = source;
     }
 
+    // The viewer resolves elements against the immutable source. Its preorder
+    // ordinals have no meaning in a simplified rendering of that source.
+    scene.detector.reset();
     auto chamberDiags = geometry::optimizeDriftChambers(scene, prep.config);
     prep.diags.append(chamberDiags);
     diagnostics::throwIfErrors(chamberDiags, "drift chamber optimization");
 
-    auto approximationDiags = geometry::approximate(scene, prep.config);
+    auto approximationDiags = geometry::approximate(scene, prep.config, &prep.sourceMapping.hulls);
     prep.diags.append(approximationDiags);
     diagnostics::throwIfErrors(approximationDiags, "geometry approximation");
 

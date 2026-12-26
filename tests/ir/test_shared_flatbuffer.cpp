@@ -116,9 +116,43 @@ TEST_CASE("NHS9 rejects unsupported versions and malformed references",
     SECTION("required feature") {
         auto bytes = original;
         auto *root = const_cast<fb::SharedGeometry *>(fb::GetSharedGeometry(bytes.data()));
-        setField(root, fb::SharedGeometry::VT_REQUIRED_FEATURES, uint64_t{4});
+        setField(root, fb::SharedGeometry::VT_REQUIRED_FEATURES, uint64_t{8});
         REQUIRE_THROWS_WITH(sceneFromBytes(bytes),
                             "NHS9: unsupported schema version or required features");
+    }
+    SECTION("missing required detector table") {
+        auto bytes = original;
+        auto *root = const_cast<fb::SharedGeometry *>(fb::GetSharedGeometry(bytes.data()));
+        setField(root, fb::SharedGeometry::VT_REQUIRED_FEATURES, uint64_t{4});
+        REQUIRE_THROWS_WITH(sceneFromBytes(bytes), "NHS9: inconsistent detector catalog feature");
+    }
+    SECTION("unflagged detector table") {
+        auto scene = sample();
+        scene.detector.emplace().readouts["sensor"] = {{0, 0}};
+        auto bytes = sceneToBytes(scene);
+        auto *root = const_cast<fb::SharedGeometry *>(fb::GetSharedGeometry(bytes.data()));
+        setField(root, fb::SharedGeometry::VT_REQUIRED_FEATURES, uint64_t{0});
+        REQUIRE_THROWS_WITH(sceneFromBytes(bytes), "NHS9: inconsistent detector catalog feature");
+    }
+    SECTION("duplicate detector IDs in the wire columns") {
+        auto scene = sample();
+        scene.detector.emplace().readouts["sensor"] = {{5, 0}, {8, 2}};
+        auto bytes = sceneToBytes(scene);
+        const auto *root = fb::GetSharedGeometry(bytes.data());
+        auto *ids = const_cast<flatbuffers::Vector<std::uint64_t> *>(
+            root->detector()->readouts()->Get(0)->id_deltas());
+        ids->Mutate(1, 0);
+        REQUIRE_THROWS_WITH(sceneFromBytes(bytes), "duplicate or unordered detector element ID");
+    }
+    SECTION("out-of-order aliases in the wire columns") {
+        auto scene = sample();
+        scene.detector.emplace().readouts["sensor"] = {{5, 0}, {8, 0}};
+        auto bytes = sceneToBytes(scene);
+        const auto *root = fb::GetSharedGeometry(bytes.data());
+        auto *ids = const_cast<flatbuffers::Vector<std::uint64_t> *>(
+            root->detector()->readouts()->Get(0)->id_deltas());
+        ids->Mutate(1, std::numeric_limits<std::uint64_t>::max());
+        REQUIRE_THROWS_WITH(sceneFromBytes(bytes), "NHS9: unordered detector IDs on one placement");
     }
     SECTION("transform") {
         auto bytes = original;

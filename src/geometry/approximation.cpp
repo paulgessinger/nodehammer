@@ -46,10 +46,16 @@ class Approximation {
                                    : selection::Predicate{[](const auto &) { return true; }}});
     }
 
-    DiagnosticList run(Scene &destination) {
+    DiagnosticList run(Scene &destination, std::vector<HullReplacement> *replacements) {
+        replacements_ = replacements;
         OccurrenceId route;
         result_.root.logVolId = visit(source_.root, route, "/" + segment(route, source_.root));
         if (!diags_.hasErrors() && changed_) {
+            if (source_.detector && !result_.detector) {
+                diags_.warn(codes::kWarnDetectorCatalogDropped,
+                            "Dropped detector catalog because convex hull replacement removed "
+                            "placements and changed source ordinals");
+            }
             result_.collectGarbage();
             result_.deduplicateShapes();
             result_.deduplicateLogVols();
@@ -196,6 +202,7 @@ class Approximation {
         for (std::size_t i = 0; i != volume.daughters.size(); ++i) {
             const auto &child = volume.daughters[i];
             route.push_back(i);
+            ++removed_;
             collect(child, route, path + "/" + segment(route, child),
                     transform * child.localTransform, parts, key);
             route.pop_back();
@@ -259,6 +266,7 @@ class Approximation {
         return id;
     }
     LogVolId visit(const DaughterPlacement &edge, OccurrenceId &route, const std::string &path) {
+        const auto ordinal = retained_++;
         const auto &volume = source_.logVols.at(edge.logVolId);
         if (settings(edge, route, path).replace) {
             const auto shape = hull(edge, route, path);
@@ -268,6 +276,14 @@ class Approximation {
             const auto id = clone(volume);
             auto &replacement = result_.logVols.at(id);
             replacement.shapeId = shape;
+            // Descendant removal shifts the preorder ordinals of later
+            // siblings, even when every catalog entry remains in bounds.
+            if (!replacement.daughters.empty()) {
+                result_.detector.reset();
+                if (replacements_) {
+                    replacements_->push_back({ordinal, removed_});
+                }
+            }
             replacement.daughters.clear();
             for (std::size_t i = 0; i != volume.daughters.size(); ++i)
                 result_.metadata.placementTags.erase({id, i});
@@ -304,19 +320,26 @@ class Approximation {
     Scene result_;
     DiagnosticList diags_;
     bool changed_{};
+    std::uint64_t retained_{};
+    std::uint64_t removed_{};
+    std::vector<HullReplacement> *replacements_{};
     std::vector<Rule> rules_;
     std::map<std::tuple<uint64_t, int, double>, std::vector<glm::dvec3>> points_;
     std::unordered_map<std::string, ShapeId> hulls_;
 };
 } // namespace
 
-DiagnosticList approximate(ir::semantic::Scene &scene, const config::NHConfig &config) {
+DiagnosticList approximate(ir::semantic::Scene &scene, const config::NHConfig &config,
+                           std::vector<HullReplacement> *replacements) {
+    if (replacements) {
+        replacements->clear();
+    }
     if (std::none_of(config.rules.begin(), config.rules.end(),
                      [](const auto &rule) {
                          return rule.geometry && !rule.geometry->replaceDescendants.empty();
                      }) ||
         scene.logVols.empty())
         return {};
-    return Approximation{scene, config}.run(scene);
+    return Approximation{scene, config}.run(scene, replacements);
 }
 } // namespace nodehammer::geometry

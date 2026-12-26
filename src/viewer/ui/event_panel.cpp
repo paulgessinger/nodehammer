@@ -1,6 +1,8 @@
 #include "event_panel.hpp"
 
+#include <viewer/event_outlines.hpp>
 #include <viewer/event_source.hpp>
+#include <viewer/event_step.hpp>
 
 #include <glm/gtc/type_ptr.hpp>
 #include <imgui.h>
@@ -13,9 +15,90 @@
 namespace nodehammer::viewer::ui {
 namespace {
 
+void formatChoices(const std::function<void(std::string_view, std::optional<double>)> &choose) {
+    if (ImGui::Selectable("Phoenix (GeV)")) {
+        choose("phoenix", 1.);
+    }
+    if (ImGui::Selectable("Phoenix (MeV)")) {
+        choose("phoenix", 0.001);
+    }
+    if (ImGui::Selectable("EDM4hep")) {
+        choose("edm4hep", std::nullopt);
+    }
+}
+
+// Keep Stop reachable during decode, even before the first event arrives.
+bool liveControls(const ViewerUiContext &ctx, const UiActions &actions) {
+    if (!ctx.event_connection_error.empty()) {
+        ImGui::TextWrapped("%.*s", static_cast<int>(ctx.event_connection_error.size()),
+                           ctx.event_connection_error.data());
+        return false;
+    }
+    if (ctx.event_stopping) {
+        ImGui::TextDisabled("Session stopped");
+        return false;
+    }
+    if (!ctx.event_step) {
+        if (ctx.cfg.live_events) {
+            ImGui::TextDisabled("Waiting for producer...");
+        }
+        return false;
+    }
+    const auto &step = *ctx.event_step;
+    const auto status = step.status();
+    if (step.monitor && ctx.events_paused) {
+        ImGui::TextDisabled("Monitor paused");
+    } else {
+        ImGui::TextDisabled("%s   Step %llu", step.monitor ? "Monitor" : "Live",
+                            static_cast<unsigned long long>(step.sequence));
+    }
+    ImGui::SetItemTooltip("Session %s", step.session.c_str());
+    if (status == StepStatus::Failed) {
+        ImGui::TextWrapped("%s", step.error().c_str());
+        if (!step.failedWhileAttached()) {
+            return false;
+        }
+    }
+    if (status == StepStatus::Cancelled || status == StepStatus::Stop) {
+        ImGui::TextDisabled("%s", status == StepStatus::Stop ? "Stopped" : "Cancelled");
+        return false;
+    }
+    // Monitoring can replace a step between mouse-down and mouse-up.
+    // Keep a stable control ID for the lifetime of the publishing job.
+    if (step.monitor) {
+        ImGui::PushID(step.session.c_str());
+        if (ImGui::Button(ctx.events_paused ? "Resume" : "Pause")) {
+            actions.pause_events(!ctx.events_paused);
+        }
+    } else {
+        ImGui::PushID(&step);
+        ImGui::BeginDisabled(status != StepStatus::Presented);
+        if (ImGui::Button("Next")) {
+            actions.next_step();
+        }
+        ImGui::EndDisabled();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Stop")) {
+        actions.stop_step();
+    }
+    ImGui::PopID();
+    if (!step.monitor && status == StepStatus::Next) {
+        ImGui::TextDisabled("Waiting for producer...");
+    } else if (status == StepStatus::Loading && !ctx.events_paused) {
+        if (ctx.quality.debug_view == DebugView::Overdraw) {
+            ImGui::TextWrapped("Turn off Overdraw to display the event.");
+        } else {
+            ImGui::TextDisabled("Loading event...");
+        }
+    }
+    return true;
+}
+
 void eventSelector(const EventView &view, float scale, const UiActions &actions) {
-    const auto &events = view.source.events;
-    auto next = view.index;
+    const auto &events = view.source;
+    const auto target = view.loading_index.value_or(view.index);
+    auto next = target;
     ImGui::BeginDisabled(next == 0);
     if (ImGui::ArrowButton("##previous", ImGuiDir_Left)) {
         --next;
@@ -30,24 +113,206 @@ void eventSelector(const EventView &view, float scale, const UiActions &actions)
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1.f);
     if (ImGui::BeginCombo("##event", view.current.source.key().c_str())) {
-        for (std::size_t i = 0; i < events.size(); ++i) {
-            ImGui::PushID(static_cast<int>(i));
-            if (ImGui::Selectable(events[i].key().c_str(), i == view.index)) {
-                next = i;
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(events.size()));
+        clipper.IncludeItemByIndex(static_cast<int>(target));
+        while (clipper.Step()) {
+            for (auto i = static_cast<std::size_t>(clipper.DisplayStart);
+                 i < static_cast<std::size_t>(clipper.DisplayEnd); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                if (ImGui::Selectable(events.key(i).c_str(), i == target)) {
+                    next = i;
+                }
+                ImGui::PopID();
             }
-            ImGui::PopID();
         }
         ImGui::EndCombo();
     }
-    if (next != view.index) {
+    if (next != target) {
         actions.select_event(next, scale);
+    }
+    if (events.recording || events.browser) {
+        ImGui::TextDisabled("NHE   %zu / %zu", view.index + 1, events.size());
+        if (view.loading_index) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("Loading %zu...", *view.loading_index + 1);
+        }
     }
     const auto &scene = view.current.source;
     ImGui::TextDisabled("Run %s    Event %s", scene.runNumber().value_or("-").c_str(),
                         scene.eventNumber().value_or("-").c_str());
 }
 
-void selectionDetails(const EventView &view, const UiActions &actions) {
+void detailFields(const char *id, const EventFields &fields, float lines) {
+    if (ImGui::BeginChild(id, {0.f, ImGui::GetTextLineHeightWithSpacing() * lines})) {
+        for (const auto &[key, value] : fields) {
+            ImGui::TextWrapped("%s  %s", key.c_str(), value.c_str());
+        }
+    }
+    ImGui::EndChild();
+}
+
+template <class Mode> bool modeCombo(const char *label, Mode &mode, const char *choices) {
+    int index = static_cast<int>(mode);
+    if (!ImGui::Combo(label, &index, choices)) {
+        return false;
+    }
+    mode = static_cast<Mode>(index);
+    return true;
+}
+
+void trackPaths(const EventRenderData &data, const UiActions &actions) {
+    const auto applied = data.field_z;
+    bool all_states = data.all_states;
+    const bool changed = ImGui::Checkbox("Curve through all states", &all_states);
+    ImGui::SetItemTooltip(
+        "By default, interpolate fitted states at accepted measurements when possible.\n"
+        "Enable to include material, hole and outlier states in the curve.");
+    // Keep the preview in the panel. Rebuilding the current event on every
+    // slider tick would repeatedly resample and upload all of its tracks.
+    auto *storage = ImGui::GetStateStorage();
+    const auto key = ImGui::GetID("##pending_field");
+    float field = storage->GetFloat(key, applied);
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::SliderFloat("##field", &field, -20.f, 20.f, "Fallback Bz   %.2f T",
+                       ImGuiSliderFlags_AlwaysClamp);
+    const bool commit =
+        ImGui::IsItemDeactivatedAfterEdit() && std::isfinite(field) && field != applied;
+    storage->SetFloat(key, ImGui::IsItemActive() || commit ? field : applied);
+    ImGui::SetItemTooltip("Uniform field for tracks with only initial parameters.\n"
+                          "Supplied paths and fitted states are unchanged.");
+    if (commit || changed) {
+        actions.event_paths_changed(commit ? field : applied, all_states);
+    }
+}
+
+void hitAndTrackControls(EventRenderData &data, const UiActions &actions) {
+    const auto has = [&](EventKind kind) {
+        return std::ranges::any_of(data.layers, [kind](const auto &l) { return l.kind == kind; });
+    };
+    const bool hits = has(EventKind::Hit);
+    const bool tracks = has(EventKind::Track);
+    if ((!hits && !tracks) || !ImGui::CollapsingHeader("Hits and tracks")) {
+        return;
+    }
+    auto &style = data.style;
+    bool visibility_changed = false;
+    bool style_changed = false;
+    ImGui::PushItemWidth(-ImGui::CalcTextSize("Track color").x -
+                         ImGui::GetStyle().ItemInnerSpacing.x);
+    if (hits) {
+        visibility_changed |= modeCombo("Hits", style.hits, "All\0Selected only\0Hidden\0");
+        ImGui::SetItemTooltip("Selected only shows the inspected hit or hits linked to the "
+                              "selected track.\nHidden collections stay hidden.");
+    }
+    if (tracks) {
+        visibility_changed |= modeCombo("States", style.states, "All\0Selected track\0Hidden\0");
+        ImGui::SetItemTooltip("Show markers at fitted state positions.");
+        visibility_changed |= ImGui::Checkbox("Isolate selected track", &style.isolate_track);
+        ImGui::SetItemTooltip("Select a track in the scene or a collection.\n"
+                              "Clear the selection to see all tracks again.");
+        style_changed |=
+            modeCombo("Track color", style.track_color, "Collection\0Charge\0Momentum\0");
+        ImGui::PushTextWrapPos(0.f);
+        if (style.track_color == TrackColor::Charge) {
+            ImGui::TextDisabled("+ coral, - blue. Neutral and unknown use the collection color.");
+        } else if (style.track_color == TrackColor::Momentum) {
+            ImGui::TextDisabled("|p| in GeV/c (log scale)\n0.1 blue, 1 teal, 10 gold, 100 pink. "
+                                "Unknown uses the collection color.");
+        }
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::PopItemWidth();
+
+    if (ImGui::BeginTable("##sizes", hits && tracks ? 3 : 2)) {
+        ImGui::TableSetupColumn("##labels", ImGuiTableColumnFlags_WidthFixed);
+        if (hits) {
+            ImGui::TableSetupColumn("Hits", ImGuiTableColumnFlags_WidthStretch);
+        }
+        if (tracks) {
+            ImGui::TableSetupColumn("Tracks", ImGuiTableColumnFlags_WidthStretch);
+        }
+        ImGui::TableHeadersRow();
+        const auto slider = [](const char *id, float &value, float min, float max,
+                               const char *format) {
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1.f);
+            return ImGui::SliderFloat(id, &value, min, max, format, ImGuiSliderFlags_AlwaysClamp);
+        };
+        const auto row = [&](const char *label, const char *hint, float &hit, float &track,
+                             float min, float max, const char *format) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(label);
+            ImGui::SetItemTooltip("%s", hint);
+            ImGui::PushID(label);
+            bool changed = hits && slider("##hit", hit, min, max, format);
+            changed |= tracks && slider("##track", track, min, max, format);
+            ImGui::PopID();
+            return changed;
+        };
+        style_changed |= row("Size", "Scale hit diameters and track widths in detector units.",
+                             style.hit_scale, style.track_scale, 0.1f, 5.f, "%.2fx");
+        style_changed |= row("Minimum", "Minimum on-screen size when zoomed out. Zero disables it.",
+                             style.min_hit_pixels, style.min_track_pixels, 0.f, 10.f, "%.1f px");
+        visibility_changed |= row("Opacity", "Zero hides the objects. One makes them opaque.",
+                                  style.hit_opacity, style.track_opacity, 0.f, 1.f, "%.2f");
+        ImGui::EndTable();
+    }
+    if (visibility_changed) {
+        actions.event_visibility_changed();
+    } else if (style_changed) {
+        actions.event_style_changed();
+    }
+    if (tracks) {
+        trackPaths(data, actions);
+    }
+}
+
+void trackStateDetails(EventView &view, const UiActions &actions) {
+    const ImU64 first = 0, last = view.track_state->count - 1;
+    const ImU64 original = view.track_state->index;
+    ImU64 index = original;
+    ImGui::BeginDisabled(index == first);
+    if (ImGui::ArrowButton("##previous_state", ImGuiDir_Left)) {
+        --index;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(index == last);
+    if (ImGui::ArrowButton("##next_state", ImGuiDir_Right)) {
+        ++index;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::BeginDisabled(first == last);
+    ImGui::SliderScalar("##state", ImGuiDataType_U64, &index, &first, &last, "State [%llu]",
+                        ImGuiSliderFlags_AlwaysClamp);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Track state index (0 to %llu). Ctrl-click to enter an index.", last);
+    if (index != original) {
+        view.selectState(static_cast<std::size_t>(index));
+    }
+    if (view.reset_inspector_scroll || index != original) {
+        ImGui::SetNextWindowScroll({0.f, 0.f});
+    }
+    detailFields("##state_fields", view.track_state->fields, 8.f);
+    if (const auto hit = view.track_state->hit) {
+        const bool visible = eventRowVisible(view.current, *hit);
+        ImGui::BeginDisabled(!visible);
+        if (ImGui::SmallButton("Inspect linked hit")) {
+            actions.select_event_row(hit->layer, hit->row, 0);
+        }
+        ImGui::EndDisabled();
+        if (!visible && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Enable hits and their collection to select this hit.");
+        }
+    }
+}
+
+void selectionDetails(EventView &view, const ViewerUiContext &ctx, const UiActions &actions) {
     if (!view.current.selection) {
         ImGui::TextDisabled("Select a row or click an event object.");
         return;
@@ -60,12 +325,26 @@ void selectionDetails(const EventView &view, const UiActions &actions) {
         actions.clear_event_selection();
         return;
     }
-    if (ImGui::BeginChild("##fields", {0.f, ImGui::GetTextLineHeightWithSpacing() * 8.f})) {
-        for (const auto &[key, value] : view.fields) {
-            ImGui::TextWrapped("%s  %s", key.c_str(), value.c_str());
+    if (ctx.outlines && *ctx.outlines && actions.reveal_placement) {
+        const auto state = view.track_state ? view.track_state->index : 0;
+        if (const auto ordinal = (*ctx.outlines)->placement(view.current, selected, state)) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Inspect geometry")) {
+                actions.reveal_placement(*ordinal);
+            }
+            ImGui::SetItemTooltip("Reveal this detector element in the Geometry tree");
         }
     }
-    ImGui::EndChild();
+    if (view.reset_inspector_scroll) {
+        ImGui::SetNextWindowScroll({0.f, 0.f});
+    }
+    detailFields("##fields", view.fields, view.track_state ? 4.f : 8.f);
+    if (view.track_state) {
+        trackStateDetails(view, actions);
+    }
+    if (view.current.selection == selected) {
+        view.reset_inspector_scroll = false;
+    }
 }
 
 void collectionRows(const EventRenderData &data, std::size_t index, int reveal,
@@ -96,7 +375,7 @@ void collectionRows(const EventRenderData &data, std::size_t index, int reveal,
                 const auto label = eventRowLabel(data, ref);
                 ImGui::BeginDisabled(!eventRowVisible(data, ref));
                 if (ImGui::Selectable(label.c_str(), data.selection == ref)) {
-                    actions.select_event_row(index, ref.row);
+                    actions.select_event_row(index, ref.row, 0);
                 }
                 ImGui::EndDisabled();
             }
@@ -178,24 +457,49 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
         return;
     }
     auto &view = *ctx.events;
-    if (ImGui::Button("Load ODD demo")) {
-        actions.demo_events();
+    const bool live = liveControls(ctx, actions);
+    if (!live) {
+        if (ImGui::Button("Open events…")) {
+            actions.pick_events("auto", std::nullopt);
+        }
+        ImGui::SameLine();
+        if (ImGui::ArrowButton("##choose_reader", ImGuiDir_Down)) {
+            ImGui::OpenPopup("Open events as");
+        }
+        ImGui::SetItemTooltip("Choose format and energy units");
+        if (ImGui::BeginPopup("Open events as")) {
+            formatChoices(actions.pick_events);
+            ImGui::EndPopup();
+        }
+        if (actions.resolve_format) {
+            ImGui::TextWrapped("Could not identify the event format. Choose a reader.");
+            formatChoices(actions.resolve_format);
+            if (ImGui::Button("Cancel")) {
+                actions.resolve_format({}, std::nullopt);
+            }
+        }
+        if (ImGui::Button("Load ODD demo")) {
+            actions.demo_events();
+        }
+        if (view.current.source.valid()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Unload")) {
+                actions.clear_events();
+                ImGui::End();
+                return;
+            }
+        }
     }
     if (!view.current.source.valid()) {
-        ImGui::Spacing();
-        ImGui::TextWrapped("Add a JSON file in Project. Right-click it to choose Phoenix (GeV or "
-                           "MeV) or EDM4hep.");
-        ImGui::End();
-        return;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Unload")) {
-        actions.clear_events();
         ImGui::End();
         return;
     }
     ImGui::Separator();
-    eventSelector(view, ctx.cfg.event_world_scale, actions);
+    if (live) {
+        ImGui::TextWrapped("%s", view.current.source.key().c_str());
+    } else {
+        eventSelector(view, view.current.world_scale, actions);
+    }
     if (ImGui::Button("Frame event")) {
         actions.frame_event();
     }
@@ -213,7 +517,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     }
     ImGui::TextDisabled("Detector units");
     ImGui::SameLine();
-    const float scale = ctx.cfg.event_world_scale;
+    const float scale = view.current.world_scale;
     if (ImGui::RadioButton("mm", scale == 1.f) && scale != 1.f) {
         actions.select_event(view.index, 1.f);
     }
@@ -257,7 +561,8 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
         ImGui::TreePop();
     }
     ImGui::TextDisabled("%u draws   %u instances", ctx.event_draws, ctx.event_instances);
-    selectionDetails(view, actions);
+    hitAndTrackControls(view.current, actions);
+    selectionDetails(view, ctx, actions);
     ImGui::SeparatorText("Collections");
     if (!view.current.instance_count && !view.visible_outlines) {
         ImGui::TextWrapped("No drawable positions or directions in this event.");

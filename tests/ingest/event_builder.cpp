@@ -16,6 +16,9 @@ static_assert(!std::is_copy_constructible_v<EventBuilder>);
 static_assert(std::is_nothrow_move_constructible_v<EventBuilder>);
 static_assert(std::is_copy_constructible_v<EventScene>);
 static_assert(!std::is_convertible_v<HitRef, TrackRef>);
+static_assert(!std::is_constructible_v<CellId, double>);
+static_assert(!std::is_constructible_v<CellId, bool>);
+static_assert(!std::is_constructible_v<CellId, std::nullptr_t>);
 
 void check(bool condition, const char *message) {
     if (!condition) {
@@ -238,6 +241,12 @@ void columns() {
     constexpr std::array<std::uint64_t, 2> ids{0, 18446744073709551615ULL};
     constexpr std::array shortColumn{1.0};
     check(hits.extend({}) == 0 && cells.extend({}) == 0, "empty input");
+    rejects([&] { hits.add({.position = Vec3{}, .channelId = -1}); });
+    rejects(
+        [&] { cells.add({.energy = 1.2, .cellId = std::numeric_limits<std::int64_t>::min()}); });
+    check(CellId{0}.number() == 0u && CellId{ids.back()}.number() == ids.back() &&
+              CellId{"-1"}.toString() == "-1",
+          "numeric ID boundaries and text labels");
     hits.add({.position = Vec3{}});
     cells.add({.energy = 1.2, .cellId = "0012"});
     rejects([&] { hits.extend({.position = positions, .time = shortColumn}); });
@@ -279,8 +288,14 @@ void columns() {
     const auto &e = EventAccess::get(scene);
     const auto &t = e.tracks.front().rows.front();
     const auto *hit = resolve(e.hits, t.hits->front());
+    const auto &padded = e.caloCells.front().rows.front().cellId;
+    check(padded.text() && *padded.text() == "0012", "padded source ID");
+    check(!e.hits.front().rows.front().channelId &&
+              e.hits.front().rows.at(h).channelId.number() == 0u &&
+              e.caloCells.front().rows.at(c).cellId.number() == 0u,
+          "zero and absent source IDs");
     check(t.hits->size() == 2 && hit->time == 3.4 && hit->energyDeposit == 2 &&
-              hit->channelId == "18446744073709551615" && t.states->front().hit->row == 1 &&
+              hit->channelId.number() == ids.back() && t.states->front().hit->row == 1 &&
               t.attributes.size() == 1 &&
               std::get<std::string>(t.attributes.front().second.value) == "new",
           "bulk hits");
@@ -294,7 +309,7 @@ void columns() {
     check(cl.weights.front() == 0 && cl.weights.back() == 0.75 &&
               resolve(e.caloCells, cl.hits->front())->energy == -1.5 &&
               cell->position == positions.back() && cell->direction.eta == 1.5 &&
-              cell->direction.phi == -0.5 && cell->cellId == "18446744073709551615" &&
+              cell->direction.phi == -0.5 && cell->cellId.number() == ids.back() &&
               cell->time == 3.4,
           "bulk calorimeter data");
 }
@@ -339,13 +354,14 @@ void elementBatches() {
     const auto *hit = resolve(e.hits, e.tracks.front().rows.front().hits->front());
     const auto *cell = resolve(e.caloCells, e.caloClusters.front().rows.front().hits->front());
     check(hit && hit->element->readout == "Pixel" && hit->element->id == ids[1] &&
-              hit->channelId == "17" && std::holds_alternative<std::monostate>(hit->shape) &&
+              hit->channelId.number() == source[1] &&
+              std::holds_alternative<std::monostate>(hit->shape) &&
               e.hits.front().rows.back().element->readout == "Strip",
           "stable hit keys");
     const auto &last = e.caloCells.front().rows.back();
     check(cell && cell->element->readout == "LAr" && cell->element->id == 0 && !cell->cellId &&
               !cell->direction.phi && last.element->readout == "Tile" &&
-              last.element->id == ids[1] && last.cellId == "17",
+              last.element->id == ids[1] && last.cellId.number() == source[1],
           "stable cell keys");
 }
 

@@ -4,6 +4,7 @@
 #include <viewer/camera.hpp>
 #include <viewer/lighting.hpp>
 #include <viewer/mesh_buffer_batch.hpp>
+#include <viewer/scene_visibility.hpp>
 #include <viewer/shadow_map.hpp>
 #include <viewer/wire_lod.hpp>
 
@@ -49,24 +50,6 @@ struct GpuMesh {
     float stack_feature_size{0.f};
 };
 
-/// Transform an AABB by a 4x4 affine matrix using Arvo's trick — cheaper
-/// than transforming all 8 corners. Each output axis is built from the
-/// positive/negative contributions of each row of the matrix.
-inline void transformAabb(const glm::mat4 &m, const glm::vec3 &lmin, const glm::vec3 &lmax,
-                          glm::vec3 &wmin, glm::vec3 &wmax) {
-    glm::vec3 tr = glm::vec3(m[3]);
-    wmin = tr;
-    wmax = tr;
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            const float a = m[j][i] * lmin[j];
-            const float b = m[j][i] * lmax[j];
-            wmin[i] += std::min(a, b);
-            wmax[i] += std::max(a, b);
-        }
-    }
-}
-
 struct InstanceGroupKey {
     ir::render::MeshAssetId mesh;
     ir::render::MaterialId material;
@@ -83,7 +66,6 @@ struct InstanceGroupKeyHash {
 };
 
 constexpr int kInstanceVbufSlot = 1;
-constexpr float kTau = 6.28318530717958647692f;
 
 // Per-instance vertex-buffer record: the world matrix plus a LOD cross-fade
 // factor (lod.x in [0,1]; 0 = full detail, 1 = full hull proxy). The matrix
@@ -94,65 +76,6 @@ struct InstanceGpu {
     glm::mat4 transform;
     glm::vec4 lod{0.f};
 };
-
-float normalizeAngle(float angle) {
-    angle = std::fmod(angle, kTau);
-    if (angle < 0.f) {
-        angle += kTau;
-    }
-    return angle;
-}
-
-float angleSpan(float start, float end) {
-    const float span = normalizeAngle(end) - normalizeAngle(start);
-    return span >= 0.f ? span : span + kTau;
-}
-
-bool angleInRange(float angle, float start, float end) {
-    angle = normalizeAngle(angle);
-    start = normalizeAngle(start);
-    end = normalizeAngle(end);
-    if (std::abs(start - end) < 0.0001f) {
-        return false;
-    }
-    if (start <= end) {
-        return angle >= start && angle <= end;
-    }
-    return angle >= start || angle <= end;
-}
-
-bool aabbFullyInsideAngleCut(const glm::vec3 &min, const glm::vec3 &max, float start, float end) {
-    if (std::abs(normalizeAngle(start) - normalizeAngle(end)) < 0.0001f) {
-        return false;
-    }
-    if (min.x <= 0.f && max.x >= 0.f && min.y <= 0.f && max.y >= 0.f) {
-        return false;
-    }
-
-    const float cut_width = angleSpan(start, end);
-    const bool test_kept_sector = cut_width > 0.5f * kTau;
-    const float test_start = test_kept_sector ? end : start;
-    const float test_end = test_kept_sector ? start : end;
-
-    const glm::vec2 corners[4] = {
-        {min.x, min.y},
-        {min.x, max.y},
-        {max.x, min.y},
-        {max.x, max.y},
-    };
-    for (const auto &corner : corners) {
-        const bool in_test_sector =
-            angleInRange(std::atan2(corner.y, corner.x), test_start, test_end);
-        if (test_kept_sector) {
-            if (in_test_sector) {
-                return false;
-            }
-        } else if (!in_test_sector) {
-            return false;
-        }
-    }
-    return true;
-}
 
 std::array<glm::vec4, 6> frustumPlanes(const glm::mat4 &m) {
     const glm::vec4 row0{m[0][0], m[1][0], m[2][0], m[3][0]};
@@ -233,6 +156,7 @@ struct SceneRenderer::Impl {
     // hull produces a Detail group (its slabs) and a Proxy group (the hull),
     // and exactly one of the two draws depending on the hull-LOD toggle.
     enum class LodRole { Normal, Detail, Proxy };
+    enum class Display : uint8_t { Normal, Hidden, Selected };
 
     struct DrawGroup {
         ir::render::MeshAssetId mesh;
@@ -243,6 +167,11 @@ struct SceneRenderer::Impl {
         int caster_offset{0};
         int caster_count{0};
         std::vector<glm::mat4> instances;
+        // Keep placement IDs and masks parallel to the immutable instance order.
+        // Filtering must not change wire sampling ranks or split instanced draws.
+        std::vector<ir::render::NodeId> nodes;
+        std::vector<Display> display;
+        bool all_hidden{false};
         std::vector<glm::vec3> bounds_min;
         std::vector<glm::vec3> bounds_max;
         std::vector<WireLodBounds> wire_lod;
@@ -259,6 +188,7 @@ struct SceneRenderer::Impl {
         LodRole lod_role{LodRole::Normal};
     };
     std::vector<DrawGroup> groups;
+    float selection_strength{1.f};
     std::vector<InstanceGpu> visible_instances;
 
     uint32_t node_count{0};
@@ -555,14 +485,9 @@ void SceneRenderer::Impl::uploadBatch() {
         gm.index_count = static_cast<uint32_t>(asset.indices.size());
         gm.triangle_count = asset.indices.size() / 3;
 
-        glm::vec3 lmin{std::numeric_limits<float>::max()};
-        glm::vec3 lmax{std::numeric_limits<float>::lowest()};
-        for (const auto &v : asset.vertices) {
-            lmin = glm::min(lmin, v.position);
-            lmax = glm::max(lmax, v.position);
-        }
-        gm.local_min = lmin;
-        gm.local_max = lmax;
+        const auto bounds = meshBounds(asset);
+        gm.local_min = bounds.min;
+        gm.local_max = bounds.max;
         if (asset.stackAverage.has_value()) {
             gm.stack_avg_color = asset.stackAverage->avgColorLinear;
             gm.stack_feature_size = asset.stackAverage->featureSize;
@@ -626,6 +551,7 @@ void SceneRenderer::Impl::finalizeUpload() {
                           wmin, wmax);
             auto &group = groups[it->second];
             group.instances.push_back(node.worldTransform);
+            group.nodes.push_back(node.id);
             group.wire_lod.push_back(
                 wireHintBounds(wireLodBounds(node.wireLod, node.worldTransform)));
             group.bounds_min.push_back(wmin);
@@ -644,8 +570,10 @@ void SceneRenderer::Impl::finalizeUpload() {
         addBindings(node, node.meshBindings, detailRole);
         addBindings(node, node.lodProxyBindings, LodRole::Proxy);
     }
-    for (auto &group : groups)
+    for (auto &group : groups) {
+        group.display.resize(group.instances.size(), Display::Normal);
         group.wire_index = buildWireLodIndex(group.wire_lod);
+    }
     bounds_min = bmin;
     bounds_max = bmax;
     has_bounds = any_bounds;
@@ -723,6 +651,38 @@ std::string_view SceneRenderer::uploadError() const { return impl_->upload_error
 
 bool SceneRenderer::uploadInProgress() const { return impl_->upload_busy; }
 
+void SceneRenderer::setNodeDisplay(const std::function<bool(ir::render::NodeId)> &hidden,
+                                   const std::function<bool(ir::render::NodeId)> &selected,
+                                   bool branch) {
+    using Display = Impl::Display;
+    // Keep material colours legible when highlighting a whole subdetector.
+    impl_->selection_strength = branch ? 0.18f : 1.f;
+    bool visibility_changed = false;
+    for (auto &g : impl_->groups) {
+        g.all_hidden = true;
+        for (size_t i = 0; i < g.nodes.size(); ++i) {
+            const auto id = g.nodes[i];
+            const bool hide = hidden && hidden(id);
+            if ((g.display[i] == Display::Hidden) != hide) {
+                visibility_changed = true;
+            }
+            if (hide) {
+                g.display[i] = Display::Hidden;
+                continue;
+            }
+            g.all_hidden = false;
+            g.display[i] = selected && selected(id) ? Display::Selected : Display::Normal;
+        }
+    }
+    if (visibility_changed) {
+        // Rebuild caster transforms and both maps on the next lighting pass.
+        // Keep allocated targets, and leave the cache intact for color-only edits.
+        impl_->caster_cut.reset();
+        impl_->shadows.studio.key.reset();
+        impl_->shadows.wedge.key.reset();
+    }
+}
+
 void SceneRenderer::clearScene() {
     if (!impl_)
         return;
@@ -758,7 +718,7 @@ bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
     transforms.reserve(instance_buf_capacity / sizeof(InstanceGpu));
     for (auto &g : groups) {
         g.caster_count = 0;
-        if (g.lod_role == LodRole::Proxy) {
+        if (g.all_hidden || g.lod_role == LodRole::Proxy) {
             continue;
         }
         if (auto it = materials.find(g.material); it != materials.end()) {
@@ -769,6 +729,9 @@ bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
         }
         g.caster_offset = static_cast<int>(transforms.size() * sizeof(glm::mat4));
         for (size_t i = 0; i < g.instances.size(); ++i) {
+            if (g.display[i] == Display::Hidden) {
+                continue;
+            }
             if (cut.instance_cut &&
                 aabbFullyInsideAngleCut(g.bounds_min[i], g.bounds_max[i], start, end)) {
                 continue;
@@ -866,41 +829,9 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
     const float cut_start = glm::radians(flags.angle_cut_start_deg);
     const float cut_end = glm::radians(flags.angle_cut_end_deg);
 
-    // Per-instance LOD cross-fade factor from projected screen size. `cam_right`
-    // is the camera's world-space right axis (first row of the view rotation);
-    // projecting the instance center and a point offset by its bounding radius
-    // along that axis and measuring the clip-space delta yields a pixel radius
-    // that is correct for both perspective and orthographic cameras (w = 1 for
-    // ortho). Large on screen (close) -> 0 (draw detailed slabs); small (far) ->
-    // 1 (draw hull proxy); the band in between draws both and dithers.
-    //
-    // The size comes from the mesh-space bounding *sphere* (per-group local
-    // center/radius) transformed by the instance matrix -- NOT the world AABB.
-    // A sphere is rotation-invariant, so two identical stacks at different
-    // azimuths get the same projected size and switch together. Deriving the
-    // size from the world AABB instead inflates it by up to ~sqrt(2) for slabs
-    // rotated off the world axes, which splits a ring of calo staves across the
-    // switch band (some hull, some detail at the same distance).
-    const glm::vec3 cam_right{view[0][0], view[1][0], view[2][0]};
-    const float lod_band = std::max(1.f, flags.lod_hull_band_px);
-    const float lod_lo = std::max(0.f, flags.lod_hull_screen_px - lod_band);
-    const float lod_hi = flags.lod_hull_screen_px + lod_band;
     const float fb_width_f = static_cast<float>(fb_width);
-    auto lodFade = [&](const glm::mat4 &m, const glm::vec3 &local_center,
-                       float local_radius) -> float {
-        const glm::vec3 center = glm::vec3(m * glm::vec4{local_center, 1.f});
-        // Largest axis scale of the instance transform; scales the mesh-space
-        // radius into world space without re-AABB'ing the rotated box.
-        const float scale = std::max({glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])),
-                                      glm::length(glm::vec3(m[2]))});
-        const float radius = local_radius * scale;
-        const glm::vec4 c0 = view_proj * glm::vec4{center, 1.f};
-        const glm::vec4 c1 = view_proj * glm::vec4{center + radius * cam_right, 1.f};
-        const float w0 = std::max(1e-4f, std::abs(c0.w));
-        const float w1 = std::max(1e-4f, std::abs(c1.w));
-        const float screen_px = std::abs(c1.x / w1 - c0.x / w0) * 0.5f * fb_width_f;
-        return 1.f - glm::smoothstep(lod_lo, lod_hi, screen_px);
-    };
+    const HullFade lodFade{view, view_proj, fb_width_f, flags.lod_hull_screen_px,
+                           flags.lod_hull_band_px};
 
     const auto visibilityStart = stm_now();
     const auto wireEye = camera.eye();
@@ -909,6 +840,10 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
                                      std::abs(proj[1][1]) * static_cast<float>(fb_height));
     for (auto &g : impl_->groups) {
         g.visible_byte_offset = impl_->visible_instances.size() * sizeof(InstanceGpu);
+        if (g.all_hidden) {
+            g.visible_count = 0;
+            continue;
+        }
 
         const bool is_detail = g.lod_role == Impl::LodRole::Detail;
         const bool is_proxy = g.lod_role == Impl::LodRole::Proxy;
@@ -927,7 +862,8 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
 
         const size_t start_count = impl_->visible_instances.size();
         auto appendInstance = [&](size_t i, float distanceFade = 0.f) {
-            if (aabbOutsideFrustum(g.bounds_min[i], g.bounds_max[i], planes)) {
+            if (g.display[i] == Impl::Display::Hidden ||
+                aabbOutsideFrustum(g.bounds_min[i], g.bounds_max[i], planes)) {
                 return;
             }
             if (flags.angle_cut &&
@@ -964,8 +900,10 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
                 wireHintScale(g.wire_lod[i], view, wireFocal, wirePerspective, camera.near_plane);
             transform[0] *= hintScale;
             transform[1] *= hintScale;
+            const float selected =
+                g.display[i] == Impl::Display::Selected ? impl_->selection_strength : 0.f;
             impl_->visible_instances.push_back(
-                InstanceGpu{transform, glm::vec4{fade, wireFade, 0.f, 0.f}});
+                InstanceGpu{transform, glm::vec4{fade, wireFade, selected, 0.f}});
         };
         if (g.wire_index.blocks.empty()) {
             for (size_t i = 0; i < g.instances.size(); ++i) {

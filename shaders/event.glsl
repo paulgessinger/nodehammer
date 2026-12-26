@@ -5,12 +5,13 @@ layout(binding=0) uniform vs_params {
     mat4 view_proj;
     vec4 depth_params; // x = logarithmic depth enabled, y = far plane
     vec4 color_cut;    // rgb = layer color, w = minimum |energy| or -1 for no energy
-    vec4 selection;    // xyz = source row in three exact chunks, or negative if none
+    vec4 selection;    // xyz = source row in three exact chunks, w = opacity
+    vec4 style;        // scale, diameter floor per clip w, sphere, track color mode
 };
 
 in vec3 a_position;
 in vec3 a_normal;
-// Affine world matrix. Its unused bottom row carries the source row and energy.
+// The bottom row carries the source row and either energy or track color data.
 in vec4 inst0;
 in vec4 inst1;
 in vec4 inst2;
@@ -18,7 +19,7 @@ in vec4 inst3;
 
 out vec3 v_normal;
 out vec2 v_world_xy;
-out vec3 v_color;
+out vec4 v_color;
 
 void main() {
     float energy = inst3.w;
@@ -27,12 +28,23 @@ void main() {
         gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
         v_normal = vec3(0.0);
         v_world_xy = vec2(0.0);
-        v_color = vec3(0.0);
+        v_color = vec4(0.0);
         return;
     }
 
-    vec3 world = a_position.x * inst0.xyz + a_position.y * inst1.xyz
-               + a_position.z * inst2.xyz + inst3.xyz;
+    float scale = style.x;
+    if (style.y > 0.0) {
+        // A long tube can span many depths. Size each end independently.
+        vec3 axis = inst3.xyz;
+        if (style.z < 0.5) {
+            axis += a_position.z * inst2.xyz;
+        }
+        float w = (view_proj * vec4(axis, 1.0)).w;
+        scale = max(scale, style.y * w / max(length(inst0.xyz), 1e-18));
+    }
+    // Scale a sphere uniformly. For a tube, keep its two endpoints fixed.
+    vec3 world = scale * (a_position.x * inst0.xyz + a_position.y * inst1.xyz)
+               + (style.z > 0.5 ? scale : 1.0) * a_position.z * inst2.xyz + inst3.xyz;
     v_world_xy = world.xy;
     gl_Position = view_proj * vec4(world, 1.0);
     // Match scene.glsl on GLES3, including when the camera is orthographic.
@@ -46,13 +58,28 @@ void main() {
     v_normal = a_normal.x * cross(inst1.xyz, inst2.xyz)
              + a_normal.y * cross(inst2.xyz, inst0.xyz)
              + a_normal.z * cross(inst0.xyz, inst1.xyz);
-    v_color = color_cut.rgb;
+    v_color = vec4(color_cut.rgb, selection.w);
     if (color_cut.w >= 0.0 && energy < 0.0) {
-        v_color = vec3(0.045, 0.30, 1.0);
+        v_color.rgb = vec3(0.045, 0.30, 1.0);
+    }
+    if (style.w > 0.5) {
+        // Tracks use disjoint intervals about -5, 0, +5 for the charge
+        // sign. The residual is log10(|p| in GeV/c), or -2 when absent.
+        float charge = round(inst3.w / 5.0);
+        float p = inst3.w - 5.0 * charge;
+        if (style.w < 1.5 && charge != 0.0) {
+            v_color.rgb = charge > 0.0 ? vec3(1.0, 0.27, 0.15) : vec3(0.15, 0.52, 1.0);
+        } else if (style.w > 1.5 && p >= -1.0) {
+            vec3 teal = vec3(0.02, 0.96, 0.8);
+            vec3 gold = vec3(1.0, 0.72, 0.08);
+            v_color.rgb = p < 0.0 ? mix(vec3(0.16, 0.3, 1.0), teal, p + 1.0)
+                        : p < 1.0 ? mix(teal, gold, p)
+                                  : mix(gold, vec3(1.0, 0.15, 0.53), p - 1.0);
+        }
     }
     if (all(equal(vec3(inst0.w, inst1.w, inst2.w), selection.xyz))) {
         // White stays distinct from both yellow tracks and signed deposits.
-        v_color = vec3(2.0);
+        v_color.rgb = vec3(2.0);
     }
 }
 @end
@@ -65,7 +92,7 @@ layout(binding=1) uniform fs_params {
 
 in vec3 v_normal;
 in vec2 v_world_xy;
-in vec3 v_color;
+in vec4 v_color;
 out vec4 frag_color;
 
 void main() {
@@ -83,7 +110,7 @@ void main() {
     // Keep event colors legible on either side of a cut, independent of IBL.
     vec3 light = normalize(vec3(0.27, 0.51, 0.82));
     float diffuse = abs(dot(normalize(v_normal), light));
-    frag_color = vec4(v_color * (0.54 + 0.62 * diffuse), 1.0);
+    frag_color = vec4(v_color.rgb * (0.54 + 0.62 * diffuse), v_color.a);
 }
 @end
 

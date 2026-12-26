@@ -5,8 +5,11 @@ native C++20 application. The connector reads and writes raw or zstd-compressed
 [NHB geometry](#saving-and-loading-geometry) in files and memory. It can use
 the application's existing ROOT, DD4hep and GeoModel installations.
 For events it supports [building an event](#events-in-memory),
-[Phoenix JSON import and export](#phoenix-json)
-and [EDM4hep JSON import](#reading-edm4hep-json).
+[Phoenix JSON import and export](#phoenix-json),
+[EDM4hep JSON import](#reading-edm4hep-json) and experimental
+[NHE records](event-record.md) with [indexed replay](event-recording.md).
+The [ACTS](acts-events.md) and [Geant4](framework-events.md) examples demonstrate live debugging
+and [detector-element bindings](event-catalog.md).
 The [public API guide](public-api-sketch.md) lists the available functions.
 
 ## Build from source inside a parent project
@@ -134,7 +137,7 @@ track.addState({
 });
 
 auto cell = event.caloCells("ECAL").add({
-    .energy = 1.2, .cellId = "0007", .element = DetectorElementKey{"ECAL", 7},
+    .energy = 1.2, .cellId = 7, .element = DetectorElementKey{"ECAL", 7},
 });
 auto cluster = event.caloClusters("Showers").add({
     .energy = 4.2, .position = Vec3{1200, 32, 140},
@@ -219,6 +222,14 @@ Hits can use just this pair. Cells also require energy. Use a separate batch
 for each readout within the same collection. Source `channelId` and `cellId`
 columns are independent. A connector can reuse the same span for both IDs
 when their meaning agrees.
+
+Single-row inputs accept a `CellId` for `cellId` and `channelId`. Negative
+integers raise `NH1406`. The scene stores nonnegative integers and canonical
+unsigned decimal strings as `std::uint64_t`. NHE stores
+[lossless ID deltas](event-record.md#integer-id-columns).
+Zero is a valid ID. Omit the field for a missing ID.
+Text such as `"0007"` or `"unknown"` retains its original spelling for
+inspection and JSON export. The bulk API takes unsigned integers directly.
 
 Use `setStates`, `setHits`, `setTracks` or `setCells` to replace a whole relation
 from a span. An empty span records known empty membership. Omitting the
@@ -354,6 +365,10 @@ The optional third argument sets the compression level (default 3) and has
 no effect on raw files. `readNhb` accepts NHS9 and legacy NHS8, preserving
 the legacy warning in `restored.diags`. These functions always select NHB
 and require no format registry or experiment backend.
+
+For events with sensor IDs, use [`withDetectorCatalog`](event-catalog.md)
+to bind readout keys to source placements. Pass the final NHB bytes to
+`detectorRevision` before building events for that detector.
 
 For an in-memory handoff, use the same codec directly.
 

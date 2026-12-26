@@ -182,10 +182,12 @@ include(cmake/Connector.cmake)
 # about the contract moved. The version rides along in the stamp only so the
 # refusal can name it.
 #
-# BUMP THIS when the manifest/archive shape or the worker protocol changes.
+# BUMP THIS when the manifest/archive shape, worker protocol or event payload changes.
 # Monotonic; never reused.
 # Schema 2 workers understand NHS9 parametric extrusion/trap payloads.
-set(NH_WEB_RUNTIME_SCHEMA 2)
+# Schema 3 viewers require NHE1 records with NHF2 FlatBuffers payloads.
+# Schema 4 workers preserve detector placement identity through tessellation.
+set(NH_WEB_RUNTIME_SCHEMA 4)
 set(NH_WEB_RUNTIME_STAMP "nh_runtime.json")
 set(NH_WEB_RUNTIME_DIR "${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/web")
 
@@ -291,6 +293,8 @@ set(NH_CORE_SOURCES
     # Archive-internal project manifest (nodehammer.toml [project]) parser — pure
     # toml++, no GUI deps, so it lives in the lib and the unit tests link it.
     src/viewer/project_manifest.cpp
+    # Shared blocking handoff. Both the native server and WASM viewer use it.
+    src/viewer/event_step.cpp
     # The command line. `run.cpp` holds the entry point the public
     # include/nodehammer/cli.hpp declares; the rest are its subcommands.
     #
@@ -328,8 +332,13 @@ set(NH_CORE_SOURCES
 set(NH_APP_SOURCES
     src/viewer/app_state.cpp
     src/viewer/camera.cpp
+    src/viewer/detector_inspector.cpp
+    src/viewer/detector_pick.cpp
+    src/viewer/detector_tree.cpp
     src/viewer/event_render_data.cpp
+    src/viewer/event_track_path.cpp
     src/viewer/event_source.cpp
+    src/viewer/event_session.cpp
     src/viewer/outline_data.cpp
     src/viewer/event_outlines.cpp
     src/viewer/event_pick.cpp
@@ -488,11 +497,13 @@ if(NOT EMSCRIPTEN)
         src/viewer/filesystem_project_fs.cpp
         src/viewer/native_bag_project_fs.cpp
         src/web/static_server.cpp
+        src/web/event_routes.cpp
         src/web/stage.cpp
         src/web/open_browser.cpp
         # Packing mounts a FilesystemProjectFs, so it is gated here rather than
         # beside the ZipWorkingSet it builds -- that half *is* cross-platform.
         src/project/pack.cpp
+        src/cli/cmd_events.cpp
         src/cli/cmd_project.cpp
         # `viewer serve` itself. Excluded here rather than #ifdef'd inside:
         # every line of it calls something in the three files above, so a wasm
@@ -501,10 +512,20 @@ if(NOT EMSCRIPTEN)
         # subcommand — which is right, since it *is* the viewer.
         src/cli/cmd_viewer_web.cpp
     )
-    # Private: httplib.h is included by static_server.cpp and by nothing else,
-    # least of all a header. Header-only, so the shared library gains no link
+    # The native event listener depends on the viewer mailbox, which lives
+    # in the application archive, outside the installed headless library.
+    list(APPEND NH_APP_SOURCES src/web/event_server.cpp)
+    include(cmake/EventHttp.cmake)
+    add_executable(nodehammer_event_producer examples/event_display/producer.cpp)
+    if(NOT NODEHAMMER_BUILD_TESTS)
+        set_target_properties(nodehammer_event_producer PROPERTIES EXCLUDE_FROM_ALL YES)
+    endif()
+    set_target_properties(nodehammer_event_producer PROPERTIES CXX_STANDARD 20)
+    target_link_libraries(nodehammer_event_producer PRIVATE
+        nodehammer::connector nodehammer_event_http nlohmann_json::nlohmann_json)
+    # Private: httplib.h stays inside the servers. The shared library gains no link
     # dependency and its package config gains no requirement.
-    list(APPEND NH_CORE_PRIVATE_DEPS httplib::httplib)
+    list(APPEND NH_CORE_PRIVATE_DEPS nodehammer_event_http)
 
     # ── Agent skills, compiled in ─────────────────────────────────────────────
     #

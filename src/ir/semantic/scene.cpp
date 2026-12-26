@@ -1,4 +1,5 @@
 #include <ir/semantic.hpp>
+#include <ir/semantic/id_spec.hpp>
 #include <ir/semantic/occurrence_tree.hpp>
 
 #include <cmath>
@@ -156,6 +157,42 @@ uint64_t Scene::validate() const {
     }
     shapeGraph(*this);
     const auto count = volumeGraph(*this, root.logVolId);
+    if (detector) {
+        if (detector->readouts.empty()) {
+            throw std::invalid_argument("detector catalog has no readouts");
+        }
+        const auto scale = detector->worldUnitsPerMillimeter;
+        if (!std::isfinite(scale) || scale < std::numeric_limits<float>::min() ||
+            scale > std::numeric_limits<float>::max()) {
+            throw std::invalid_argument("invalid detector world scale");
+        }
+        for (const auto &[name, spec] : detector->idSpecs) {
+            if (!detector->readouts.contains(name)) {
+                throw std::invalid_argument("ID specification for unknown readout " + name);
+            }
+            try {
+                (void)parseIdSpec(spec);
+            } catch (const std::invalid_argument &error) {
+                throw std::invalid_argument("invalid ID specification for " + name + ": " +
+                                            error.what());
+            }
+        }
+        for (const auto &[name, entries] : detector->readouts) {
+            if (name.empty() || entries.empty()) {
+                throw std::invalid_argument("detector readout requires a name and elements");
+            }
+            std::optional<uint64_t> previous;
+            for (const auto &entry : entries) {
+                if (previous && entry.id <= *previous) {
+                    throw std::invalid_argument("duplicate or unordered detector element ID");
+                }
+                if (entry.ordinal >= count) {
+                    throw std::invalid_argument("detector element ordinal outside source scene");
+                }
+                previous = entry.id;
+            }
+        }
+    }
     auto tag = [&](uint64_t index) {
         if (index >= metadata.tagSets.size()) {
             throw std::invalid_argument("shared metadata tag set missing");

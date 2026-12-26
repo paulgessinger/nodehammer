@@ -53,6 +53,11 @@ class OccurrenceNodes {
         return id.value > 0 && id.value <= count_ && (!overrides_ || !overrides_->excludes(id));
     }
     [[nodiscard]] uint64_t size() const { return count_; }
+    /// Walk a subset of the original hierarchy without expanding skipped branches.
+    [[nodiscard]] uint64_t subtreeSize(ir::semantic::LogVolId volume) const {
+        return sizes_.at(volume);
+    }
+    [[nodiscard]] const ir::semantic::OccurrenceTree &tree() const { return *tree_; }
 
     struct Geometry {
         ir::semantic::LogVolId volume;

@@ -141,4 +141,16 @@ using ReadEvent = std::function<void(Json &, detail::EventData &)>;
 void readEventMap(std::string_view input, Context &context, std::vector<EventScene> &events,
                   const ReadEvent &readEvent);
 
+// Only complete signatures can contradict an explicit format. An incomplete
+// envelope may be legal metadata in the other format.
+enum class Signature { None, Incomplete, Complete };
+Signature probePhoenixGroup(std::string_view name, const Json &value);
+Signature probeEdm4hepCollection(std::string_view name, const Json &value);
+void readPhoenixEvent(Json &j, detail::EventData &scene, DiagnosticList &diags, double energyScale);
+void readEdm4hepEvent(Json &j, detail::EventData &scene, DiagnosticList &diags);
+enum class EventCount { Map, Single };
+void readEventFile(std::string_view input, std::string_view format,
+                   std::optional<double> energyScale, std::vector<EventScene> &events,
+                   DiagnosticList &diags, EventCount count);
+
 } // namespace nodehammer::event_json

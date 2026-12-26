@@ -1,4 +1,5 @@
 #include <viewer/event_render_data.hpp>
+#include <viewer/event_track_path.hpp>
 
 #include "event/event_data.hpp"
 
@@ -61,13 +62,51 @@ Point project(Point n, const CaloDisplay &display, const EventDisplayOptions &op
     return n * std::min(barrel, endcap);
 }
 
+TrackDisplay trackDisplay(const EventTrack &track, TrackPathKind path) {
+    double charge = track.charge.value_or(0.);
+    double p = track.momentum.value_or(0.);
+    if (const auto *fit = std::get_if<PhoenixTrackParameters>(&track.reference);
+        fit && fit->qOverP != 0.) {
+        // A signed inverse rigidity is useful for color even without a
+        // declared pivot. Assume unit charge only when its magnitude is absent.
+        charge = track.charge.value_or(std::copysign(1., fit->qOverP));
+        if (!track.momentum) {
+            p = std::abs(charge / fit->qOverP);
+        }
+    }
+    const auto estimate = [&](const auto &parameters) {
+        if (const auto *global = std::get_if<TrackParameters>(&parameters);
+            global && global->momentum) {
+            const auto &[x, y, z] = *global->momentum;
+            p = std::hypot(x, y, z);
+        }
+    };
+    if (!(p > 0.)) {
+        estimate(track.reference);
+    }
+    if (!(p > 0.) && track.states) {
+        for (const auto &state : *track.states) {
+            estimate(state.parameters);
+            if (p > 0.) {
+                break;
+            }
+        }
+    }
+    return {path,
+            charge < 0   ? -1.f
+            : charge > 0 ? 1.f
+                         : 0.f,
+            p > 0. && std::isfinite(p) ? static_cast<float>(std::clamp(std::log10(p), -1., 2.))
+                                       : -2.f};
+}
+
 struct Builder {
     EventRenderData data;
     const EventDisplayOptions &opt;
     std::size_t row{};
 
     void add(EventShape shape, Point center, Point size, const glm::dmat3 &axes = glm::dmat3{1.},
-             double energy = 0.) {
+             double energy = 0., bool state_marker = false) {
         // A finite measurement may still be outside the float GPU domain.
         // Keep its source row but never let it corrupt the camera bounds.
         if (!(size.x > 0. && size.y > 0. && size.z > 0.)) {
@@ -97,10 +136,11 @@ struct Builder {
         ++data.instance_count;
         auto &layer = data.layers.back();
         auto &batches = layer.batches;
-        auto it = std::find_if(batches.begin(), batches.end(),
-                               [shape](const auto &b) { return b.shape == shape; });
+        auto it = std::find_if(batches.begin(), batches.end(), [&](const auto &b) {
+            return b.shape == shape && b.state_markers == state_marker;
+        });
         if (it == batches.end()) {
-            batches.push_back({shape, {}});
+            batches.push_back({shape, {}, state_marker});
             it = batches.end() - 1;
             if (batches.size() == 1) {
                 it->instances.reserve(layer.rows);
@@ -129,7 +169,7 @@ struct Builder {
     }
 
     void draw(const EventVertex &v) {
-        add(EventShape::Sphere, point(v.position), Point{opt.hit_diameter * 1.8});
+        add(EventShape::Sphere, point(v.position), Point{opt.vertex_diameter});
     }
 
     void draw(const EventTrack &track) {
@@ -137,27 +177,29 @@ struct Builder {
             data.has_elements = std::ranges::any_of(
                 *track.states, [](const auto &state) { return state.element.has_value(); });
         }
-        const auto &path = track.trajectory;
-        if (path.size() >= 2) {
-            for (std::size_t i = 1; i < path.size(); ++i) {
-                segment(point(path[i - 1]), point(path[i]), opt.track_diameter);
-            }
-            return;
+        const auto path =
+            trackPath(track, opt.field_z, opt.barrel_radius, opt.endcap_z, opt.all_states);
+        data.layers.back().tracks.push_back(trackDisplay(track, path.kind));
+        const auto before = data.instance_count;
+        for (std::size_t i = 1; i < path.points.size(); ++i) {
+            segment(point(path.points[i - 1]), point(path.points[i]), opt.track_diameter);
         }
-        // Isolated positions are markers. A pivot, a channel ID or a list of
-        // associated hits cannot substitute for a sampled trajectory.
-        const auto mark = [&](const Vec3 &p) {
-            add(EventShape::Sphere, point(p), Point{opt.track_diameter * 1.6});
+        // Pathless rows retain their only pick targets in the default view.
+        const bool has_path = data.instance_count != before;
+        const auto mark = [&](const Vec3 &p, bool state) {
+            add(EventShape::Sphere, point(p), Point{opt.track_diameter * 3.5}, glm::dmat3{1.}, 0.,
+                state);
         };
-        if (!path.empty()) {
-            mark(path.front());
-        } else if (auto *p = std::get_if<TrackParameters>(&track.reference)) {
-            mark(p->position);
+        if (track.trajectory.size() == 1) {
+            mark(track.trajectory.front(), false);
+        }
+        if (const auto *p = std::get_if<TrackParameters>(&track.reference)) {
+            mark(p->position, has_path);
         }
         if (track.states) {
             for (const auto &state : *track.states) {
                 if (auto *p = std::get_if<TrackParameters>(&state.parameters)) {
-                    mark(p->position);
+                    mark(p->position, has_path);
                 }
             }
         }
@@ -260,13 +302,55 @@ struct Builder {
 
 } // namespace
 
+EventVisibility EventRenderData::rowVisibility(std::size_t index) const {
+    const auto &layer = layers.at(index);
+    if (!layer.visible) {
+        return EventVisibility::Hidden;
+    }
+    if (layer.kind == EventKind::Hit) {
+        return style.hit_opacity > 0.f ? style.hits : EventVisibility::Hidden;
+    }
+    if (layer.kind == EventKind::Track) {
+        if (style.track_opacity <= 0.f) {
+            return EventVisibility::Hidden;
+        }
+        if (style.isolate_track && selection &&
+            layers.at(selection->layer).kind == EventKind::Track) {
+            return EventVisibility::Selected;
+        }
+    }
+    return EventVisibility::All;
+}
+
+EventBatchStyle EventRenderData::batchStyle(std::size_t index, const EventBatch &batch) const {
+    EventBatchStyle result{.visibility = rowVisibility(index)};
+    const auto kind = layers.at(index).kind;
+    if (kind == EventKind::Hit) {
+        result.opacity = style.hit_opacity;
+        // A hit box carries physical dimensions, unlike point and strip markers.
+        if (batch.shape != EventShape::Box) {
+            result.scale = style.hit_scale;
+            result.min_pixels = style.min_hit_pixels;
+        }
+    } else if (kind == EventKind::Track) {
+        if (batch.state_markers ||
+            (batch.shape == EventShape::Sphere && style.states == EventVisibility::Hidden)) {
+            result.visibility = std::max(result.visibility, style.states);
+        }
+        result.scale = style.track_scale;
+        result.min_pixels = style.min_track_pixels * (batch.state_markers ? 3.f : 1.f);
+        result.opacity = style.track_opacity;
+    }
+    return result;
+}
+
 EventRenderData prepareEvent(const EventScene &event, const EventDisplayOptions &options) {
     if (!event.valid()) {
         throw std::invalid_argument("Cannot prepare an empty event handle");
     }
     for (const auto scale : {options.world_scale, options.barrel_radius, options.endcap_z,
-                             options.hit_diameter, options.track_diameter, options.cell_side,
-                             options.cluster_side, options.length_per_gev}) {
+                             options.hit_diameter, options.track_diameter, options.vertex_diameter,
+                             options.cell_side, options.cluster_side, options.length_per_gev}) {
         if (!(scale > 0.f) || !std::isfinite(scale)) {
             throw std::invalid_argument("Event display scales must be finite and positive");
         }
@@ -274,7 +358,13 @@ EventRenderData prepareEvent(const EventScene &event, const EventDisplayOptions 
     if (!std::isfinite(options.cell_cut) || options.cell_cut < 0.f) {
         throw std::invalid_argument("Event energy cut must be finite and non-negative");
     }
+    if (!std::isfinite(options.field_z)) {
+        throw std::invalid_argument("Event display field must be finite");
+    }
     Builder builder{{}, options};
+    builder.data.world_scale = options.world_scale;
+    builder.data.field_z = options.field_z;
+    builder.data.all_states = options.all_states;
     builder.data.source = event;
     const auto &src = nodehammer::detail::EventAccess::get(event);
     builder.collections(src.hits, EventKind::Hit, {0.2f, 0.95f, 1.f});

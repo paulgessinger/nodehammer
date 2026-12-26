@@ -30,9 +30,9 @@ in vec4 inst0;
 in vec4 inst1;
 in vec4 inst2;
 in vec4 inst3;
-// Per-instance LOD cross-fade factor: x = fade (0 = full detail, 1 = full
-// hull proxy); y = wire disappearance fade; zw reserved. Computed per frame on the CPU from the
-// instance's projected screen size and uploaded alongside the world matrix.
+// Per-instance flags uploaded alongside the world matrix. x = LOD cross-fade
+// (0 = full detail, 1 = full hull proxy), y = wire disappearance fade,
+// z = selection strength for this placement, w reserved.
 in vec4 inst_lod;
 
 out vec3 v_normal_world;
@@ -41,10 +41,12 @@ out vec3 v_studio_shadow;
 out vec3 v_wedge_shadow;
 out float v_lod_fade;
 out float v_wire_fade;
+out float v_selected;
 
 void main() {
     v_lod_fade = inst_lod.x;
     v_wire_fade = inst_lod.y;
+    v_selected = inst_lod.z;
     vec4 world_pos =
           a_position.x * inst0
         + a_position.y * inst1
@@ -137,6 +139,7 @@ in vec3 v_studio_shadow;
 in vec3 v_wedge_shadow;
 in float v_lod_fade;
 in float v_wire_fade;
+in float v_selected;
 out vec4 frag_color;
 
 const float PI = 3.14159265358979323846;
@@ -293,11 +296,19 @@ void main() {
         albedo = mix(albedo, stack_prefilter.xyz, prefilter_t);
     }
 
+    // Tint only this placement, even when other instances share its material.
+    // A small emissive component keeps the selection legible in shadow.
+    vec3 emission = emissive.xyz;
+    if (v_selected > 0.0) {
+        albedo = mix(albedo, vec3(1.0, 0.52, 0.04), 0.55 * v_selected);
+        emission += vec3(0.32, 0.09, 0.005) * v_selected;
+    }
+
     if (mode_flags.x < 0.5) {
-        // Lambert (legacy fast path) — preserved byte-for-byte.
+        // Lambert (legacy fast path).
         // Two-sided shading: detector inner/outer faces light regardless of winding.
         float ndl = max(abs(dot(n, -light_dir.xyz)), 0.0);
-        vec3 rgb = albedo * (0.20 + 0.80 * ndl) + emissive.xyz;
+        vec3 rgb = albedo * (0.20 + 0.80 * ndl) + emission;
         frag_color = vec4(rgb, base_color.a);
         return;
     }
@@ -412,7 +423,7 @@ void main() {
     vec3 ambient = irradiance * kd * albedo +
                    prefiltered * (F0 * brdf.x + vec3(brdf.y));
 
-    frag_color = vec4(ambient * studio_x.w + Lo + emissive.xyz, base_color.a);
+    frag_color = vec4(ambient * studio_x.w + Lo + emission, base_color.a);
 }
 @end
 

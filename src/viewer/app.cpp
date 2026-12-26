@@ -7,10 +7,14 @@
 #include "blit_pass.hpp"
 #include "build_controller.hpp"
 #include "composite_pass.hpp"
+#include "detail/file_io.hpp"
+#include "detector_pick.hpp"
+#include "detector_tree.hpp"
 #include "diagnostic_codes.hpp"
 #include "event_outlines.hpp"
 #include "event_pick.hpp"
 #include "event_renderer.hpp"
+#include "event_session.hpp"
 #include "event_source.hpp"
 #include "gpu_pass_timer.hpp"
 #include "ibl.hpp"
@@ -163,7 +167,12 @@ constexpr double kPersistenceSaveIntervalSeconds = 1.0;
 
 struct App::Impl {
     Config cfg;
-    const std::string viewer_state_key = viewerConfigStateKey(cfg.web_archive_url);
+    // A standalone live tab skips project restoration. Keep its saved state
+    // separate so a debug run cannot erase the ordinary app's build roots.
+    const std::string viewer_state_key =
+        platform::kIsWeb && (cfg.live_events || cfg.published_events) && cfg.web_archive_url.empty()
+            ? "viewer-state.live.toml"
+            : viewerConfigStateKey(cfg.web_archive_url);
     bool launch_had_initial_camera{false};
     bool quit{false};
 
@@ -208,7 +217,27 @@ struct App::Impl {
     // then the async runtime fetch adds the index.html + wasm files before
     // finalize serializes + downloads it.
     std::optional<ZipWorkingSet> package_ws_;
-    EventView events;
+    EventSession event_session;
+    EventView &events = event_session.view;
+    std::string picker_format{"auto"};
+    std::optional<double> picker_energy_scale;
+    std::string undecided_json;
+    std::shared_ptr<const BrowserRecording> pending_recording;
+    std::size_t pending_ordinal{};
+    bool initialized{};
+    std::uint32_t requestEvents() {
+        pending_recording.reset();
+        return event_session.request();
+    }
+    void fetchRecord(std::shared_ptr<const BrowserRecording> source, std::size_t ordinal) {
+        const auto request = requestEvents();
+        pending_recording = std::move(source);
+        pending_ordinal = ordinal;
+        if (events.source.browser == pending_recording) {
+            events.loading_index = ordinal;
+        }
+        pending_recording->fetch(request, std::span{pending_recording->index}.subspan(ordinal));
+    }
     EventRenderer event_renderer;
     OutlineRenderer outline_renderer;
     std::optional<EventOutlines> outlines;
@@ -218,7 +247,20 @@ struct App::Impl {
     // Keep the detector view through event changes and unloads until a
     // detector is actually ready. Web build-root selections still persist.
     std::optional<ViewerConfigState> detector_view_before_events;
-    bool event_click_armed{};
+    bool scene_click_armed{};
+    PickMode pick_mode{PickMode::Auto};
+    DetectorPicker detector_picker;
+    std::optional<DetectorTree> geometry;
+    std::uint64_t geometry_hash{};
+    OutlineRenderer geometry_outline;
+    bool geometry_dirty{}, geometry_failed{};
+    void resetGeometry();
+    void replaceGeometry(std::shared_ptr<const ir::render::Scene> next);
+    void uploadGeometryOutline();
+    DetectorTree *geometryTree();
+    void changeGeometry(GeometryAction action, std::size_t index);
+    bool cutReady() const;
+    void pickScene(glm::vec2 pixel, glm::vec2 viewport);
     SceneRenderer scene_renderer;     ///< draws the uncut base scene
     SceneRenderer cut_renderer;       ///< draws the Boolean-cut scene
     SceneRenderer *active_renderer{}; ///< last renderer drawn; for UI stats
@@ -433,13 +475,25 @@ struct App::Impl {
     }
 
     void onInit();
-    void openEvents(EventSource source);
+    float eventScale() const {
+        return events.current.source.valid() ? events.current.world_scale : cfg.event_world_scale;
+    }
+    EventDisplayOptions eventOptions(float scale) const {
+        return {.world_scale = scale,
+                .cell_cut = cfg.event_cut,
+                .field_z = events.current.field_z,
+                .all_states = events.current.all_states};
+    }
+    void openEvents(EventSource source, std::size_t index = 0);
+    void readEvents(std::uint32_t request, std::string_view json, std::string_view format,
+                    std::optional<double> scale);
+    void eventInstalled();
     void selectEvent(std::size_t index, float scale);
     void frameEvent();
     void resetOutlines();
     void prepareOutlines();
     void outlineError(const std::string &message);
-    void clearEvents();
+    void clearEvents(bool detach = true);
     void eventError(const std::string &message);
     ViewerContent content() const {
         return {.has_detector = static_cast<bool>(scene),
@@ -591,6 +645,7 @@ void App::Impl::loadViewerConfigState() {
         detector_view_before_events = *state;
     }
     ui_state.show_project = state->show_project;
+    ui_state.show_geometry = state->show_geometry;
     ui_state.show_status = state->show_status;
     ui_state.show_view = state->show_view;
     ui_state.show_debug = state->show_debug;
@@ -630,6 +685,17 @@ void App::Impl::loadImGuiState() {
         return;
     }
     ImGui::LoadIniSettingsFromMemory(bytes->data(), bytes->size());
+    // Older layouts predate Geometry. Use the saved dock even if Project is
+    // closed, and preserve explicit placements (including floating windows).
+    if (!ImGui::FindWindowSettingsByID(ImHashStr("Geometry"))) {
+        for (const char *name : {"Project", "Events", "View", "Debug", "Status"}) {
+            const auto *panel = ImGui::FindWindowSettingsByID(ImHashStr(name));
+            if (panel && panel->DockId && ImGui::DockBuilderGetNode(panel->DockId)) {
+                ImGui::DockBuilderDockWindow("Geometry", panel->DockId);
+                break;
+            }
+        }
+    }
     last_saved_imgui_state = *bytes;
     ui_state.dockspace_built = true;
 }
@@ -638,6 +704,7 @@ std::string App::Impl::currentViewerConfigStateToml() const {
     auto state = viewerConfigStateFrom(
         cfg, camera, detector_view_before_events ? &*detector_view_before_events : nullptr);
     state.show_project = ui_state.show_project;
+    state.show_geometry = ui_state.show_geometry;
     state.show_status = ui_state.show_status;
     state.show_view = ui_state.show_view;
     state.show_debug = ui_state.show_debug;
@@ -729,6 +796,9 @@ void App::Impl::savePersistentState(bool force) {
 }
 
 void App::Impl::onInit() {
+    if (cfg.live_events) {
+        ui_state.show_events = ui_state.focus_events = true;
+    }
     // A scripted event capture must not inherit an unrelated saved detector
     // camera, wedge or debug view, or write those transient settings back.
     event_capture = events.current.source.valid() && (bench_pending_ || startup_screenshot_pending);
@@ -818,7 +888,7 @@ void App::Impl::onInit() {
                                 BuildController::Callbacks{
                                     .on_base_scene_ready =
                                         [this](std::shared_ptr<const ir::render::Scene> s) {
-                                            scene = std::move(s);
+                                            replaceGeometry(std::move(s));
                                             resetOutlines();
                                             scene_renderer.clearScene();
                                             scene_uploaded = false;
@@ -826,6 +896,7 @@ void App::Impl::onInit() {
                                         },
                                     .on_cut_scene_ready =
                                         [this](std::shared_ptr<const ir::render::Scene> s) {
+                                            detector_picker.clear();
                                             cut_scene = std::move(s);
                                             cut_renderer.clearScene();
                                             cut_uploaded = false;
@@ -834,6 +905,7 @@ void App::Impl::onInit() {
                                         [this] {
                                             // A new base build invalidates any
                                             // resident cut bake.
+                                            detector_picker.clear();
                                             cut_scene.reset();
                                             cut_uploaded = false;
                                             cut_renderer.clearScene();
@@ -906,6 +978,7 @@ void App::Impl::onInit() {
     fb_width = static_cast<uint32_t>(sapp_width());
     fb_height = static_cast<uint32_t>(sapp_height());
     platform_->attachWindow(window_customization);
+    initialized = true;
 
     if (events.current.source.valid()) {
         try {
@@ -944,6 +1017,25 @@ void App::Impl::prepareOutlines() {
     events.visible_outlines = 0;
     events.outline_note.clear();
     const auto &detector = events.source.detector;
+    const auto &sceneSource = build_controller_.sourceScene();
+    // A catalog match is local to this event and detector. Keep the configured
+    // scale for later unbound events, whichever download finishes first.
+    float scale = cfg.event_world_scale;
+    if (scene_uploaded && sceneSource && !detector && !cfg.event_world_scale_explicit) {
+        scale = eventDetectorScale(events.current.source, *sceneSource).value_or(scale);
+    }
+    if (scale != eventScale()) {
+        try {
+            event_session.rebuild(eventOptions(scale),
+                                  [this](const auto &data) { event_renderer.upload(data); });
+            if (cfg.connection) {
+                cfg.connection->setEventOptions(eventOptions(scale));
+            }
+        } catch (const std::exception &error) {
+            outlineError(error.what());
+            return;
+        }
+    }
     if (!events.current.has_elements) {
         // Keep local meshes across gaps, but retire every previous contributor.
         if (outlines) {
@@ -952,18 +1044,21 @@ void App::Impl::prepareOutlines() {
         }
         return;
     }
-    if (!scene_uploaded || !detector || !build_controller_.sourceScene() ||
-        !detector->matches(build_controller_.geometryHash(), cfg.event_world_scale)) {
-        resetOutlines();
-        events.outline_note = detector
-                                  ? "Sensor outlines need the bundled odd.nhb.zst and cm units."
-                                  : "No matching detector catalog.";
-        return;
-    }
     try {
-        if (!outlines) {
-            outlines.emplace(
-                ir::semantic::ElementCatalog{build_controller_.sourceScene(), detector->bindings});
+        std::string mismatch;
+        if (!scene_uploaded || !sceneSource ||
+            !matchEventDetector(events.current.source, *sceneSource, detector.get(),
+                                build_controller_.geometryHash(), events.current.world_scale,
+                                mismatch)) {
+            resetOutlines();
+            events.outline_note = mismatch.empty()
+                                      ? "Load the matching detector geometry for sensor outlines."
+                                      : std::move(mismatch);
+            return;
+        }
+        if (!outlines || !outlines->matchesSource(*sceneSource)) {
+            resetOutlines();
+            outlines.emplace(eventCatalog(sceneSource, detector.get()));
         }
         const auto previous = outlines->meshes().size();
         outlines->prepare(events.current);
@@ -994,11 +1089,21 @@ void App::Impl::frameEvent() {
     }
 }
 
-void App::Impl::clearEvents() {
+void App::Impl::clearEvents(bool detach) {
+    pending_recording.reset();
+    undecided_json.clear();
     resetOutlines();
     event_renderer.clear();
-    event_click_armed = false;
-    events = {};
+    scene_click_armed = false;
+    if (detach) {
+        event_session.clear();
+    } else {
+        event_session.clearView();
+    }
+    if (cfg.connection) {
+        cfg.connection->setEventOptions(eventOptions(cfg.event_world_scale));
+    }
+    events.dark_background = !quality.background_override;
     ++scene_revision_;
     if (!scene) {
         camera_framed = false;
@@ -1006,48 +1111,108 @@ void App::Impl::clearEvents() {
 }
 
 void App::Impl::eventError(const std::string &message) {
+    if (const auto &step = event_session.step()) {
+        step->fail(message);
+    }
     std::println(stderr, "viewer: {}", message);
     notifications.error(message);
-    clearEvents();
+    clearEvents(false);
     if (bench_pending_ || bench_ || startup_screenshot_pending || exporter_.active()) {
         event_render_failed = true;
         sapp_quit();
     }
 }
 
-void App::Impl::openEvents(EventSource source) {
+void App::Impl::openEvents(EventSource source, std::size_t index) {
     try {
-        EventView next;
-        next.dark_background = !quality.background_override;
-        next.source = std::move(source);
-        next.current =
-            next.prepare(0, {.world_scale = cfg.event_world_scale, .cell_cut = cfg.event_cut});
-        event_renderer.upload(next.current);
-        if (!scene_uploaded && !detector_view_before_events) {
-            detector_view_before_events = viewerConfigStateFrom(cfg, camera);
+        if (event_session.open(requestEvents(), std::move(source), index,
+                               eventOptions(cfg.event_world_scale), [this](const auto &data) {
+                                   if (initialized) {
+                                       event_renderer.upload(data);
+                                   }
+                               })) {
+            // WebGPU startup is asynchronous. Let onInit upload an event
+            // that reached us before Sokol created the rendering device.
+            if (initialized) {
+                eventInstalled();
+            }
+            ui_state.show_events = ui_state.focus_events = true;
         }
-        events = std::move(next);
-        resetOutlines();
-        prepareOutlines();
-        ui_state.show_events = ui_state.focus_events = true;
-        if (!scene_uploaded) {
-            frameEvent();
-        }
-        ++scene_revision_;
     } catch (const std::exception &error) {
         notifications.error(error.what());
     }
 }
 
+void App::Impl::readEvents(std::uint32_t request, std::string_view json, std::string_view format,
+                           std::optional<double> scale) {
+    if (!event_session.current(request)) {
+        if (event_session.attached()) {
+            notifications.info("Stop the live event before opening a file.");
+        }
+        return;
+    }
+    last_activity_time = stm_now();
+    try {
+        openEvents(loadEvents(json, format, scale));
+    } catch (const Error &error) {
+        if (error.code() == codes::kFatalEventFormatUnknown && format == "auto") {
+            undecided_json = json;
+            ui_state.show_events = ui_state.focus_events = true;
+        } else {
+            notifications.error(error.context().empty()
+                                    ? std::string(error.what())
+                                    : std::format("{}: {}", error.context(), error.what()));
+        }
+    } catch (const std::exception &error) {
+        notifications.error(error.what());
+    }
+}
+
+void App::Impl::eventInstalled() {
+    pending_recording.reset();
+    undecided_json = {};
+    if (!scene_uploaded && !detector_view_before_events) {
+        detector_view_before_events = viewerConfigStateFrom(cfg, camera);
+    }
+    scene_click_armed = false;
+    // The demo supplies synthetic bindings. Annotated sources can reuse
+    // the same detector occurrence index and sensor meshes across steps.
+    if (events.source.detector) {
+        resetOutlines();
+    }
+    prepareOutlines();
+    // A previous detector's saved camera can be far outside the first event.
+    // Preserve explicit launch and host poses, and the camera on later steps.
+    if (!scene_uploaded && !camera_framed) {
+        frameEvent();
+        if (camera_framed && content().eventOnly() &&
+            (launch_had_initial_camera || startup_overrides.camera)) {
+            applyInitialCamera();
+        }
+    }
+    last_activity_time = stm_now();
+    ++scene_revision_;
+}
+
 void App::Impl::selectEvent(std::size_t index, float scale) {
     try {
-        auto next = events.prepare(index, {.world_scale = scale, .cell_cut = cfg.event_cut});
-        event_renderer.upload(next);
-        events.current = std::move(next);
-        events.index = index;
-        events.select(std::nullopt);
-        const bool reframe = !scene_uploaded && (!camera_framed || cfg.event_world_scale != scale);
-        cfg.event_world_scale = scale;
+        const bool changed_units = eventScale() != scale;
+        if (events.source.browser &&
+            (index != events.index || (events.loading_index && !changed_units))) {
+            fetchRecord(events.source.browser, index);
+            return;
+        }
+        event_session.select(index, eventOptions(scale),
+                             [this](const auto &data) { event_renderer.upload(data); });
+        scene_click_armed = false;
+        const bool reframe = !scene_uploaded && (!camera_framed || changed_units);
+        if (changed_units) {
+            cfg.event_world_scale_explicit = true;
+            cfg.event_world_scale = scale;
+        }
+        if (cfg.connection) {
+            cfg.connection->setEventOptions(eventOptions(scale));
+        }
         prepareOutlines();
         if (reframe) {
             frameEvent();
@@ -1426,6 +1591,173 @@ bool App::Impl::shouldThrottleIdle() const {
     return true;
 }
 
+void App::Impl::resetGeometry() {
+    geometry.reset();
+    geometry_hash = 0;
+    detector_picker.clear();
+    geometry_outline.clear();
+    geometry_dirty = false;
+    geometry_failed = false;
+    scene_click_armed = false;
+    ui_state.geometry_search[0] = 0;
+    pick_mode = PickMode::Auto;
+}
+
+void App::Impl::replaceGeometry(std::shared_ptr<const ir::render::Scene> next) {
+    const auto hash = build_controller_.geometryHash();
+    scene = std::move(next);
+    if (!geometry || !geometry->source() || !hash || hash != geometry_hash) {
+        const auto mode = pick_mode;
+        resetGeometry();
+        pick_mode = mode;
+        return;
+    }
+    scene_click_armed = false;
+    detector_picker.clear();
+    geometry_outline.clear();
+    try {
+        DetectorTree rebuilt(scene, build_controller_.sourceScene());
+        rebuilt.restore(*geometry);
+        geometry.emplace(std::move(rebuilt));
+        if (pick_mode == PickMode::Sensitive && !geometry->hasSensitive()) {
+            pick_mode = PickMode::Detector;
+        }
+        uploadGeometryOutline();
+    } catch (const std::exception &error) {
+        resetGeometry();
+        notifications.error(std::format("Could not restore geometry selection: {}", error.what()));
+    }
+}
+
+void App::Impl::uploadGeometryOutline() {
+    if (geometry->hasOutline()) {
+        geometry_outline.upload({&geometry->outline, 1});
+        geometry_outline.setInstances({&geometry->instance, 1});
+    }
+}
+
+DetectorTree *App::Impl::geometryTree() {
+    if (!scene_uploaded || !scene || geometry_failed) {
+        return nullptr;
+    }
+    if (!geometry) {
+        try {
+            geometry.emplace(scene, build_controller_.sourceScene());
+            geometry_hash = build_controller_.geometryHash();
+            if (pick_mode == PickMode::Sensitive && !geometry->hasSensitive()) {
+                pick_mode = PickMode::Detector;
+            }
+        } catch (const std::exception &error) {
+            geometry_failed = true;
+            notifications.error(std::format("Geometry unavailable: {}", error.what()));
+            return nullptr;
+        }
+    }
+    return &*geometry;
+}
+
+void App::Impl::changeGeometry(GeometryAction action, std::size_t index) {
+    if (!geometry ||
+        (action == GeometryAction::Clear && geometry->selection() == DetectorTree::none)) {
+        return;
+    }
+    try {
+        switch (action) {
+        case GeometryAction::Clear:
+        case GeometryAction::Select:
+        case GeometryAction::Reveal:
+            geometry_outline.clear();
+            geometry->select(action == GeometryAction::Clear ? DetectorTree::none : index,
+                             action == GeometryAction::Reveal);
+            uploadGeometryOutline();
+            break;
+        case GeometryAction::Frame:
+            if (const auto box = geometry->bounds()) {
+                camera.frameBounds(box->min, box->max, 1.65f);
+                camera_framed = true;
+                events.show_detector = true;
+            }
+            break;
+        case GeometryAction::Toggle:
+            geometry->toggle(index);
+            break;
+        case GeometryAction::Isolate:
+            geometry->isolate(index);
+            events.show_detector = true;
+            break;
+        case GeometryAction::ShowAll:
+            geometry->showAll();
+            events.show_detector = true;
+            break;
+        }
+    } catch (const std::exception &e) {
+        geometry_outline.clear();
+        notifications.error(std::format("Geometry selection: {}", e.what()));
+    }
+    geometry_dirty = true;
+    ++scene_revision_;
+}
+
+bool App::Impl::cutReady() const {
+    return cfg.boolean_cut && cut_uploaded &&
+           build_controller_.cutBuiltStartDeg() == cfg.angle_cut_start_deg &&
+           build_controller_.cutBuiltEndDeg() == cfg.angle_cut_end_deg;
+}
+
+void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport) {
+    const bool detector = scene_uploaded && scene && events.show_detector;
+    if (pick_mode == PickMode::Auto || !detector) {
+        const auto row = pickEvent(events.current, camera, cfg, pixel, viewport);
+        events.select(row);
+        outlines_dirty = true;
+        ++scene_revision_;
+        if (row) {
+            changeGeometry(GeometryAction::Clear, 0);
+            ui_state.show_events = ui_state.focus_events = true;
+            return;
+        }
+    }
+    if (!detector) {
+        changeGeometry(GeometryAction::Clear, 0);
+        return;
+    }
+    auto *tree = geometryTree();
+    if (!tree) {
+        return;
+    }
+    const bool baked = cutReady();
+    const auto &active = baked ? *cut_scene : *scene;
+    const auto visible = [&](const ir::render::Node &n) { return !tree->hidden(n); };
+    const glm::vec2 size{scene_rt.width, scene_rt.height};
+    const bool top = sg_query_features().origin_top_left;
+    auto index = DetectorTree::none;
+    try {
+        if (pick_mode == PickMode::Sensitive) {
+            if (tree->nodes()) {
+                const auto hit = detector_picker.pickSensitive(
+                    active, camera, cfg, pixel, viewport, baked, visible,
+                    [&](std::uint64_t ordinal) { return tree->sensitive(ordinal); },
+                    *tree->source(), *tree->nodes(), quality, size, top);
+                if (hit) {
+                    index = tree->find(*hit);
+                }
+            }
+        } else if (const auto hit = detector_picker.pick(active, camera, cfg, pixel, viewport,
+                                                         baked, visible, quality, size, top)) {
+            index = tree->find(active.nodes.at(*hit));
+        }
+    } catch (const std::exception &error) {
+        notifications.error(std::format("Geometry pick: {}", error.what()));
+        return;
+    }
+    if (index != DetectorTree::none) {
+        ui_state.show_geometry = ui_state.focus_geometry = true;
+        changeGeometry(GeometryAction::Reveal, index);
+    } else {
+        changeGeometry(GeometryAction::Clear, 0);
+    }
+}
+
 void App::Impl::updateCameraInput() {
     if (!content().interactive()) {
         pending_scroll_x = 0.f;
@@ -1437,28 +1769,23 @@ void App::Impl::updateCameraInput() {
     // Both ends of the click must belong to the scene. Do not pick on
     // release after an orbit, even if the mouse returned to the press point.
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        event_click_armed = !io.WantCaptureMouse && content().has_event;
+        scene_click_armed = !io.WantCaptureMouse &&
+                            (content().has_event || (scene_uploaded && events.show_detector));
     }
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-        if (event_click_armed && !io.WantCaptureMouse &&
+        if (scene_click_armed && !io.WantCaptureMouse &&
             io.MouseDragMaxDistanceSqr[0] < io.MouseDragThreshold * io.MouseDragThreshold &&
             quality.debug_view != DebugView::Overdraw) {
-            events.select(pickEvent(events.current, camera, cfg, {io.MousePos.x, io.MousePos.y},
-                                    {io.DisplaySize.x, io.DisplaySize.y}));
-            outlines_dirty = true;
-            if (events.current.selection) {
-                ui_state.show_events = ui_state.focus_events = true;
-            }
-            ++scene_revision_;
+            pickScene({io.MousePos.x, io.MousePos.y}, {io.DisplaySize.x, io.DisplaySize.y});
         }
-        event_click_armed = false;
+        scene_click_armed = false;
     }
     if (!io.WantCaptureMouse) {
         const ImVec2 d = io.MouseDelta;
-        // While a click can still select an event object, keep the camera
+        // While a click can still select an object, keep the camera
         // stationary. The press frame's delta can include pre-click motion.
         if (io.MouseDown[0] &&
-            (!event_click_armed || ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
+            (!scene_click_armed || ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
             camera.orbit(d.x * 0.005f, d.y * 0.005f);
         }
         // Middle-drag: pan. Pixel→world scale tracks zoom distance so motion
@@ -1661,6 +1988,7 @@ void App::Impl::render() {
             // Its completion must invalidate the cached background/old scene.
             ++scene_revision_;
             if (scene_uploaded) {
+                geometry_dirty = geometry.has_value();
                 prepareOutlines();
                 // A temporary event framing must not suppress detector framing.
                 camera_framed = false;
@@ -1677,6 +2005,7 @@ void App::Impl::render() {
         }
         if (cut_renderer.advanceUpload()) {
             cut_uploaded = cut_renderer.uploadError().empty();
+            geometry_dirty = geometry.has_value();
             ++scene_revision_;
             if (!cut_uploaded) {
                 notifications.error(std::string{cut_renderer.uploadError()});
@@ -1685,6 +2014,23 @@ void App::Impl::render() {
         }
     }
 
+    if (geometry_dirty && geometry) {
+        const auto selected = geometry->selection();
+        const bool branch =
+            selected != DetectorTree::none && geometry->rows().at(selected).total > 1;
+        const auto apply = [&](SceneRenderer &renderer, const ir::render::Scene &active) {
+            renderer.setNodeDisplay(
+                [&](auto id) { return geometry->hidden(active.nodes.at(id)); },
+                [&](auto id) { return geometry->highlighted(active.nodes.at(id)); }, branch);
+        };
+        if (scene_uploaded) {
+            apply(scene_renderer, *scene);
+        }
+        if (cut_uploaded) {
+            apply(cut_renderer, *cut_scene);
+        }
+        geometry_dirty = false;
+    }
     if (outlines_dirty && outlines) {
         try {
             const auto instances = events.show_outlines ? outlines->visible(events.current)
@@ -1719,8 +2065,8 @@ void App::Impl::render() {
     if (events.current.instance_count) {
         camera.includeBounds(events.current.min, events.current.max);
     }
-    // Framing even an ID-only event must leave the detector in range.
-    if (content().has_event && scene_uploaded && events.show_detector) {
+    // Framing a small sensor or an ID-only event must leave the detector in range.
+    if (scene_uploaded && events.show_detector) {
         glm::vec3 bmin{}, bmax{};
         if (scene_renderer.worldBounds(bmin, bmax)) {
             camera.includeBounds(bmin, bmax);
@@ -1794,9 +2140,7 @@ void App::Impl::render() {
     const bool scene_target_resized = scene_rt.width != want_w || scene_rt.height != want_h;
     ensureSceneTarget(want_w, want_h);
 
-    const bool cut_ready = cfg.boolean_cut && cut_uploaded &&
-                           build_controller_.cutBuiltStartDeg() == cfg.angle_cut_start_deg &&
-                           build_controller_.cutBuiltEndDeg() == cfg.angle_cut_end_deg;
+    const bool cut_ready = cutReady();
     const ProgressiveAa::View view{
         .quality = quality,
         .output_size = output_size,
@@ -1945,10 +2289,30 @@ void App::Impl::render() {
         std::string render_error;
         if (events.current.instance_count && quality.debug_view != DebugView::Overdraw) {
             try {
-                event_renderer.render(events.current, camera, view_proj, scene_rt.color_format,
-                                      cfg);
+                const float height =
+                    exporting_frame
+                        ? static_cast<float>(exporter_.internalHeight() / exporter_.supersample())
+                        : ImGui::GetIO().DisplaySize.y;
+                event_renderer.render(events.current, camera, view_proj, scene_rt.color_format, cfg,
+                                      height);
             } catch (const std::exception &error) {
                 render_error = error.what();
+            }
+        }
+        std::string geometry_error;
+        if (draw_detector && geometry && geometry->hasOutline() &&
+            !geometry->rows().at(geometry->selection()).hidden &&
+            quality.debug_view != DebugView::Overdraw) {
+            // The inspected placement is geometry, independent of event clipping and visibility.
+            auto clipping = cfg;
+            clipping.event_full_azimuth = false;
+            try {
+                const float scale =
+                    exporting_frame ? static_cast<float>(exporter_.supersample()) : render_scale;
+                geometry_outline.render(camera, view_proj, scene_rt.width, scene_rt.height,
+                                        scene_rt.color_format, clipping, true, scale);
+            } catch (const std::exception &error) {
+                geometry_error = error.what();
             }
         }
         std::string outline_error;
@@ -1964,6 +2328,12 @@ void App::Impl::render() {
         }
         sg_end_pass();
         gpu_pass_timer_.stamp("scene");
+        if (!geometry_error.empty()) {
+            geometry_outline.clear();
+            geometry->outline = {};
+            geometry_dirty = true;
+            notifications.error(std::format("Geometry outline: {}", geometry_error));
+        }
         if (!outline_error.empty()) {
             outlineError(outline_error);
         }
@@ -2128,6 +2498,12 @@ void App::Impl::render() {
 
     gpu_pass_timer_.endFrame();
     sg_commit();
+    // This frame, independent of detector readiness and AA convergence, enables Next.
+    // Inspection-only rows are available even without a drawable scene.
+    if (frame.render_scene &&
+        (!events.current.instance_count || quality.debug_view != DebugView::Overdraw)) {
+        event_session.presented();
+    }
     quality = saved_quality;
     // sg_commit() rotates cur_frame → prev_frame, so the frame we just
     // submitted is in prev_frame (cur_frame is now cleared for the next one).
@@ -2197,6 +2573,11 @@ constexpr const char *kUrlManagedKeys =
 
 std::string App::Impl::browserUrlStateQuery(bool include_view, bool include_camera) const {
     std::string query;
+    // Sync only the installed event. A pending seek may still fail, and a
+    // local overlay cannot be reopened by a recipient of the link.
+    if (events.source.published) {
+        appendUrlParam(query, "eventIndex", std::to_string(events.index));
+    }
     if (include_view) {
         if (cfg.cull != CullOverride::Auto) {
             appendUrlParam(query, "cull",
@@ -2269,16 +2650,42 @@ void App::Impl::processCommands() {
     }
     cfg.connection->poll();
     auto commands = cfg.connection->takeCommands();
+    if (auto pending = event_session.resumePending()) {
+        commands.emplace_back(std::move(*pending));
+    }
     if (!commands.empty()) {
         last_activity_time = stm_now();
     }
-    for (const auto &command : commands) {
+    for (auto &command : commands) {
         if (const auto *set = std::get_if<commands::SetCamera>(&command)) {
             // A host may send its initial pose after the base is framed but
             // before the cut is ready. Present that pose in full on first draw.
             setCameraPose(set->pose, set->animate && scene_presented_);
         } else if (const auto *get = std::get_if<commands::GetCamera>(&command)) {
             cfg.connection->publish(events::CameraResponse{get->request_id, camera});
+        } else if (const auto *end = std::get_if<commands::EndEvents>(&command)) {
+            event_session.end(end->session);
+        } else if (auto *lost = std::get_if<commands::EventDisconnected>(&command)) {
+            if (!lost->message.empty()) {
+                notifications.error(lost->message);
+            }
+            event_session.disconnect(std::move(lost->message));
+        } else if (const auto *begin = std::get_if<commands::BeginEvent>(&command)) {
+            const bool new_session = !event_session.continues(begin->step);
+            if (event_session.begin(begin->step)) {
+                pending_recording.reset();
+                undecided_json = {};
+                if (new_session) {
+                    ui_state.show_events = ui_state.focus_events = true;
+                }
+            } else if (begin->step && begin->step->status() == StepStatus::Failed) {
+                notifications.error(begin->step->error());
+            }
+        } else if (auto *show = std::get_if<commands::ShowEvent>(&command)) {
+            if (event_session.show(std::move(*show), eventOptions(eventScale()),
+                                   [this](const auto &data) { event_renderer.upload(data); })) {
+                eventInstalled();
+            }
         }
     }
     cfg.connection->poll();
@@ -2662,8 +3069,8 @@ void App::Impl::applyPersistedRootKeyOverride() {
 bool App::Impl::webAppModeProject() const {
     // A publication starts with an empty bag while its remote archive loads.
     // Even then it must leave the app's IndexedDB project alone.
-    if (!platform::kIsWeb || cfg.presentation == PresentationMode::Surface ||
-        !cfg.web_archive_url.empty()) {
+    if (!platform::kIsWeb || cfg.live_events || cfg.published_events ||
+        cfg.presentation == PresentationMode::Surface || !cfg.web_archive_url.empty()) {
         return false;
     }
     // The working set persists in application mode (Empty scratch or a Local
@@ -3182,15 +3589,56 @@ void App::Impl::onFrame() {
         .hdr_supported = hdrSupported(),
         .ibl_settings = &ibl_settings,
         .events = &events,
+        .outlines = &outlines,
+        .pick_mode = &pick_mode,
+        .event_step = event_session.step(),
+        .event_stopping = event_session.stopping(),
+        .events_paused = event_session.paused(),
+        .event_connection_error = event_session.connectionError(),
         .has_detector = static_cast<bool>(scene),
         .event_draws = event_renderer.lastFrameStats().draw_calls,
         .event_instances = event_renderer.lastFrameStats().instances,
     };
 
     ui::UiActions ui_actions;
+    ui_actions.geometry_tree = [this]() { return geometryTree(); };
+    ui_actions.geometry_action = [this](GeometryAction action, std::size_t index) {
+        changeGeometry(action, index);
+    };
+    ui_actions.reveal_placement = [this](std::uint64_t ordinal) {
+        auto *tree = geometryTree();
+        const auto index = tree && tree->source() ? tree->find(ordinal) : DetectorTree::none;
+        if (index == DetectorTree::none) {
+            notifications.info("This element is absent from the current geometry build.");
+            return;
+        }
+        ui_state.show_geometry = ui_state.focus_geometry = true;
+        changeGeometry(GeometryAction::Reveal, index);
+    };
+    if (const auto &step = event_session.step()) {
+        ui_actions.pause_events = [this](bool pause) { event_session.pause(pause); };
+        ui_actions.next_step = [step] { step->next(); };
+        ui_actions.stop_step = [this, step] { event_session.stop(step); };
+    }
     ui_actions.demo_events = [this]() { openEvents(demoEvents()); };
     ui_actions.clear_events = [this]() { clearEvents(); };
     ui_actions.frame_event = [this]() { frameEvent(); };
+    ui_actions.event_paths_changed = [this](float field, bool all_states) {
+        try {
+            // Reuse the resident snapshot even during a pending seek or live step.
+            auto options = eventOptions(eventScale());
+            options.field_z = field;
+            options.all_states = all_states;
+            event_session.rebuild(options,
+                                  [this](const auto &data) { event_renderer.upload(data); });
+            if (cfg.connection) {
+                cfg.connection->setEventOptions(options);
+            }
+            ++scene_revision_;
+        } catch (const std::exception &error) {
+            notifications.error(error.what());
+        }
+    };
     ui_actions.event_style_changed = [this]() { ++scene_revision_; };
     ui_actions.event_visibility_changed = [this]() {
         events.clearHiddenSelection();
@@ -3203,21 +3651,51 @@ void App::Impl::onFrame() {
         ++scene_revision_;
     };
     ui_actions.select_event = [this](std::size_t index, float scale) { selectEvent(index, scale); };
-    ui_actions.select_event_row = [this](std::size_t layer, std::size_t row) {
+    ui_actions.select_event_row = [this](std::size_t layer, std::size_t row, std::size_t state) {
+        changeGeometry(GeometryAction::Clear, 0);
+        ui_state.show_events = ui_state.focus_events = true;
         events.select(EventSelection{layer, row});
+        events.selectState(state);
         outlines_dirty = true;
         ++scene_revision_;
     };
-    ui_actions.open_events = [this](std::string_view key, std::string_view format, double scale) {
+    ui_actions.pick_events = [this](std::string_view format, std::optional<double> scale) {
+        undecided_json = {};
+        picker_format = format;
+        picker_energy_scale = scale;
+        // Browser dialogs are asynchronous. Cancelling one must not abort
+        // an in-flight seek. The web picker starts its read on file choice.
+#ifdef __EMSCRIPTEN__
+        platform_->openEventPicker(0);
+#else
+        platform_->openEventPicker(requestEvents());
+#endif
+    };
+    if (!undecided_json.empty()) {
+        ui_actions.resolve_format = [this](std::string_view format, std::optional<double> scale) {
+            if (format.empty()) {
+                undecided_json = {};
+            } else if (!undecided_json.empty()) {
+                readEvents(requestEvents(), undecided_json, format, scale);
+            }
+        };
+    }
+    ui_actions.open_events = [this](std::string_view key, std::string_view format,
+                                    std::optional<double> scale) {
+        if (event_session.attached()) {
+            notifications.info("Stop the live event before opening a file.");
+            return;
+        }
         try {
+            undecided_json = {};
             const auto resolved = project_->resolve(key);
             if (resolved.status != ResolveStatus::Ready) {
                 notifications.error("Could not read " + std::string(key));
                 return;
             }
             auto bytes = resolved.file.bytes.span();
-            openEvents(loadEvents({reinterpret_cast<const char *>(bytes.data()), bytes.size()},
-                                  format, scale));
+            readEvents(requestEvents(),
+                       {reinterpret_cast<const char *>(bytes.data()), bytes.size()}, format, scale);
         } catch (const std::exception &error) {
             notifications.error(error.what());
         }
@@ -3280,6 +3758,7 @@ void App::Impl::onFrame() {
     };
     ui_actions.close_project = [this]() {
         clearEvents();
+        resetGeometry();
         scene_renderer.clearScene();
         cut_renderer.clearScene();
         scene.reset();
@@ -3415,7 +3894,11 @@ void App::Impl::onFrame() {
 }
 
 void App::Impl::onCleanup() {
+    if (cfg.stop_event_server) {
+        cfg.stop_event_server();
+    }
     savePersistentState(true);
+    event_session.clear();
     composite.release();
     blit_pass_.release();
     present_cache_.destroy();
@@ -3430,6 +3913,7 @@ void App::Impl::onCleanup() {
     scene_rt.destroy();
     event_renderer.release();
     outline_renderer.release();
+    geometry_outline.release();
     scene_renderer.release();
     cut_renderer.release();
     // simgui_shutdown destroys the ImGui context — don't call
@@ -3438,24 +3922,95 @@ void App::Impl::onCleanup() {
     sg_shutdown();
 }
 
+void App::onEventPath(std::uint32_t request_id, const std::filesystem::path &path) {
+    if (!impl_->event_session.current(request_id)) {
+        return;
+    }
+    if (impl_->picker_format == "auto" || impl_->picker_format == "nhe") {
+        std::ifstream input(path, std::ios::binary);
+        std::array<char, 4> magic{};
+        if (path.extension() == ".nhe" ||
+            (input.read(magic.data(), 4) && std::string_view{magic.data(), 4} == "NHE1")) {
+            impl_->openEvents(
+                openEventPath(path, impl_->picker_format, impl_->picker_energy_scale));
+            return;
+        }
+    }
+    onEventFile(request_id, nodehammer::detail::file_io::readFile(path));
+}
+
+void App::onEventFile(std::uint32_t request_id, std::span<const std::byte> bytes) {
+    impl_->readEvents(request_id, {reinterpret_cast<const char *>(bytes.data()), bytes.size()},
+                      impl_->picker_format, impl_->picker_energy_scale);
+}
+
+void App::onEventFileError(std::uint32_t request_id, std::string message) {
+    if (impl_->event_session.current(request_id)) {
+        if (impl_->initialized) {
+            impl_->last_activity_time = stm_now();
+        }
+        impl_->events.loading_index.reset();
+        impl_->pending_recording.reset();
+        impl_->notifications.error(message);
+    }
+}
+
+std::uint32_t App::beginPublishedEvents() { return impl_->requestEvents(); }
+
+void App::onEventIndex(std::uint32_t request, std::shared_ptr<const BrowserRecording> recording,
+                       std::string_view key, std::optional<std::size_t> ordinal) {
+    if (!impl_->event_session.current(request)) {
+        return;
+    }
+    EventSource source;
+    source.browser = recording;
+    impl_->fetchRecord(std::move(recording), source.find(key, ordinal));
+}
+
+void App::onPublishedEvent(std::uint32_t request, std::span<const std::byte> bytes,
+                           std::string_view key, std::optional<std::size_t> ordinal, bool indexed,
+                           bool published) {
+    auto &app = *impl_;
+    if (!app.event_session.current(request)) {
+        return;
+    }
+    if (!indexed) {
+        const std::string_view input{reinterpret_cast<const char *>(bytes.data()), bytes.size()};
+        const bool raw = input.starts_with("NHE1");
+        auto source = loadEvents(input, raw ? "nhe" : app.cfg.event_format,
+                                 raw || app.cfg.event_energy_scale == 1.0
+                                     ? std::nullopt
+                                     : std::optional{app.cfg.event_energy_scale});
+        const auto selected = source.find(key, ordinal);
+        source.published = published;
+        app.openEvents(std::move(source), selected);
+        return;
+    }
+    EventSource source;
+    app.events.loading_index.reset();
+    source.browser = std::move(app.pending_recording);
+    if (!source.browser) {
+        return;
+    }
+    source.ordinal = app.pending_ordinal;
+    source.published = published;
+    source.events.push_back(decodeIndexedEvent(source.browser->index.at(source.ordinal), bytes));
+    const auto selected = source.ordinal;
+    app.openEvents(std::move(source), selected);
+}
+
 void App::setEvents(EventSource source) {
     const auto &cfg = impl_->cfg;
-    auto &events = impl_->events;
-    const auto found =
-        std::find_if(source.events.begin(), source.events.end(), [&](const auto &scene) {
-            return cfg.event_key.empty() || scene.key() == cfg.event_key;
-        });
-    if (found == source.events.end()) {
-        throw Error(codes::kFatalCliUsage, "No matching event", cfg.event_key);
-    }
-    events.index = static_cast<std::size_t>(found - source.events.begin());
-    events.source = std::move(source);
-    events.current = events.prepare(
-        events.index, {.world_scale = cfg.event_world_scale, .cell_cut = cfg.event_cut});
+    const auto index = source.find(cfg.event_key, cfg.event_index);
+    auto &session = impl_->event_session;
+    // The GPU starts in onInit(), after the initial event has been prepared.
+    session.open(session.request(), std::move(source), index,
+                 impl_->eventOptions(cfg.event_world_scale), [](const auto &) {});
     impl_->ui_state.show_events = impl_->ui_state.focus_events = true;
 }
 
 void App::setScene(std::shared_ptr<const ir::render::Scene> scene) {
+    impl_->resetGeometry();
     impl_->scene = std::move(scene);
     impl_->scene_uploaded = false;
     impl_->camera_framed = false;

@@ -440,6 +440,7 @@ std::optional<ConfigStartupOverrides> parseManifestViewSteer(std::string_view to
 std::string viewerConfigStateToToml(const ViewerConfigState &state) {
     toml::table ui{
         {"show_project", state.show_project},
+        {"show_geometry", state.show_geometry},
         {"show_status", state.show_status},
         {"show_view", state.show_view},
         {"show_debug", state.show_debug},
@@ -486,6 +487,7 @@ std::optional<ViewerConfigState> viewerConfigStateFromToml(std::string_view byte
     ViewerConfigState state;
     if (const auto *ui = root["ui"].as_table()) {
         readBool(*ui, "show_project", state.show_project);
+        readBool(*ui, "show_geometry", state.show_geometry);
         readBool(*ui, "show_status", state.show_status);
         readBool(*ui, "show_view", state.show_view);
         readBool(*ui, "show_debug", state.show_debug);

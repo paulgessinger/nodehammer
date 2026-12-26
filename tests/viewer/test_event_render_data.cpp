@@ -118,3 +118,36 @@ TEST_CASE("Event render data rejects invalid scales and never contaminates bound
     CHECK_THROWS(prepareEvent(scene, {.cell_cut = -1.f}));
     CHECK(prepareEvent(scene).instance_count == 0);
 }
+
+TEST_CASE("Track appearance uses source charge and momentum without inventing Phoenix positions") {
+    const auto phoenix = fromPhoenixJson(R"({"e":{"Tracks":{"T":[
+        {"dparams":[0,0,0,0,-0.1]},
+        {"pos":[[0,0,0],[1,1,1]],"dparams":[1,2,3,4,0.5],"mom":100,"charge":-1},
+        {"pos":[[1,2,3]]}]}}})",
+                                         {.energyToGeV = 1.});
+    const auto data = prepareEvent(phoenix.events.at(0));
+    const auto &tracks = data.layers.at(0).tracks;
+    REQUIRE(tracks.size() == 3);
+    CHECK(tracks.front().charge_sign == -1.f);
+    CHECK(tracks.front().log_momentum == Approx(1.f));
+    CHECK(tracks.at(1).charge_sign == -1.f);
+    CHECK(tracks.at(1).log_momentum == Approx(2.f));
+    CHECK(tracks.back().charge_sign == 0.f);
+    CHECK(tracks.back().log_momentum < -1.f);
+    CHECK(data.instance_count == 2);
+}
+
+TEST_CASE("Pathless tracks keep pickable positions by default") {
+    EventBuilder event{"test"};
+    const auto t = event.tracks("states").add();
+    t.setReference({.position = {2., 0., 0.}});
+    t.addState({.parameters = TrackParameters{.position = {3., 0., 0.}}});
+    const auto scene = event.finish();
+    CHECK_THROWS(prepareEvent(scene, {.field_z = std::numeric_limits<float>::infinity()}));
+    auto data = prepareEvent(scene);
+    const auto &batch = data.layers.front().batches.front();
+    CHECK(batch.instances.size() == 2);
+    CHECK(data.batchStyle(0, batch).visibility == EventVisibility::All);
+    data.style.states = EventVisibility::Hidden;
+    CHECK(data.batchStyle(0, batch).visibility == EventVisibility::Hidden);
+}

@@ -5,6 +5,7 @@
 #include <detail/file_io.hpp>
 #include <detail/overloaded.hpp>
 #include <detail/zstd_io.hpp>
+#include <format>
 #include <ir/expanded/adapt.hpp>
 #include <ir/fb/semantic/flatbuffer.hpp>
 #include <ir/legacy/nhs8.hpp>
@@ -13,6 +14,7 @@
 #include <shared_generated.h>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 
 namespace nodehammer::ir::semantic {
@@ -20,7 +22,8 @@ namespace {
 namespace fbs = nodehammer::shared_fbs;
 constexpr uint64_t kParametricShapes = 1;
 constexpr uint64_t kCutTubes = 2;
-constexpr uint64_t kSupportedFeatures = kParametricShapes | kCutTubes;
+constexpr uint64_t kDetectorCatalog = 4;
+constexpr uint64_t kSupportedFeatures = kParametricShapes | kCutTubes | kDetectorCatalog;
 struct TransformPoolBuild {
     std::vector<double> values;
     std::map<std::array<uint64_t, 16>, uint32_t> indices;
@@ -699,6 +702,125 @@ void decodeColumns(const fbs::SharedGeometry *fb, Scene &scene) {
         insertUnique(m.degradation, path(meta->degradation_paths()->Get(i)), flags);
     }
 }
+// A content identifier for matching inputs, using the same FNV-1a as the
+// viewer's archive names. Hash the entire original *uncompressed* NHB,
+// including placement order, alignment and binding columns.
+std::string detectorFingerprint(std::span<const std::byte> bytes) {
+    uint64_t hash = 0xcbf29ce484222325ULL;
+    for (const auto value : bytes) {
+        hash ^= std::to_integer<uint8_t>(value);
+        hash *= 0x100000001b3ULL;
+    }
+    return std::format("nhb-fnv1a64:{:016x}:{}", hash, bytes.size());
+}
+
+flatbuffers::Offset<fbs::DetectorCatalog> encodeDetector(flatbuffers::FlatBufferBuilder &builder,
+                                                         const DetectorAnnotations &detector) {
+    std::vector<flatbuffers::Offset<fbs::ElementReadout>> groups;
+    for (const auto &[name, entries] : detector.readouts) {
+        // Keep the resident lookup sorted by ID. On disk, placing adjacent
+        // sensors together gives short gaps even for sparse readout IDs.
+        auto ordered = entries;
+        std::ranges::sort(ordered, [](const auto &a, const auto &b) {
+            return std::tie(a.ordinal, a.id) < std::tie(b.ordinal, b.id);
+        });
+        std::vector<uint64_t> ids;
+        std::vector<uint8_t> gaps;
+        ids.reserve(ordered.size());
+        gaps.reserve(ordered.size());
+        uint64_t id = 0, ordinal = 0;
+        for (const auto &entry : ordered) {
+            ids.push_back(entry.id - id);
+            id = entry.id;
+            auto gap = entry.ordinal - ordinal;
+            ordinal = entry.ordinal;
+            while (gap >= 128) {
+                gaps.push_back(static_cast<uint8_t>((gap & 127) | 128));
+                gap >>= 7;
+            }
+            gaps.push_back(static_cast<uint8_t>(gap));
+        }
+        const auto readout = builder.CreateString(name);
+        const auto deltas = builder.CreateVector(ids);
+        const auto offsets = builder.CreateVector(gaps);
+        flatbuffers::Offset<flatbuffers::String> spec;
+        if (const auto it = detector.idSpecs.find(name); it != detector.idSpecs.end()) {
+            spec = builder.CreateString(it->second);
+        }
+        groups.push_back(fbs::CreateElementReadout(builder, readout, deltas, offsets, spec));
+    }
+    const auto alignment = builder.CreateString(detector.alignment);
+    const auto readouts = builder.CreateVector(groups);
+    return fbs::CreateDetectorCatalog(builder, detector.worldUnitsPerMillimeter, alignment,
+                                      readouts);
+}
+
+uint64_t readGap(std::span<const uint8_t> &bytes) {
+    uint64_t gap = 0;
+    for (unsigned shift = 0; shift < 64; shift += 7) {
+        if (bytes.empty()) {
+            throw std::runtime_error("NHS9: truncated detector ordinal gap");
+        }
+        const auto next = bytes.front();
+        bytes = bytes.subspan(1);
+        if ((shift == 63 && next > 1) || (shift > 0 && next == 0)) {
+            throw std::runtime_error("NHS9: invalid detector ordinal gap");
+        }
+        gap |= uint64_t(next & 127) << shift;
+        if (next < 128) {
+            return gap;
+        }
+    }
+    throw std::runtime_error("NHS9: detector ordinal gap overflow");
+}
+
+DetectorAnnotations decodeDetector(const fbs::DetectorCatalog &source, std::size_t budget) {
+    DetectorAnnotations detector;
+    detector.worldUnitsPerMillimeter = source.world_units_per_mm();
+    detector.alignment = source.alignment()->str();
+    for (const auto *group : *source.readouts()) {
+        const auto *ids = group->id_deltas();
+        const auto *raw = group->ordinal_gaps();
+        // FlatBuffers can refer to the same storage repeatedly. Cap decoded
+        // columns and strings by file size before allocating or copying them.
+        const auto *spec = group->id_spec();
+        const auto size = uint64_t(ids->size()) * sizeof(uint64_t) + raw->size() +
+                          group->name()->size() + (spec ? spec->size() : 0);
+        if (size > budget || raw->size() < ids->size()) {
+            throw std::runtime_error("NHS9: invalid detector column lengths");
+        }
+        budget -= static_cast<std::size_t>(size);
+        auto [it, inserted] = detector.readouts.try_emplace(group->name()->str());
+        if (!inserted) {
+            throw std::runtime_error("NHS9: duplicate detector readout");
+        }
+        if (spec) {
+            detector.idSpecs.emplace(it->first, spec->str());
+        }
+        auto &entries = it->second;
+        entries.reserve(ids->size());
+        auto gaps = std::span<const uint8_t>{raw->data(), raw->size()};
+        uint64_t id = 0, ordinal = 0;
+        for (const auto delta : *ids) {
+            const auto gap = readGap(gaps);
+            if (gap > std::numeric_limits<uint64_t>::max() - ordinal) {
+                throw std::runtime_error("NHS9: detector ordinal overflow");
+            }
+            ordinal += gap;
+            id += delta;
+            if (gap == 0 && !entries.empty() && id < entries.back().id) {
+                throw std::runtime_error("NHS9: unordered detector IDs on one placement");
+            }
+            entries.push_back({id, ordinal});
+        }
+        if (!gaps.empty()) {
+            throw std::runtime_error("NHS9: trailing detector ordinal gaps");
+        }
+        std::ranges::sort(entries, {}, &DetectorAnnotations::Entry::id);
+    }
+    // Scene::validate checks duplicate IDs and bounds against the actual DAG.
+    return detector;
+}
 } // namespace
 
 std::vector<std::byte> sceneToBytes(const Scene &geometry) {
@@ -743,8 +865,14 @@ std::vector<std::byte> sceneToBytes(const Scene &geometry) {
             features |= kCutTubes;
         }
     }
-    auto result = fbs::CreateSharedGeometry(b, 6, features, sourceFile, root, count, tf, mats, sh,
-                                            columns.volumes, columns.metadata, columns.strings);
+    flatbuffers::Offset<fbs::DetectorCatalog> detector;
+    if (scene.detector) {
+        features |= kDetectorCatalog;
+        detector = encodeDetector(b, *scene.detector);
+    }
+    auto result =
+        fbs::CreateSharedGeometry(b, 6, features, sourceFile, root, count, tf, mats, sh,
+                                  columns.volumes, columns.metadata, columns.strings, detector);
     fbs::FinishSharedGeometryBuffer(b, result);
     const auto *begin = reinterpret_cast<const std::byte *>(b.GetBufferPointer());
     return {begin, begin + b.GetSize()};
@@ -818,6 +946,13 @@ Scene sceneFromBytes(std::span<const std::byte> bytes) {
         insertUnique(scene.shapes, value.id, std::move(value));
     }
     decodeColumns(fb, result);
+    if (((fb->required_features() & kDetectorCatalog) != 0) != (fb->detector() != nullptr)) {
+        throw std::runtime_error("NHS9: inconsistent detector catalog feature");
+    }
+    if (fb->detector()) {
+        result.detector = decodeDetector(*fb->detector(), bytes.size());
+        result.detector->revision = detectorFingerprint(bytes);
+    }
     if (result.validate() != fb->occurrence_count())
         throw std::runtime_error("NHS9: occurrence count mismatch");
     result.reseedIdCounters();

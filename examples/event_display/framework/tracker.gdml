@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<gdml>
+  <materials>
+    <material name="Vacuum" state="gas" Z="1">
+      <D value="1e-25" unit="g/cm3"/>
+      <atom value="1.00794"/>
+    </material>
+    <material name="Silicon" state="solid" Z="14">
+      <D value="2.329" unit="g/cm3"/>
+      <atom value="28.085"/>
+    </material>
+  </materials>
+  <solids>
+    <box name="Envelope" x="300" y="160" z="160" lunit="mm"/>
+    <box name="Wafer" x="0.3" y="100" z="80" lunit="mm"/>
+  </solids>
+  <structure>
+    <volume name="Sensor">
+      <materialref ref="Silicon"/>
+      <solidref ref="Wafer"/>
+    </volume>
+    <volume name="Tracker">
+      <materialref ref="Vacuum"/>
+      <solidref ref="Envelope"/>
+      <physvol name="PlaneA" copynumber="101">
+        <volumeref ref="Sensor"/>
+        <position x="-90" y="0" z="0" unit="mm"/>
+      </physvol>
+      <physvol name="PlaneB" copynumber="102">
+        <volumeref ref="Sensor"/>
+        <position x="-30" y="0" z="0" unit="mm"/>
+      </physvol>
+      <physvol name="PlaneC" copynumber="103">
+        <volumeref ref="Sensor"/>
+        <position x="30" y="0" z="0" unit="mm"/>
+      </physvol>
+      <physvol name="PlaneD" copynumber="104">
+        <volumeref ref="Sensor"/>
+        <position x="90" y="0" z="0" unit="mm"/>
+      </physvol>
+    </volume>
+  </structure>
+  <setup name="Default" version="1.0"><world ref="Tracker"/></setup>
+</gdml>

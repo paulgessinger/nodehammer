@@ -1,0 +1,438 @@
+#include <viewer/event_session.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "detail/file_io.hpp"
+#include <filesystem>
+#include <random>
+#include <stdexcept>
+
+using namespace nodehammer::viewer;
+
+namespace {
+
+EventSource hits() {
+    return loadEvents(R"({"same":{"Hits":{"Pixel":[{"pos":[1,2,3]}]}}})", "phoenix");
+}
+
+constexpr auto upload = [](const EventRenderData &) {};
+
+} // namespace
+
+TEST_CASE("Event session ignores late reads after a seek, newer request or unload") {
+    EventSession session;
+    const auto old = session.request();
+    const auto fresh = session.request();
+    CHECK_FALSE(session.open(old, {}, 0, {}, upload));
+    REQUIRE(session.open(fresh, demoEvents(), 0, {}, upload));
+    CHECK_FALSE(session.open(fresh, {}, 0, {}, upload));
+    const auto pending = session.request();
+    session.select(1, {}, upload);
+    CHECK_FALSE(session.open(pending, {}, 0, {}, upload));
+    CHECK(session.view.current.source.key() == "demo/2");
+    const auto detached = session.request();
+    session.clear();
+    CHECK_FALSE(session.open(detached, {}, 0, {}, upload));
+    CHECK_FALSE(session.view.current.source.valid());
+}
+
+TEST_CASE("Only the first step of a live job should take panel focus") {
+    for (bool monitor : {false, true}) {
+        CAPTURE(monitor);
+        EventSession session;
+        auto first = std::make_shared<EventStep>("job", 1, monitor);
+        CHECK_FALSE(session.continues(first));
+        REQUIRE(session.begin(first));
+        REQUIRE(session.show({first, hits()}, {}, upload));
+        session.presented();
+        if (!monitor) {
+            REQUIRE(first->next());
+        }
+        auto second = std::make_shared<EventStep>("job", 2, monitor);
+        CHECK(session.continues(second));
+        CHECK_FALSE(session.continues(std::make_shared<EventStep>("other", 1, monitor)));
+        session.end("job");
+        CHECK_FALSE(session.continues(second));
+    }
+}
+
+TEST_CASE("Finishing a job leaves its event visible and cannot detach the next job") {
+    EventSession session;
+    auto step = std::make_shared<EventStep>("first", 1);
+    REQUIRE(session.begin(step));
+    REQUIRE(session.show({step, hits()}, {}, upload));
+    session.presented();
+    session.end("first");
+    REQUIRE(session.busy());
+    REQUIRE(step->next());
+    session.end("first");
+    CHECK_FALSE(session.attached());
+    CHECK(session.view.current.source.key() == "same");
+
+    auto next = std::make_shared<EventStep>("second", 1);
+    REQUIRE(session.begin(next));
+    session.end("first");
+    CHECK(session.busy());
+    session.disconnect("Connection lost");
+    CHECK(next->status() == StepStatus::Cancelled);
+    CHECK_FALSE(session.attached());
+    CHECK(session.connectionError() == "Connection lost");
+    CHECK(session.view.current.source.key() == "same");
+}
+
+TEST_CASE("Event session preserves the resident event on upload failure") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), demoEvents(), 2, {}, upload));
+    auto &view = session.view;
+    view.select(EventSelection{0, 0});
+    const auto fields = view.fields;
+    const auto fail = [](const EventRenderData &) { throw std::runtime_error("upload failed"); };
+    CHECK_THROWS(session.open(session.request(), hits(), 0, {}, fail));
+    CHECK_THROWS(session.select(0, {}, fail));
+    auto step = std::make_shared<EventStep>("job", 1);
+    REQUIRE(session.begin(step));
+    CHECK_FALSE(session.show({step, hits()}, {}, fail));
+    CHECK(step->status() == StepStatus::Failed);
+    CHECK(step->error() == "upload failed");
+    CHECK(view.current.source.key() == "demo/sensors");
+    CHECK(view.index == 2);
+    CHECK(view.current.selection == EventSelection{0, 0});
+    CHECK(view.fields == fields);
+    CHECK(view.source.detector);
+}
+
+TEST_CASE("Track state inspection follows row changes and successful event swaps") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), demoEvents(), 0, {}, upload));
+    auto &view = session.view;
+    view.select(EventSelection{2, 0});
+    REQUIRE(view.track_state);
+    CHECK(view.track_state->index == 0);
+    REQUIRE(view.track_state->count > 1);
+    view.selectState(1);
+    view.current.layers.at(2).visible = false;
+    view.clearHiddenSelection();
+    CHECK_FALSE(view.track_state);
+    CHECK_FALSE(view.current.selection);
+    view.current.layers.at(2).visible = true;
+    view.select(EventSelection{2, 0});
+    view.selectState(1);
+    view.selectState(view.track_state->count);
+    CHECK(view.track_state->index == 1);
+    REQUIRE(view.track_state->hit);
+    view.select(view.track_state->hit);
+    CHECK_FALSE(view.track_state);
+    view.select(EventSelection{2, 1});
+    REQUIRE(view.track_state);
+    CHECK(view.track_state->index == 0);
+    view.selectState(1);
+    const auto fail = [](const EventRenderData &) { throw std::runtime_error("upload failed"); };
+    CHECK_THROWS(session.select(1, {}, fail));
+    REQUIRE(view.track_state);
+    CHECK(view.track_state->index == 1);
+    session.select(1, {}, upload);
+    CHECK_FALSE(view.track_state);
+    view.select(EventSelection{2, 0});
+    REQUIRE(view.track_state);
+    CHECK(view.track_state->index == 0);
+    view.selectState(1);
+    auto step = std::make_shared<EventStep>("job", 1);
+    REQUIRE(session.begin(step));
+    REQUIRE(session.show({step, hits()}, {}, upload));
+    CHECK_FALSE(view.track_state);
+}
+
+TEST_CASE("Event session releases only the installed step after presentation") {
+    EventSession session;
+    auto first = std::make_shared<EventStep>("job", 1);
+    const auto pending = session.request();
+    REQUIRE(session.begin(first));
+    CHECK_FALSE(session.open(pending, {}, 0, {}, upload));
+    session.presented(); // frame drawn while still decoding
+    CHECK_FALSE(first->next());
+    REQUIRE(session.show({first, hits()}, {}, upload));
+    CHECK_FALSE(session.show({first, hits()}, {}, upload));
+    CHECK_FALSE(first->next());
+    session.presented();
+    auto &view = session.view;
+    REQUIRE(view.current.layers.size() == 1);
+    view.show_detector = false;
+    view.current.layers.front().visible = false;
+    view.current.layers.front().energy_cut = 5.f;
+    view.visible_outlines = 3;
+    view.select(EventSelection{0, 0});
+    REQUIRE(first->next());
+    auto second = std::make_shared<EventStep>("job", 2);
+    REQUIRE(session.begin(second));
+    CHECK_FALSE(session.show({first, hits()}, {}, upload));
+    REQUIRE(session.show({second, hits()}, {}, upload));
+    CHECK_FALSE(view.current.selection);
+    CHECK(view.fields.empty());
+    CHECK(view.visible_outlines == 0);
+    CHECK_FALSE(view.show_detector);
+    CHECK_FALSE(view.current.layers.at(0).visible);
+    CHECK(view.current.layers.at(0).energy_cut == 5.f);
+    CHECK_FALSE(first->next());
+    CHECK(second->status() == StepStatus::Loading);
+    session.presented();
+    CHECK(second->status() == StepStatus::Presented);
+    session.clear();
+    CHECK(second->status() == StepStatus::Cancelled);
+}
+
+TEST_CASE("Event session honours Stop during loading and supports inspect-only events") {
+    EventSession session;
+    auto stopped = std::make_shared<EventStep>("job", 1);
+    REQUIRE(session.begin(stopped));
+    REQUIRE(stopped->stop());
+    CHECK_FALSE(session.show({stopped, hits()}, {}, upload));
+    auto step = std::make_shared<EventStep>("another", 1);
+    REQUIRE(session.begin(step));
+    REQUIRE(
+        session.show({step, loadEvents(R"({"rows":{"Muons":{"m":[]}}})", "phoenix")}, {}, upload));
+    CHECK(session.view.current.instance_count == 0);
+    session.presented();
+    CHECK(step->next());
+}
+
+TEST_CASE("Event session honours Stop while the job prepares its next step") {
+    EventSession session;
+    auto first = std::make_shared<EventStep>("job", 1);
+    REQUIRE(session.begin(first));
+    REQUIRE(session.show({first, hits()}, {}, upload));
+    session.presented();
+    REQUIRE(first->next());
+    CHECK(session.attached());
+    CHECK_FALSE(session.open(session.request(), hits(), 0, {}, upload));
+    session.stop(first);
+    CHECK(session.stopping());
+    CHECK_FALSE(session.attached());
+    auto second = std::make_shared<EventStep>("job", 2);
+    CHECK_FALSE(session.begin(second));
+    CHECK(second->status() == StepStatus::Stop);
+    CHECK(first->status() == StepStatus::Next);
+    CHECK(session.open(session.request(), hits(), 0, {}, upload));
+}
+
+TEST_CASE("Event session refreshes cached instances if units change during preparation") {
+    EventSession session;
+    auto step = std::make_shared<EventStep>("job", 1);
+    REQUIRE(session.begin(step));
+    auto source = hits();
+    auto data = prepareEvent(source.events.front(), {});
+    REQUIRE(session.show({step, std::move(source), std::move(data), {}}, {.world_scale = 0.1f},
+                         upload));
+    CHECK(session.view.current.world_scale == 0.1f);
+    CHECK(session.view.current.layers.at(0).batches.at(0).instances.at(0).transform[3].x == 0.1f);
+}
+
+TEST_CASE("A detector's automatic scale belongs to the displayed event") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), hits(), 0, {}, upload));
+    session.rebuild({.world_scale = 0.1f}, upload);
+    CHECK(session.view.current.world_scale == 0.1f);
+    session.clear();
+    REQUIRE(session.open(session.request(), hits(), 0, {}, upload));
+    CHECK(session.view.current.world_scale == 1.f);
+    CHECK(session.view.current.layers.at(0).batches.at(0).instances.at(0).transform[3].x == 1.f);
+}
+
+TEST_CASE("Monitoring pins inspection across a pending delivery and resumes the same step") {
+    EventSession session;
+    auto first = std::make_shared<EventStep>("monitor", 1, true);
+    REQUIRE(session.begin(first));
+    REQUIRE(session.show({first, hits()}, {}, upload));
+    CHECK(first->status() == StepStatus::Loading);
+    session.presented();
+    CHECK(first->status() == StepStatus::Next);
+    session.pause(true);
+    auto second = std::make_shared<EventStep>("monitor", 2, true);
+    REQUIRE(session.begin(second));
+    auto source = hits();
+    source.events.at(0) = demoEvents().events.at(1);
+    CHECK_FALSE(session.show({second, std::move(source)}, {}, upload));
+    CHECK(session.view.current.source.key() == "same");
+    CHECK_FALSE(session.resumePending());
+    session.pause(false);
+    auto pending = session.resumePending();
+    REQUIRE(pending);
+    REQUIRE(session.show(std::move(*pending), {}, upload));
+    CHECK(session.view.current.source.key() == "demo/2");
+    session.pause(true);
+    session.presented();
+    CHECK(second->status() == StepStatus::Presented);
+    session.pause(false);
+    CHECK(second->status() == StepStatus::Next);
+    session.end("monitor");
+    CHECK_FALSE(session.attached());
+}
+
+TEST_CASE("A display-unit change keeps an asynchronous seek valid") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), hits(), 0, {}, upload));
+    const auto request = session.request();
+    session.select(0, {.world_scale = 0.1f}, upload);
+    CHECK(session.current(request));
+    REQUIRE(session.open(request, demoEvents(), 1, {.world_scale = 0.1f}, upload));
+    CHECK(session.view.current.source.key() == "demo/2");
+}
+
+TEST_CASE("Stop and disconnect both discard a paused monitor delivery") {
+    for (bool stop : {true, false}) {
+        CAPTURE(stop);
+        EventSession session;
+        auto first = std::make_shared<EventStep>("monitor", 1, true);
+        REQUIRE(session.begin(first));
+        REQUIRE(session.show({first, hits()}, {}, upload));
+        session.presented();
+        session.pause(true);
+        auto next = std::make_shared<EventStep>("monitor", 2, true);
+        REQUIRE(session.begin(next));
+        CHECK_FALSE(session.show({next, hits()}, {}, upload));
+        if (stop) {
+            session.stop(next);
+        } else {
+            session.disconnect("disconnected");
+        }
+        session.pause(false);
+        CHECK_FALSE(session.resumePending());
+        CHECK_FALSE(session.attached());
+        CHECK(session.view.current.source.key() == "same");
+        CHECK(next->status() == (stop ? StepStatus::Stop : StepStatus::Cancelled));
+    }
+}
+
+TEST_CASE(
+    "Indexed viewer navigation skips unrelated damaged records and retains the old selection") {
+    namespace fs = std::filesystem;
+    using namespace nodehammer;
+    const auto path = fs::temp_directory_path() /
+                      ("nh_viewer_" + std::to_string(std::random_device{}()) + ".nhe");
+    struct Cleanup {
+        const fs::path &path;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove(path, ec);
+        }
+    } cleanup{path};
+
+    const auto events = demoEvents();
+    {
+        EventRecordingWriter writer(path);
+        writer.append(events.events.at(0));
+        writer.append(events.events.at(1));
+        writer.append(events.events.at(1));
+        writer.finish();
+    }
+    auto bytes = detail::file_io::readFile(path);
+    auto memory = loadEvents({reinterpret_cast<const char *>(bytes.data()), bytes.size()});
+    REQUIRE(memory.recording);
+    REQUIRE(memory.size() == 3);
+    CHECK(memory.find("demo/1") == 0);
+    CHECK_THROWS_AS(memory.find("demo/2"), Error);
+    CHECK(memory.find("demo/2", 2) == 2);
+    CHECK_THROWS_AS(memory.find("demo/2", 3), Error);
+    CHECK_THROWS_AS(openEventPath(path, "nhe", 0.001), Error);
+
+    // A seek must not depend on the first record's length or checksum.
+    bytes.at(8) ^= std::byte{1};
+    detail::file_io::writeFile(path, bytes);
+    EventSession session;
+    auto disk = openEventPath(path);
+    REQUIRE(disk.recording);
+    REQUIRE(session.open(session.request(), std::move(disk), 2, {}, upload));
+    CHECK(session.view.source.events.empty());
+    CHECK_THROWS_AS(session.select(0, {}, upload), Error);
+    CHECK(session.view.current.source.key() == "demo/2");
+    CHECK(session.view.index == 2);
+    CHECK(memory.read(0).key() == "demo/1");
+    session.clear();
+    auto record = memory.recording->record(0);
+    detail::file_io::writeFile(path, record);
+    const auto single = openEventPath(path);
+    REQUIRE(single.size() == 1);
+    CHECK(single.read(0).key() == "demo/1");
+}
+
+TEST_CASE("A failed reader choice cancels the previous browser seek") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), demoEvents(), 0, {}, upload));
+    const auto seek = session.request();
+    session.view.loading_index = 1;
+    const auto choice = session.request();
+    CHECK_THROWS(loadEvents("{", "phoenix"));
+    CHECK(session.current(choice));
+    CHECK_FALSE(session.current(seek));
+    CHECK_FALSE(session.view.loading_index);
+    CHECK(session.view.current.source.key() == "demo/1");
+}
+
+TEST_CASE("A live step invalidates a pending browser seek even if it never displays") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), demoEvents(), 0, {}, upload));
+    const auto request = session.request();
+    session.view.loading_index = 1;
+    auto step = std::make_shared<EventStep>("job", 1);
+    REQUIRE(session.begin(step));
+    session.stop(step);
+    CHECK_FALSE(session.current(request));
+    CHECK_FALSE(session.view.loading_index);
+    CHECK(session.view.index == 0);
+    CHECK(session.view.current.source.key() == "demo/1");
+}
+
+TEST_CASE("A rejected monitor sample keeps Stop available before another sample arrives") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), hits(), 0, {}, upload));
+    auto bad = std::make_shared<EventStep>("monitor", 1, true);
+    REQUIRE(bad->fail("malformed"));
+    REQUIRE(session.begin(bad));
+    CHECK(session.attached());
+    CHECK(session.view.current.source.key() == "same");
+    session.stop(bad);
+    CHECK(bad->stopRequested());
+    CHECK_FALSE(session.attached());
+    CHECK_FALSE(session.begin(std::make_shared<EventStep>("monitor", 2, true)));
+    session.end("monitor");
+    CHECK_FALSE(session.step());
+}
+
+TEST_CASE("Track presentation survives rebuilds, navigation and predecoded live steps") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), demoEvents(), 0, {}, upload));
+    auto &view = session.view;
+    auto &style = view.current.style;
+    style.hits = EventVisibility::Selected;
+    style.isolate_track = true;
+    style.track_color = TrackColor::Momentum;
+    style.min_hit_pixels = 5.f;
+    view.select(EventSelection{2, 0});
+    view.selectState(3);
+    const auto pending = session.request();
+    const EventDisplayOptions options{.field_z = -1.f, .all_states = true};
+    const auto fail = [](const EventRenderData &) { throw std::runtime_error("upload failed"); };
+    CHECK_THROWS(session.rebuild(options, fail));
+    CHECK(view.current.field_z == 2.f);
+    session.rebuild(options, upload);
+    CHECK(session.current(pending));
+    CHECK(view.current.field_z == -1.f);
+    CHECK(view.current.all_states);
+    CHECK(view.current.selection == EventSelection{2, 0});
+    REQUIRE(view.track_state);
+    CHECK(view.track_state->index == 3);
+    session.select(1, options, upload);
+    CHECK_FALSE(view.current.selection);
+    CHECK(view.current.style.isolate_track);
+    auto step = std::make_shared<EventStep>("job", 1);
+    REQUIRE(session.begin(step));
+    auto source = hits();
+    REQUIRE(session.show({step, source, prepareEvent(source.read(0), options), options}, options,
+                         upload));
+    CHECK(view.current.style.track_color == TrackColor::Momentum);
+    CHECK(view.current.style.min_hit_pixels == 5.f);
+    CHECK(view.current.style.hits == EventVisibility::Selected);
+    session.rebuild({}, upload);
+    CHECK(step->status() == StepStatus::Loading);
+    session.presented();
+    CHECK(step->status() == StepStatus::Presented);
+}

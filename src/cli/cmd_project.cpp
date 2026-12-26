@@ -1,5 +1,6 @@
 #include "cli_common.hpp"
 #include "run_internal.hpp"
+#include "web_event_options.hpp"
 
 #include "project/pack.hpp"
 #include "viewer/project_manifest.hpp"
@@ -137,6 +138,7 @@ void registerCmdProject(CLI::App &app, const CliOptions &options, ir::ImporterRe
         ->required()
         ->type_name("DIR");
     pubSub->add_option("--title", "Browser-tab title");
+    nodehammer::cli::addWebEventOptions(*pubSub);
     pubSub->add_option("--web-assets", "Directory holding the built wasm runtime");
 
     pubSub->callback([pubSub, &options, say, &registry] {
@@ -164,6 +166,7 @@ void registerCmdProject(CLI::App &app, const CliOptions &options, ir::ImporterRe
             web::StageOptions stage{};
             stage.importers = &registry;
             stage.runtime = runtime.dir;
+            nodehammer::cli::setWebEventOptions(*pubSub, stage);
             stage.target = out;
             stage.title = optionText(*pubSub, "--title");
             stage.project = optionText(*pubSub, "path");
@@ -172,8 +175,9 @@ void registerCmdProject(CLI::App &app, const CliOptions &options, ir::ImporterRe
             const web::StagedRoot staged = web::stageRoot(stage);
 
             say("runtime   {}", runtime.version);
-            say("posture   {}",
-                staged.posture == web::Posture::Viewer ? "viewer (locked)" : "application (empty)");
+            say("posture   {}", staged.posture == web::Posture::Application ? "application (empty)"
+                                : staged.archive.empty()                    ? "viewer"
+                                                                            : "viewer (locked)");
             if (!staged.archive.empty()) {
                 say("archive   {}", staged.archive);
             }

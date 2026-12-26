@@ -132,6 +132,9 @@ TEST_CASE("BuildPipeline: wedge parity with the pre-refactor synchronous path",
     // WedgeCutJob, so the geometry must match.
     const ir::render::Scene reference = referenceBuild(scene, wedge);
     REQUIRE(fingerprint(*built.scene) == fingerprint(reference));
+    for (const auto &[id, node] : built.scene->nodes) {
+        CHECK(node.sourceOrdinal == node.semanticNodeId.value - 1);
+    }
 }
 
 TEST_CASE("BuildPipeline: budget slicing yields an identical scene", "[build_pipeline]") {
@@ -250,6 +253,128 @@ TEST_CASE("BuildPipeline: a fatal prep failure arrives as a value", "[build_pipe
     // The two channels stay apart: what could not be done is in `failure`, and
     // the diagnostics are what was observed on the way there.
     REQUIRE(nodehammer::hasErrors(r.failure->observed()));
+}
+
+TEST_CASE("BuildPipeline: rendering simplifications leave detector ordinals on the source",
+          "[build_pipeline]") {
+    auto source = std::make_shared<semantic::Scene>(
+        semantic::fromExpanded(SyntheticSceneBuilder::buildNestedBoxes()));
+    source->detector.emplace().readouts["inner"] = {{42, 1}};
+    NHConfig cfg;
+    SECTION("selection") {
+        cfg.selection.push_back(
+            {SelectionAction::DropIf, {}, PredicateExpr{NameGlobPredicate{"inner"}}});
+    }
+    SECTION("convex hull") {
+        Rule rule;
+        rule.geometry = Rule::Geometry{"convex_hull", std::nullopt};
+        cfg.rules.push_back(rule);
+    }
+    const auto prep = prepareSceneForTessellationFromInputs(cfg, *source);
+    CHECK(prep.scene.validate() == 1);
+    CHECK_FALSE(prep.scene.detector);
+    CHECK(std::ranges::none_of(
+        prep.diags, [](const auto &d) { return d.code == codes::kWarnDetectorCatalogDropped; }));
+    BuildPipeline pipe;
+    pipe.start(std::make_shared<const NHConfig>(cfg), source);
+    while (!pipe.advance(kSpin)) {
+    }
+    const auto result = pipe.take();
+    CHECK_FALSE(result.failure);
+    REQUIRE(result.scene);
+    CHECK(source->validate() == 2);
+    REQUIRE(source->detector);
+    CHECK(source->detector->readouts.at("inner").front().ordinal == 1);
+}
+
+TEST_CASE("BuildPipeline: picking uses original placements across selection and merges",
+          "[build_pipeline]") {
+    using namespace ir::semantic;
+    auto source = std::make_shared<semantic::Scene>();
+    source->shapes.emplace(ShapeId{1}, Shape{ShapeId{1}, BoxShape{1, 2, 3}});
+    source->materials.emplace(MaterialId{1}, SourceMaterial{MaterialId{1}, "Silicon", {}, 2.3});
+    for (std::uint64_t id = 1; id <= 3; ++id) {
+        source->logVols.emplace(LogVolId{id},
+                                LogicalVolume{LogVolId{id}, "same", ShapeId{1}, MaterialId{1}});
+    }
+    source->root = {"world", LogVolId{1}};
+    auto &children = source->logVols.at(LogVolId{1}).daughters;
+    // Drop more than a full mask word, then reuse the same prototype,
+    // names and transforms twice. Only occurrence order distinguishes them.
+    children.resize(130, DaughterPlacement{"drop", LogVolId{3}});
+    children.push_back({"module", LogVolId{2}});
+    children.push_back({"module", LogVolId{2}});
+    children.push_back({"last", LogVolId{3}});
+    source->logVols.at(LogVolId{2}).daughters = {
+        {"sensor", LogVolId{3}}, {"skip", LogVolId{3}}, {"sensor", LogVolId{3}}};
+    source->reseedIdCounters();
+    REQUIRE(source->validate() == 140);
+
+    NHConfig cfg;
+    cfg.selection.push_back(
+        {SelectionAction::DropIf, {}, PredicateExpr{NameGlobPredicate{"drop"}}});
+    auto &skip = cfg.rules.emplace_back();
+    skip.match = PredicateExpr{NameGlobPredicate{"skip"}};
+    skip.tessellation.emplace().skipGeometry = true;
+    auto &module = cfg.rules.emplace_back();
+    module.match = PredicateExpr{NameGlobPredicate{"module"}};
+    std::set<std::uint64_t> expected{0, 131, 135, 139};
+    bool merged = false;
+    SECTION("merged prototypes carry their own contributing sensors") {
+        module.tessellation.emplace().mergeDescendants = true;
+        merged = true;
+    }
+    SECTION("a hull retains its owner and shifts only later siblings") {
+        module.geometry = Rule::Geometry{"convex_hull", std::nullopt};
+    }
+    SECTION("hoisted children still map to their original source paths") {
+        cfg.hoistOrphans = true;
+        cfg.selection.push_back({SelectionAction::DropIf, {}, *module.match});
+        cfg.rules.pop_back();
+        expected = {0, 132, 133, 134, 136, 137, 138, 139};
+    }
+    BuildPipeline pipe;
+    pipe.start(std::make_shared<const NHConfig>(cfg), source);
+    while (!pipe.advance(kSpin)) {
+    }
+    const auto result = pipe.take();
+    REQUIRE_FALSE(result.failure);
+    REQUIRE(result.scene);
+    for (const auto &[id, node] : result.scene->nodes) {
+        REQUIRE(node.sourceOrdinal);
+        const auto ordinal = *node.sourceOrdinal;
+        CHECK(expected.erase(ordinal) == 1);
+        CHECK(node.mergedDescendants == (node.name == "module"));
+        if (merged && node.name == "module") {
+            const std::vector<std::uint64_t> contributors{ordinal + 1, ordinal + 3};
+            CHECK(node.mergedOrdinals == contributors);
+        } else {
+            CHECK(node.mergedOrdinals.empty());
+        }
+    }
+    CHECK(expected.empty());
+}
+
+TEST_CASE("BuildPipeline: standard validation exceptions become worker failures",
+          "[build_pipeline]") {
+    auto source = semantic::fromExpanded(SyntheticSceneBuilder::buildSingleBox());
+    source.root.logVolId = semantic::LogVolId{999};
+    NHConfig cfg;
+    cfg.deduplicateShapes = false;
+    SECTION("during selection") { cfg.selection.emplace_back(); }
+    SECTION("during tessellation initialization") {}
+    BuildPipeline pipe;
+    pipe.start(std::make_shared<const NHConfig>(cfg),
+               std::make_shared<const semantic::Scene>(std::move(source)));
+    while (!pipe.advance(kSpin)) {
+    }
+    CHECK(pipe.phase() == BuildPipeline::Phase::Done);
+    const auto result = pipe.take();
+    CHECK_FALSE(result.scene);
+    REQUIRE(result.failure);
+    CHECK(result.failure->code() == codes::kFatalComputeWorker);
+    CHECK(std::string_view{result.failure->what()}.find("root volume missing") !=
+          std::string_view::npos);
 }
 
 TEST_CASE("BuildPipeline: degenerate and absent wedge skip Cutting", "[build_pipeline]") {

@@ -28,6 +28,7 @@ struct ViewerContent {
 
 struct ViewerConfigState {
     bool show_project{true};
+    bool show_geometry{true};
     bool show_status{true};
     bool show_view{true};
     bool show_debug{true};

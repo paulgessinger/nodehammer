@@ -132,6 +132,8 @@ TEST_CASE("event picking skips discarded surfaces on wrapped and wide wedges",
     scene.config.angle_cut = true;
     scene.config.angle_cut_start_deg = 330.f;
     scene.config.angle_cut_end_deg = 20.f;
+    CHECK(scene.pick());
+    scene.config.event_full_azimuth = false;
     CHECK_FALSE(scene.pick());
     scene.config.angle_cut_start_deg = 20.f;
     scene.config.angle_cut_end_deg = 330.f;
@@ -150,8 +152,98 @@ TEST_CASE("event picking can see the back surface when the front is clipped",
     scene.add(EventShape::Box, scene.camera.target);
     scene.camera.far_plane = 10.f;
     CHECK(scene.pick());
-    scene.config.boolean_cut = true; // discard the front at positive X and Y
+    scene.config.boolean_cut = true;
+    CHECK(scene.pick());
+    scene.config.event_full_azimuth = false; // discard the front at positive X and Y
     CHECK_FALSE(scene.pick());
     scene.camera.far_plane = 11.f;
     CHECK(scene.pick());
+}
+
+TEST_CASE("Event picking follows projected hit size in both projections", "[viewer][event_pick]") {
+    nodehammer::EventBuilder builder{"event"};
+    builder.hits("pixels").add({.position = nodehammer::Vec3{}});
+    PickScene scene;
+    scene.event = prepareEvent(builder.finish());
+    scene.camera.distance = 500.f;
+    scene.camera.fov_deg = 90.f;
+    for (auto projection : {ProjectionMode::Perspective, ProjectionMode::Orthographic}) {
+        scene.camera.projection = projection;
+        auto &style = scene.event.style;
+        style.min_hit_pixels = 3.f;
+        style.hit_scale = 1.f;
+        CHECK(scene.pick({201, 100}));
+        CHECK_FALSE(scene.pick({202, 100}));
+        style.min_hit_pixels = 0.f;
+        CHECK_FALSE(scene.pick({201, 100}));
+        style.hit_scale = 5.f;
+        CHECK(scene.pick({201, 100}));
+        style.hit_opacity = 0.f;
+        CHECK_FALSE(scene.pick());
+        style.hit_opacity = 1.f;
+    }
+}
+
+TEST_CASE("Picking shares track isolation, state markers and linked-hit filters with drawing",
+          "[viewer][event_pick]") {
+    using namespace nodehammer;
+    EventBuilder event{"test"};
+    const auto hits = event.hits("hits");
+    const auto a = hits.add({.position = Vec3{-20., 0., 0.}});
+    hits.add({.position = Vec3{}});
+    const auto b = hits.add({.position = Vec3{20., 0., 0.}});
+    const auto tracks = event.tracks("tracks");
+    const auto t = tracks.add();
+    t.setTrajectory(std::array<Vec3, 3>{{{-20., 10., 0.}, {0., 10., 0.}, {20., 10., 0.}}});
+    t.addState({.parameters = TrackParameters{.position = {0., 20., 0.}}, .hit = a});
+    t.addHit(b);
+    tracks.add().setTrajectory(std::array<Vec3, 2>{{{-20., -10., 0.}, {20., -10., 0.}}});
+    PickScene scene;
+    scene.event = prepareEvent(event.finish());
+    scene.camera.distance = 100.f;
+    scene.camera.fov_deg = 90.f;
+    auto &data = scene.event;
+    CHECK(scene.pick() == EventSelection{0, 1});
+    CHECK_FALSE(scene.pick({200, 80}));
+    data.style.hits = EventVisibility::Selected;
+    CHECK_FALSE(scene.pick({180, 100}));
+    data.style.isolate_track = true;
+    CHECK(scene.pick({200, 110}) == EventSelection{1, 1});
+    data.selection = scene.pick({192, 90});
+    REQUIRE(data.selection == EventSelection{1, 0});
+    CHECK(scene.pick({210, 90}) == data.selection);
+    CHECK_FALSE(scene.pick({200, 110}));
+    CHECK(scene.pick({200, 80}) == data.selection);
+    CHECK(scene.pick({180, 100}) == EventSelection{0, 0});
+    CHECK_FALSE(scene.pick());
+    CHECK(scene.pick({220, 100}) == EventSelection{0, 2});
+    data.style.hits = EventVisibility::Hidden;
+    CHECK_FALSE(scene.pick({220, 100}));
+    data.style.states = EventVisibility::Hidden;
+    CHECK_FALSE(scene.pick({200, 80}));
+    data.style.states = EventVisibility::All;
+    data.selection.reset();
+    CHECK(scene.pick({200, 80}) == EventSelection{1, 0});
+    CHECK_FALSE(scene.pick({200, 92}));
+    data.style.track_scale = 5.f;
+    CHECK(scene.pick({200, 92}) == EventSelection{1, 0});
+    CHECK_FALSE(scene.pick({222, 90})); // Track width does not lengthen the path.
+    data.style.track_opacity = 0.f;
+    CHECK_FALSE(scene.pick({200, 90}));
+}
+
+TEST_CASE("Track picking sizes each end independently in perspective", "[viewer][event_pick]") {
+    nodehammer::EventBuilder event{"long"};
+    const auto t = event.tracks("tracks").add();
+    // Two points 100 and 900 mm from the eye project 100 pixels apart.
+    t.setTrajectory(std::array<nodehammer::Vec3, 2>{{{0., 0., 0.}, {900., 0., -800.}}});
+    PickScene scene;
+    scene.event = prepareEvent(event.finish());
+    scene.event.style.min_track_pixels = 4.f;
+    scene.camera.distance = 100.f;
+    scene.camera.fov_deg = 90.f;
+    for (const float x : {210.f, 290.f}) {
+        CHECK(scene.pick({x, 101.5f}));
+        CHECK_FALSE(scene.pick({x, 103.f}));
+    }
 }
