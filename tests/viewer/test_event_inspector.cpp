@@ -1,5 +1,6 @@
 #include <viewer/event_inspector.hpp>
 
+#include <nodehammer/edm4hep_json.hpp>
 #include <nodehammer/event_builder.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -51,12 +52,84 @@ TEST_CASE("Event inspector keeps a direction-only state and linked hit") {
         {.parameters = TrackParameters{.direction = Vec3{0, 3, 4}, .time = 2.5}, .hit = hit});
     event.vertices("Primary").add({}).addTrack(track);
     const auto data = prepareEvent(event.finish());
-    const auto fields = inspectEvent(data, {1, 0});
-    CHECK(field(fields, "State 0 direction") == "(0, 0.6, 0.8)");
-    CHECK(field(fields, "State 0 momentum").empty());
-    CHECK(field(fields, "State 0 time") == "2.5 ns");
-    CHECK(field(fields, "State 0 hit") == "Pixels[0]");
+    const auto state = inspectTrackState(data, {1, 0}, 0);
+    REQUIRE(state);
+    CHECK(state->hit == EventSelection{0, 0});
+    CHECK(field(state->fields, "Direction") == "(0, 0.6, 0.8)");
+    CHECK(field(state->fields, "Momentum").empty());
+    CHECK(field(state->fields, "Time") == "2.5 ns");
+    CHECK(field(state->fields, "Hit") == "Pixels[0]");
     CHECK(field(inspectEvent(data, {2, 0}), "Track links") == "1");
+}
+
+TEST_CASE("Event inspector formats one requested state beyond the original preview") {
+    EventBuilder event{"example"};
+    event.hits("Pixels").add({.position = Vec3{}});
+    const auto strips = event.hits("Strips");
+    strips.add({.position = Vec3{}});
+    const auto hit = strips.add({.position = Vec3{1, 2, 3}});
+    const auto tracks = event.tracks("Tracks");
+    const auto track = tracks.add();
+    track.addState({.flags = {.measurement = true, .material = true}});
+    for (int i = 0; i < 50; ++i) {
+        track.addState({.flags = {.hole = true, .material = true}});
+    }
+    track.addState({.parameters = TrackParameters{.position = {2, 3, 4}, .momentum = Vec3{3, 4, 0}},
+                    .flags = {.outlier = true},
+                    .location = StateLocation::LastHit,
+                    .hit = hit,
+                    .element = DetectorElementKey{"sensor", 18446744073709551615ULL},
+                    .attributes = {{"chi2", EventValue{2.25}}, {"fit", EventValue{"smoothed"}}}});
+    tracks.add();
+    const auto data = prepareEvent(event.finish(), {.world_scale = 0.1f});
+    const EventSelection selected{2, 0};
+    const auto fields = inspectEvent(data, selected);
+    CHECK(field(fields, "States") == "52");
+    CHECK(fields.size() == 2);
+    const auto first = inspectTrackState(data, selected, 0);
+    REQUIRE(first);
+    CHECK(field(first->fields, "Flags") == "measurement, material");
+    const auto hole = inspectTrackState(data, selected, 50);
+    REQUIRE(hole);
+    CHECK(field(hole->fields, "Flags") == "hole, material");
+    CHECK_FALSE(hole->hit);
+    CHECK(field(hole->fields, "Position").empty());
+    const auto last = inspectTrackState(data, selected, 51);
+    REQUIRE(last);
+    CHECK(last->index == 51);
+    CHECK(last->count == 52);
+    CHECK(last->hit == EventSelection{1, 1});
+    CHECK(field(last->fields, "Flags") == "outlier");
+    CHECK(field(last->fields, "Location") == "Last hit");
+    CHECK(field(last->fields, "Hit") == "Strips[1]");
+    CHECK(field(last->fields, "Element") == "sensor[18446744073709551615]");
+    CHECK(field(last->fields, "Position") == "(2, 3, 4) mm");
+    CHECK(field(last->fields, "Momentum") == "(3, 4, 0) GeV/c");
+    CHECK(field(last->fields, "chi2") == "2.25");
+    CHECK(field(last->fields, "fit") == "smoothed");
+    CHECK_FALSE(inspectTrackState(data, selected, 52));
+    CHECK_FALSE(inspectTrackState(data, {0, 0}, 0));
+    CHECK_FALSE(inspectTrackState(data, {2, 1}, 0));
+    CHECK_FALSE(inspectTrackState(data, {2, 2}, 0));
+    CHECK_FALSE(inspectTrackState({}, {}, 0));
+}
+
+TEST_CASE("Event inspector distinguishes an EDM4hep helix pivot from a fitted position") {
+    const auto events = fromEdm4hepJson(R"({"e":{
+        "T":{"collType":"edm4hep::TrackCollection","collID":3,"collection":[
+            {"trackStates":[{"D0":2,"omega":-0.5,"location":4,"referencePoint":{"x":1,"y":2,"z":3},
+                             "time":0,"covMatrix":[4,0,5]}]}]}
+    }})");
+    const auto state = inspectTrackState(prepareEvent(events.events.at(0)), {0, 0}, 0);
+    REQUIRE(state);
+    CHECK(field(state->fields, "Position").empty());
+    CHECK(field(state->fields, "Flags").empty());
+    CHECK(field(state->fields, "Reference point") == "(1, 2, 3) mm");
+    CHECK(field(state->fields, "Location") == "Calorimeter");
+    CHECK(field(state->fields, "d0") == "2 mm");
+    CHECK(field(state->fields, "Omega") == "-0.5 1/mm");
+    CHECK(field(state->fields, "Time") == "0 ns");
+    CHECK(field(state->fields, "covMatrix") == "[4, 0, 5]");
 }
 
 TEST_CASE("Event inspector preserves signed cell energy and weighted cluster membership") {

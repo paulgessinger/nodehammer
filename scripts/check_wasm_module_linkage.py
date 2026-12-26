@@ -18,8 +18,8 @@ that particular handler runs, which is how they reach the deployed site.
 A name resolves if either:
   - the built module assigns it (`d._foo=`, `h.HEAPU8=`, `Module["x"]=`), or
   - the host page supplies it. web/index.html builds `window.Module = {...}`
-    before the runtime loads, and is never minified, so keys it sets (canvas,
-    print, printErr, ...) are live under their literal names.
+    before the runtime loads and installs event callbacks on that same object
+    during initialization. The page is never minified.
 
 Usage:
     check_wasm_module_linkage.py build/emscripten/Release/nodehammer-*.js
@@ -63,12 +63,15 @@ def glue_names() -> dict[str, list[str]]:
 
 
 def host_provided() -> set[str]:
-    """Keys web/index.html sets on Module before the runtime loads."""
+    """Keys web/index.html defines on the Emscripten Module."""
     if not HOST_PAGE.exists():
         return set()
     text = HOST_PAGE.read_text(encoding="utf-8", errors="replace")
-    names = set(re.findall(r"Module\.([A-Za-z_$][A-Za-z0-9_$]*)", text))
-    names |= set(re.findall(r"Module\['([^']+)'\]", text))
+    # installEventFiles and startLiveEvents take Module as their 'module'
+    # parameter. Count assignments only: calls such as Module.ccall(...) must
+    # still be checked against the exports of the built JS.
+    names = set(re.findall(r"\b[Mm]odule\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=(?!=)", text))
+    names |= set(re.findall(r"\b[Mm]odule\['([^']+)'\]\s*=(?!=)", text))
     # Keys of the `window.Module = { ... }` literal.
     literal = re.search(r"window\.Module\s*=\s*\{(.*?)\n\s*\};", text, re.S)
     if literal:

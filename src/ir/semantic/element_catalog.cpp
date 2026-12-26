@@ -6,9 +6,17 @@
 
 namespace nodehammer::ir::semantic {
 
+ElementCatalog::ElementCatalog(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
+    if (!scene_ || !scene_->detector) {
+        throw std::invalid_argument("detector element catalog requires an annotated scene");
+    }
+    (void)scene_->validate();
+    childOffsets_ = SourceOccurrenceIndex{*scene_, scene_->root.logVolId}.childOffsets;
+}
+
 ElementCatalog::ElementCatalog(std::shared_ptr<const Scene> scene,
                                std::vector<ElementBinding> bindings)
-    : scene_(std::move(scene)) {
+    : scene_(std::move(scene)), overrides_(std::in_place) {
     if (!scene_) {
         throw std::invalid_argument("detector element catalog requires a source scene");
     }
@@ -23,9 +31,9 @@ ElementCatalog::ElementCatalog(std::shared_ptr<const Scene> scene,
         if (ordinal >= count) {
             throw std::invalid_argument("detector element ordinal outside source scene");
         }
-        readouts_[std::move(key.readout)].push_back({key.id, ordinal});
+        (*overrides_)[std::move(key.readout)].push_back({key.id, ordinal});
     }
-    for (auto &[name, entries] : readouts_) {
+    for (auto &[name, entries] : *overrides_) {
         std::ranges::sort(entries, {}, &Entry::id);
         if (std::ranges::adjacent_find(entries, {}, &Entry::id) != entries.end()) {
             throw std::invalid_argument("duplicate detector element ID in readout " + name);
@@ -37,8 +45,9 @@ ElementCatalog::ElementCatalog(std::shared_ptr<const Scene> scene,
 }
 
 std::optional<ElementPlacement> ElementCatalog::resolve(const DetectorElementKey &key) const {
-    const auto readout = readouts_.find(key.readout);
-    if (readout == readouts_.end()) {
+    const auto &readouts = overrides_ ? *overrides_ : scene_->detector->readouts;
+    const auto readout = readouts.find(key.readout);
+    if (readout == readouts.end()) {
         return std::nullopt;
     }
     const auto &entries = readout->second;

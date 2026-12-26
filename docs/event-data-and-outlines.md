@@ -5,13 +5,15 @@
 [`EventScene` and Phoenix JSON](connector.md#events-in-memory) and
 [EDM4hep JSON import](connector.md#reading-edm4hep-json). The [event viewer](event-viewer.md)
 draws world-space and angular data. The [ODD sensor example](event-viewer.md#inspect-the-sensors-on-a-track)
-uses an in-memory detector catalog. Persisting annotations in NHB and
-binding external events to a geometry revision remain proposed work.
+uses an in-memory detector catalog. The [external detector catalog](event-catalog.md)
+binds NHE records to annotated NHB geometry. The [Geometry panel](event-viewer.md#inspect-and-hide-detector-parts)
+links picked sensors to event rows. Shape overrides and virtual segmentation
+remain proposals.
 
 An event should be useful with only world coordinates. A hit can also identify
 the sensor that recorded it. The viewer can then draw the sensor boundary even
 if the detector renderer combined a whole layer into one mesh. The same lookup
-can highlight a calorimeter cell or select all hits on a picked sensor.
+can highlight a calorimeter cell or list the hits on a picked sensor.
 
 ## Phase 1 implementation
 
@@ -36,7 +38,7 @@ optional fields set to `none` or empty catalog columns.
 | Lifetime | Data | Owner |
 | --- | --- | --- |
 | Geometry and alignment revision | Source solids, placements, transforms and an optional [detector-element catalog](#detector-element-catalog-in-nhb) | `.nhb`, loaded once |
-| One event | Physics objects, attributes, associations and references into the detector | `EventScene` in memory, with `.nhe` proposed for native storage |
+| One event | Physics objects, attributes, associations and references into the detector | `EventScene` in memory and experimental [NHE records](event-record.md) on disk |
 | Current view | Visible collections, cuts, energy scale, selected objects and GPU batches | Viewer |
 
 ## One event in memory
@@ -94,11 +96,11 @@ retains native helix parameters and pivots without assuming a field. The
 Phoenix adapter preserves `dparams` privately for round trips without assuming
 a beam origin.
 
-One option for a future native `.nhe` format is a versioned FlatBuffer per
-event, with flat arrays and offsets for variable-length tracks and links,
-and interned element keys. Settle the native encoding after testing multiple
-producers. Phoenix JSON is a separate interchange format with its own defaults
-and optional fields.
+Use the same [NHE record](event-display-design.md#4-nhe-records-and-indexed-files)
+for a live step and for a single seek into a recording. The
+[experimental codec](event-record.md) uses one FlatBuffer per event with
+dense calorimeter columns and lossless integer ID deltas. A recording adds
+an index over these records. Phoenix JSON remains a separate interchange format.
 
 ## Calorimeter clusters
 
@@ -177,12 +179,59 @@ The measurements exclude all other collections.
 | Interleaved float64 triplets | 4,503,768 | 1,534,907 |
 | Separate float64 columns | 4,503,808 | 969,312 |
 
-This favors separate columns and an independently decompressible zstd frame
-per event for a future `.nhe.zst`. A verified view over the decompressed
-columns would let the viewer avoid allocating a full object per cell. Omit
-unused columns, use validity bits for partly populated fields and keep
-offsets for variable-length relations. Preserve exact IDs and test the
-full layout with positions, timing, links and decorations before freezing it.
+This comparison favors separate columns within FlatBuffers. The
+[event schema](../schemas/event.fbs) uses dense vectors for fully populated
+columns, source row indices for sparse columns and no storage for absent ones.
+Each event is compressed independently for byte-range access. The reader
+currently materializes the cells after verification.
+
+### Single-record and range access
+
+A local probe tested the access pattern with the two events in the
+[EDM4hep fixture](../tests/ingest/edm4hep.cpp). It stored each single-event
+JSON map in a separate zstd frame with a decoded length, followed by a table
+of stored offsets and lengths and a fixed footer. The existing
+[static server](../src/web/static_server.cpp) returned partial responses for
+the footer, index, second record alone and both records together. The second
+record was byte-identical in both reads. The existing decoder recovered
+`Event 3` directly and preserved the first event's `18446744073709551615` ID.
+
+This initial experiment tested local HTTP delivery with JSON payloads.
+
+### Full event replay with NHE1
+
+Packing the pinned 30,603,108-byte ATLAS file with
+`events pack --event-energy-scale 0.001` produced a 2,027,471-byte
+FlatBuffers recording. The original NHE1 payload produced 2,016,649 bytes.
+Both include **all imported collections** with energy converted to GeV,
+one zstd level 3 frame per event, a 122-byte index and a 32-byte footer.
+The table gives individual record sizes including their 28-byte headers.
+
+| Event | Raw FlatBuffers | Compressed FlatBuffers | Compressed legacy | Negative AllCalo energies |
+| --- | ---: | ---: | ---: | ---: |
+| 8504001/330000 | 4,680,796 | 998,675 | 994,032 | 90,965 |
+| 8504040/330000 | 4,741,812 | 1,028,642 | 1,022,463 | 90,945 |
+
+Both events retained 187,650 cells. Neither AllCalo collection provides cell
+IDs. Packing the JSON directly produced the same NHF2 bytes as encoding the
+original imported scenes. A native range read recovered both events.
+
+An earlier Chromium WASM run with the legacy recording requested 32 footer
+bytes, 122 index bytes and
+994,032 event bytes to open the first key. Seeking to the second fetched
+only its record. Returning to the first fetched it again under the default
+one-event policy. The inspector reported `AllCalo[181429]` at 3.24474 GeV.
+These delivery checks leave the renderer performance study above open.
+
+### Integer ID compression
+
+A separate test used 100 MC23 events with only AllCalo cell hashes and
+signed energies. The 187,650 hashes per event were nearly consecutive in
+source order. With one level 3 zstd frame per event, the recording took
+59,582,813 bytes with absolute u64 IDs and 36,910,194 bytes with u64 deltas.
+All 18,765,000 reconstructed hashes and energies matched the local extraction.
+The extraction has not been independently checked in Athena. Savings depend
+on the order and distribution of IDs.
 
 ## Detector-element catalog in NHB
 
@@ -190,7 +239,8 @@ The experiment client can annotate selected readouts while it still has
 access to the detector description. A catalog entry binds one element key
 to a **physical occurrence** and, occasionally, a different display shape.
 A logical volume can have thousands of placements. Names can repeat, and a
-render mesh can contain many sensors.
+render mesh can contain many sensors. The current connector supports
+the first two fields. The remaining fields describe proposed extensions.
 
 | Logical field | Meaning |
 | --- | --- |
@@ -234,8 +284,9 @@ decoders out of the browser. Other experiments can supply their own keys.
 An NHE using detector references identifies the **complete annotated NHB**
 by the digest of its uncompressed bytes. Include the alignment revision in
 the catalog when applicable. Compute the digest after serialization and
-store it on the event or in a shared stream header. Recompression preserves
-the binding. A geometry name can help locate a file. Only a matching revision
+store it in each bound record so a single pushed or extracted event
+retains its detector identity. Recompression preserves the binding.
+A geometry name can help locate a file. Only a matching revision
 authorizes the lookup. Missing, ambiguous or stale bindings suppress the
 outline and produce a diagnostic. Independently positioned hits remain
 usable if their frame is compatible.
@@ -247,16 +298,14 @@ Overlaps and alignment shifts make it unreliable as an authoritative link.
 
 ## Keeping NHB compact
 
-Extend the [NHS9 root](../schemas/shared.fbs) with one optional catalog.
-Keep the existing [column encoding and whole-file zstd](nhs9-current.txt).
-The following layout is a candidate to measure before freezing the schema.
+The [NHS9 root](../schemas/shared.fbs) has one optional catalog and keeps
+the existing [column encoding and whole-file zstd](nhs9-current.txt).
+The following design separates the implemented columns from future overrides.
 
-- **Keep empty catalogs cheap.** Omitting the catalog, setting optional
-  fields to `none` and writing empty columns are all valid. Preserve geometry
-  semantics and keep the existing feature mask unchanged in these cases.
-  For a populated catalog, use a new required-feature bit so older readers
-  reject it explicitly instead of silently dropping annotations on re-export.
-  Continue to offer geometry-only export.
+- **Keep empty catalogs cheap.** An empty input catalog writes no table
+  and preserves the existing feature mask. A populated catalog sets bit 2
+  so older readers reject it explicitly. Pass an empty catalog to
+  `withDetectorCatalog` for geometry-only export.
 - **Write only annotated elements.** Group by readout, store each readout
   name once and sort by source occurrence, then element ID. No per-node
   fields, string tags for IDs, expanded tree, full path strings or per-element
@@ -286,7 +335,7 @@ owns a reference to the immutable source scene and groups bindings by readout.
 It reuses the [selector's subtree counts and child offsets](../src/ir/semantic/occurrence_index.hpp)
 to descend to a placement and compose its world transform without expanding
 the tree. Several keys can reference the same placement. An unknown key
-returns no placement. The catalog currently lives outside the NHB file.
+returns no placement. The built-in ODD demo keeps its own in-memory mapping.
 
 Viewer filters, merging, LOD and cuts leave this numbering intact. Exporting
 a pruned or reordered NHB changes it. Remap retained entries during projection,
@@ -334,37 +383,32 @@ can also highlight visible elements through its explicit links. The
 The [shader](../shaders/outline.glsl) tests the two adjacent face normals
 against the camera and expands silhouette edges to screen-width strokes.
 This works in the existing scene pass. It clips strokes at a wedge without
-adding new edges along the cut. A mask pass remains an option for more
-complex silhouettes and reverse picking.
+adding new edges along the cut.
 
-[Mesh merging](../src/tessellation/tessellation_pass.cpp#L1108-L1113)
-consumes child nodes. A draw ID identifies at most the rendered batch or
-instance. The viewer [retains the uncut source](../src/viewer/build_controller.cpp#L199-L223).
-Publish the matching source and catalog together with the successfully installed
-render scene. An in-flight or failed rebuild must never change the resolver
-used for the scene still on screen.
+[Mesh merging](../src/tessellation/tessellation_pass.cpp) consumes child
+nodes. Each merged instance records the source ordinals of its contributors.
+The [geometry tree](../src/viewer/detector_tree.cpp) uses those ordinals
+and the [uncut source](../src/viewer/build_controller.cpp) to recover the
+placement hierarchy, including ancestors skipped by a rendering preset.
+The merged parent controls visibility for the whole mesh.
 
-1. Resolve distinct hit keys once per event. Group by physical target and keep
-   the reverse list of contributing rows. Draw one outline per target with
-   at least one visible contributor. Update this count when a filter changes.
-2. Tessellate each selected solid or polygon lazily in local coordinates.
-   Cache by shape and tessellation settings. Instance the active placements
-   in a separate overlay. Keep the detector's existing merging and LOD.
-3. Draw the selected elements into a screen-space mask. Detect transitions
-   between background and foreground for silhouettes, including visible holes
-   in Boolean shapes. Use distinct transient IDs when touching sensors need
-   separate outlines. Apply the same depth and wedge tests as the scene,
-   with a small bias for coincident surfaces. Make X-ray display opt-in.
-4. Reuse that overlay for hover, hit selection, track-to-sensor selection
-   and cluster-to-cell highlighting. A fill pass can color the same elements
-   by energy, occupancy or detector status.
+The [detector picker](../src/viewer/detector_pick.cpp) tests the camera ray
+against visible meshes on the CPU. In **Sensitive** mode, it tests the
+original sensor solids inside candidate merged meshes, caching local
+triangles by shape. A sensitivity tag or catalog entry identifies a sensor.
+A replacement hull without retained contributors cannot identify individual
+sensors inside it.
 
-A hit already supplies a target. Ship this direction first. Clicking an
-arbitrary sensor inside a merged mesh needs a reverse lookup. Later, draw
-candidate elements into an ID pass or ray-test a spatial index with the same
-visibility rules. Resolve the transient ID to a catalog entry and use the
-event's reverse list to select the contributing hits. Keep the catalog
-immutable across events.
+The viewer resolves distinct element keys once per event, caches outline
+meshes by shape and draws one outline per placement with visible contributors.
+**Event links** uses the reverse list of contributing rows for the selected
+source ordinal. This requires the same detector and scale match as the
+event outlines. The list changes on every event. The catalog stays immutable.
+
+A future screen-space mask could capture more complex silhouettes, including
+visible holes in Boolean shapes. Separate transient IDs could distinguish
+touching sensors. A fill pass could color the same elements by energy,
+occupancy or detector status.
 
 ## First test on the Open Data Detector
 
@@ -379,8 +423,8 @@ The following sketch uses **synthetic** hit and sensor IDs. The route, scale
 and transformed coordinates come from the fixture. Add one NHB catalog entry
 for `(demo.pixel, 42)` at route `[0,0,1,0,0,0,0]` (source ordinal 5255).
 It inherits the placement's shape and transform. In the NHE sketch,
-`<annotated-nhb-sha256>` stands for the digest of the resulting uncompressed
-file. The original fixture has no catalog and has a different digest.
+`<annotated-nhb-revision>` stands for the [content identifier](event-catalog.md#matching-a-detector)
+of the resulting uncompressed file. The original fixture has no catalog.
 
 ```json
 {
@@ -388,7 +432,7 @@ file. The original fixture has no catalog and has a different digest.
   "eventKey": "two-pixels",
   "frame": "detector-world",
   "units": {"length": "mm", "energy": "GeV", "momentum": "GeV/c", "time": "ns", "angle": "rad"},
-  "geometry": "<annotated-nhb-sha256>",
+  "geometry": "<annotated-nhb-revision>",
   "elements": [{"readout": "demo.pixel", "id": "42"}],
   "collections": [{
     "id": 1, "name": "PixelHits", "kind": "trackerHit",
@@ -403,7 +447,7 @@ file. The original fixture has no catalog and has a different digest.
 The following checks would establish parity between native and WASM.
 
 - Both hits land on the same 16.8 × 72 mm barrel sensor. Draw two points and
-  one outline. Selecting that outline returns rows 0 and 1 of collection 1.
+  one outline. Picking the sensor lists rows 0 and 1 of collection 1.
   Verify the channel IDs survive a JSON round trip exactly.
 - Merge the module, change LOD and move the cut. The placement stays fixed.
   Advance to an empty event and clear both hits and the outline without

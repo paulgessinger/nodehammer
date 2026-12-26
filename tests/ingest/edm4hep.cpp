@@ -52,7 +52,7 @@ constexpr std::string_view fixture = R"({
       {"cellID":9007199254740993,"time":0,"eDep":0.05,"position":{"x":25,"y":3,"z":11},"quality":7}
     ]},
     "Wire":{"collType":"edm4hep::SenseWireHitCollection","collID":14,"collection":[
-      {"cellID":4,"position":{"x":30,"y":5,"z":20},"distanceToWire":0.5}
+      {"cellID":"0004","position":{"x":30,"y":5,"z":20},"distanceToWire":0.5}
     ]},
     "MC":{"collType":"edm4hep::MCParticleCollection","collID":5,"collection":[
       {"PDG":23,"mass":91,"parents":[],"daughters":[{"collectionID":5,"index":1}]},
@@ -89,9 +89,12 @@ void verify(const EventScene &scene) {
     check(e.attributes.size() == 2 && e.headerAttributes.front().first == "weight",
           "event metadata");
     const auto &hit = e.hits.front().rows.at(1);
-    check(hit.channelId == "9007199254740993" && !hit.element && hit.energyDeposit == 0.05 &&
-              hit.time == 0 && hit.attributes.front().first == "quality",
+    check(hit.channelId.number() == 9007199254740993ULL && !hit.element &&
+              hit.energyDeposit == 0.05 && hit.time == 0 &&
+              hit.attributes.front().first == "quality",
           "tracker hit");
+    const auto *wire = e.hits.at(1).rows.front().channelId.text();
+    check(wire && *wire == "0004", "padded tracker cell ID");
     const auto &track = e.tracks.front().rows.front();
     const auto &row = track.states->front();
     const auto &state = std::get<HelixParameters>(row.parameters);
@@ -108,12 +111,12 @@ void verify(const EventScene &scene) {
               std::get<HelixParameters>(other.states->front().parameters).omega == 0,
           "state only track");
     const auto &cells = e.caloCells.front().rows;
-    check(cells.front().cellId == "18446744073709551615" && cells.front().time == 4 &&
+    check(cells.front().cellId.number() == 18446744073709551615ULL && cells.front().time == 4 &&
               cells.front().position->at(1) == 20 && cells.front().energy == -0.5 &&
-              cells.back().time == 0,
+              cells.back().cellId.number() == 9007199254740993ULL && cells.back().time == 0,
           "calorimeter measurements");
     const auto &sim = e.caloCells.back().rows.front();
-    check(sim.cellId == "0", "simulated cell");
+    check(sim.cellId.number() == 0u, "simulated cell");
     const auto *step = resolve(e.caloContributions, sim.contributions->front());
     check(step && step->pdg == 22 && step->stepLength == 0.4 && step->energy == 0.1 &&
               resolve(e.mcParticles, *step->particle) == &e.mcParticles.front().rows.back(),

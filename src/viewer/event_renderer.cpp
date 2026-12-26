@@ -2,6 +2,7 @@
 
 #include <tessellation/primitive_tessellator.hpp>
 #include <viewer/backend_caps.hpp>
+#include <viewer/event_inspector.hpp>
 #include <viewer/event_render_data.hpp>
 #include <viewer/event_wedge.hpp>
 
@@ -123,13 +124,14 @@ void EventRenderer::upload(const EventRenderData &data) {
     packed.reserve(data.instance_count);
     std::vector<Draw> draws;
     for (std::size_t i = 0; i < data.layers.size(); ++i) {
-        for (const auto &batch : data.layers[i].batches) {
+        const auto &layer = data.layers[i];
+        for (std::size_t j = 0; j < layer.batches.size(); ++j) {
+            const auto &batch = layer.batches[j];
             if (batch.instances.empty()) {
                 continue;
             }
             const auto mesh = meshes_.at(static_cast<std::size_t>(batch.shape));
-            draws.push_back({i, mesh, static_cast<int>(packed.size() * sizeof(glm::mat4)),
-                             static_cast<int>(batch.instances.size())});
+            draws.push_back({i, j, mesh, static_cast<int>(packed.size() * sizeof(glm::mat4))});
             for (const auto &instance : batch.instances) {
                 auto &matrix = packed.emplace_back(instance.transform);
                 const auto key = rowKey(instance.row);
@@ -137,6 +139,12 @@ void EventRenderer::upload(const EventRenderData &data) {
                 matrix[1].w = key.y;
                 matrix[2].w = key.z;
                 matrix[3].w = instance.energy;
+                if (layer.kind == EventKind::Track) {
+                    // Tracks have no energy cut. Reuse that slot for sign and
+                    // log momentum without growing the buffer for every cell.
+                    const auto &info = layer.tracks.at(instance.row);
+                    matrix[3].w = 5.f * info.charge_sign + info.log_momentum;
+                }
             }
         }
     }
@@ -147,9 +155,17 @@ void EventRenderer::upload(const EventRenderData &data) {
     draws_ = std::move(draws);
 }
 
-void EventRenderer::ensurePipeline(sg_pixel_format color_format) {
-    if (pipeline_.id != SG_INVALID_ID && color_format == color_format_) {
-        return;
+sg_pipeline EventRenderer::ensurePipeline(sg_pixel_format color_format, bool blend) {
+    if (color_format != color_format_) {
+        for (auto &pipeline : pipelines_) {
+            sg_destroy_pipeline(pipeline);
+            pipeline = {};
+        }
+        color_format_ = color_format;
+    }
+    auto &cached = pipelines_[blend ? 1 : 0];
+    if (cached.id != SG_INVALID_ID) {
+        return cached;
     }
 
     sg_pipeline_desc desc{};
@@ -170,11 +186,24 @@ void EventRenderer::ensurePipeline(sg_pixel_format color_format) {
         attribute.offset = static_cast<int>(i * sizeof(glm::vec4));
     }
     desc.index_type = SG_INDEXTYPE_UINT32;
+    // The composite pass identifies background by clear depth. Blended
+    // event objects over empty space must leave depth too, like outlines.
     desc.depth.write_enabled = true;
     desc.depth.compare = useReversedZ() ? SG_COMPAREFUNC_GREATER_EQUAL : SG_COMPAREFUNC_LESS_EQUAL;
     desc.cull_mode = SG_CULLMODE_NONE;
     desc.color_count = 1;
     desc.colors[0].pixel_format = color_format;
+    if (blend) {
+        // Draw the front surface once, after all opaque event layers.
+        desc.face_winding = SG_FACEWINDING_CCW;
+        desc.cull_mode = SG_CULLMODE_BACK;
+        auto &alpha = desc.colors[0].blend;
+        alpha.enabled = true;
+        alpha.src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA;
+        alpha.dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        alpha.src_factor_alpha = SG_BLENDFACTOR_ONE;
+        alpha.dst_factor_alpha = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    }
     desc.label = "event pipeline";
     const auto pipeline = sg_make_pipeline(&desc);
     if (sg_query_pipeline_state(pipeline) != SG_RESOURCESTATE_VALID) {
@@ -183,22 +212,20 @@ void EventRenderer::ensurePipeline(sg_pixel_format color_format) {
         }
         throw std::runtime_error("Event pipeline creation failed");
     }
-    if (pipeline_.id != SG_INVALID_ID) {
-        sg_destroy_pipeline(pipeline_);
-    }
-    pipeline_ = pipeline;
-    color_format_ = color_format;
+    cached = pipeline;
+    return cached;
 }
 
 void EventRenderer::render(const EventRenderData &data, const Camera &camera,
                            const glm::mat4 &view_proj, sg_pixel_format color_format,
-                           const Config &cfg) {
+                           const Config &cfg, float viewport_height) {
     stats_ = {};
     if (draws_.empty()) {
         return;
     }
-    ensurePipeline(color_format);
-    sg_apply_pipeline(pipeline_);
+    const auto selected = selectedEventRows(data);
+    const auto projection = camera.proj(1.f, true);
+    const float pixel_scale = 2.f / (projection[1][1] * viewport_height);
     const EventWedge wedge{cfg};
     event_fs_params_t fs{};
     fs.cut_start[0] = wedge.start.x;
@@ -207,7 +234,6 @@ void EventRenderer::render(const EventRenderData &data, const Camera &camera,
     fs.cut_start[3] = wedge.large ? 1.f : 0.f;
     fs.cut_end[0] = wedge.end.x;
     fs.cut_end[1] = wedge.end.y;
-    sg_apply_uniforms(UB_event_fs_params, SG_RANGE(fs));
 
     event_vs_params_t vs{};
     std::memcpy(vs.view_proj, glm::value_ptr(view_proj), sizeof(vs.view_proj));
@@ -219,29 +245,51 @@ void EventRenderer::render(const EventRenderData &data, const Camera &camera,
     bindings.vertex_buffers[0] = vertices_;
     bindings.vertex_buffers[1] = instances_;
     bindings.index_buffer = indices_;
-    for (const auto &draw : draws_) {
-        const auto &layer = data.layers.at(draw.layer);
-        if (!layer.visible) {
-            continue;
+    for (const bool blend : {false, true}) {
+        bool started = false;
+        for (const auto &draw : draws_) {
+            const auto &layer = data.layers.at(draw.layer);
+            const auto &batch = layer.batches.at(draw.batch);
+            const auto style = data.batchStyle(draw.layer, batch);
+            if (style.visibility == EventVisibility::Hidden || (style.opacity < 1.f) != blend ||
+                (style.visibility == EventVisibility::Selected && selected.empty())) {
+                continue;
+            }
+            if (!started) {
+                sg_apply_pipeline(ensurePipeline(color_format, blend));
+                sg_apply_uniforms(UB_event_fs_params, SG_RANGE(fs));
+                started = true;
+            }
+            vs.color_cut[0] = layer.color.r;
+            vs.color_cut[1] = layer.color.g;
+            vs.color_cut[2] = layer.color.b;
+            vs.color_cut[3] = layer.has_energy ? layer.energy_cut : -1.f;
+            const auto key = data.selection && data.selection->layer == draw.layer
+                                 ? rowKey(data.selection->row)
+                                 : glm::vec3{-1.f};
+            vs.selection[0] = key.x;
+            vs.selection[1] = key.y;
+            vs.selection[2] = key.z;
+            vs.selection[3] = style.opacity;
+            vs.style[0] = style.scale;
+            vs.style[1] = style.min_pixels * pixel_scale;
+            vs.style[2] = batch.shape == EventShape::Sphere ? 1.f : 0.f;
+            vs.style[3] =
+                layer.kind == EventKind::Track ? static_cast<float>(data.style.track_color) : 0.f;
+            sg_apply_uniforms(UB_event_vs_params, SG_RANGE(vs));
+            visitEventRanges(
+                batch, draw.layer, style.visibility, selected,
+                [&](std::size_t first, std::size_t count) {
+                    bindings.vertex_buffer_offsets[1] =
+                        draw.instance_offset + static_cast<int>(first * sizeof(glm::mat4));
+                    sg_apply_bindings(&bindings);
+                    sg_draw(draw.mesh.first_index, draw.mesh.index_count, static_cast<int>(count));
+                    ++stats_.draw_calls;
+                    stats_.instances += static_cast<std::uint32_t>(count);
+                    stats_.triangles +=
+                        static_cast<std::uint64_t>(draw.mesh.index_count / 3) * count;
+                });
         }
-        vs.color_cut[0] = layer.color.r;
-        vs.color_cut[1] = layer.color.g;
-        vs.color_cut[2] = layer.color.b;
-        vs.color_cut[3] = layer.has_energy ? layer.energy_cut : -1.f;
-        const auto key = data.selection && data.selection->layer == draw.layer
-                             ? rowKey(data.selection->row)
-                             : glm::vec3{-1.f};
-        vs.selection[0] = key.x;
-        vs.selection[1] = key.y;
-        vs.selection[2] = key.z;
-        sg_apply_uniforms(UB_event_vs_params, SG_RANGE(vs));
-        bindings.vertex_buffer_offsets[1] = draw.instance_offset;
-        sg_apply_bindings(&bindings);
-        sg_draw(draw.mesh.first_index, draw.mesh.index_count, draw.instance_count);
-        ++stats_.draw_calls;
-        stats_.instances += static_cast<std::uint32_t>(draw.instance_count);
-        stats_.triangles += static_cast<std::uint64_t>(draw.mesh.index_count / 3) *
-                            static_cast<std::uint64_t>(draw.instance_count);
     }
 }
 
@@ -255,9 +303,9 @@ void EventRenderer::release() {
     clear();
     destroy(vertices_);
     destroy(indices_);
-    if (pipeline_.id != SG_INVALID_ID) {
-        sg_destroy_pipeline(pipeline_);
-        pipeline_ = {};
+    for (auto &pipeline : pipelines_) {
+        sg_destroy_pipeline(pipeline);
+        pipeline = {};
     }
     if (shader_.id != SG_INVALID_ID) {
         sg_destroy_shader(shader_);

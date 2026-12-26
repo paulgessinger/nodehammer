@@ -13,6 +13,180 @@ using namespace nodehammer;
 using namespace nodehammer::viewer;
 using Catch::Approx;
 
+TEST_CASE("Event source detects EDM4hep envelopes before Phoenix group names") {
+    const auto source = loadEvents(R"({
+        "first":{},
+        "versions":{"podioVersion":"1"},
+        "B":{"Tracks":{"collection":[],"collType":"edm4hep::TrackCollection","collID":17}},
+        "A":{"Other":{"collType":"vendor::Samples","collID":2,"collection":[42]}}
+    })");
+    REQUIRE(source.events.size() == 4);
+    CHECK(source.events.at(0).key() == "first");
+    CHECK(detail::EventAccess::get(source.events.at(1)).attributes.size() == 1);
+    const auto &b = detail::EventAccess::get(source.events.at(2));
+    REQUIRE(b.tracks.size() == 1);
+    CHECK(b.tracks.front().name == "Tracks");
+    CHECK(b.tracks.front().rows.empty());
+    CHECK(b.sourceCollections.at(0).id == 17);
+    CHECK(source.events.at(3).key() == "A");
+    REQUIRE(source.diags.size() == 1);
+    CHECK(source.diags.begin()->code == "NH1405");
+}
+
+TEST_CASE("Event source detects named empty Phoenix arrays and preserves leading metadata") {
+    const auto source = loadEvents(R"({
+        "first":{"event number":18446744073709551615,"vendor":{"a":[1,2]}},
+        "second":{"Hits":{"collection":[]}},
+        "third":{"eventNumber":"0005"}
+    })");
+    REQUIRE(source.events.size() == 3);
+    CHECK(source.events.front().eventNumber() == "18446744073709551615");
+    CHECK(detail::EventAccess::get(source.events.front()).attributes.size() == 1);
+    CHECK(detail::EventAccess::get(source.events.at(1)).hits.at(0).name == "collection");
+    CHECK(source.events.back().eventNumber() == "0005");
+}
+
+TEST_CASE("Event source detects planar Phoenix cells independently of energy units") {
+    constexpr auto json = R"({"A":{"PlanarCaloCells":{"P":{
+        "plane":[0,0,1,7],"cells":[{"energy":1000,"pos":[1,2],"cellSize":0.5}]
+    }}}})";
+    const auto energy = [](const EventSource &s) {
+        return detail::EventAccess::get(s.events.at(0)).planarCaloCells.at(0).cells.at(0).energy;
+    };
+    CHECK(energy(loadEvents(json)) == 1000.);
+    CHECK(energy(loadEvents(json, "auto", 0.001)) == Approx(1.));
+    constexpr auto edm = R"({"e":{"C":{"collID":1,"collType":"C","collection":[]}}})";
+    CHECK_THROWS_AS((void)loadEvents(edm, "auto", 1.), Error);
+    CHECK_THROWS_AS((void)loadEvents(edm, "auto", 0.001), Error);
+}
+
+TEST_CASE("Event source requests a format only when the evidence is inconclusive") {
+    constexpr auto json = R"({"A":{"podioVersion":"1"},"B":{}})";
+    const auto checkUnknown = [](std::string_view text) {
+        try {
+            (void)loadEvents(text);
+            FAIL("Inconclusive format accepted");
+        } catch (const Error &e) {
+            CHECK(e.code() == "NH1409");
+            CHECK(std::string_view(e.what()).find("--event-format phoenix") !=
+                  std::string_view::npos);
+            CHECK(std::string_view(e.what()).find("--event-format edm4hep") !=
+                  std::string_view::npos);
+        }
+    };
+    checkUnknown(json);
+    checkUnknown(R"({"Event 1":{"Tracks":{},"sample":{"array":[]}}})");
+    CHECK(loadEvents(json, "phoenix").events.size() == 2);
+    CHECK(loadEvents(json, "edm4hep").events.size() == 2);
+    std::string prefix = "{";
+    for (int i = 0; i < 40; ++i) {
+        prefix += "\"" + std::to_string(i) + "\":{},";
+    }
+    prefix += R"("last":{"Hits":{"H":[]}}})";
+    checkUnknown(prefix);
+    CHECK(loadEvents(prefix, "phoenix").events.size() == 41);
+    checkUnknown(R"({"first":{"note":")" + std::string(1 << 20, 'a') +
+                 R"("},"last":{"Hits":{"H":[]}}})");
+}
+
+TEST_CASE("Event source stops a single-event step at a second key") {
+    CHECK_THROWS_AS((void)loadSingleEvent("{}", "phoenix"), Error);
+    CHECK(loadSingleEvent(R"({"e":{}})", "phoenix").events.at(0).key() == "e");
+    try {
+        (void)loadSingleEvent(R"({"first":{},"second":)", "edm4hep");
+        FAIL("Second key accepted");
+    } catch (const Error &e) {
+        CHECK(e.code() == "NH1410");
+        CHECK(e.context() == "second");
+        CHECK(std::string_view(e.what()) == "Expected a single event");
+    }
+}
+
+TEST_CASE("Event source rejects conflicting signatures at the offending event") {
+    const auto checkConflict = [](std::string_view json, std::string_view format) {
+        try {
+            (void)loadEvents(json, format);
+            FAIL("Conflicting signatures accepted");
+        } catch (const Error &e) {
+            CHECK(e.code() == "NH1410");
+            CHECK(e.context() == "bad/event");
+        }
+    };
+    constexpr auto mixed = R"({
+        "A":{"Tracks":{"T":[]}},
+        "bad/event":{"C":{"collID":0,"collType":"C","collection":[]}}
+    })";
+    checkConflict(mixed, "auto");
+    checkConflict(mixed, "phoenix");
+    checkConflict(R"({"bad/event":{"C":{"collID":0,"collType":"C","collection":[]},
+                                  "Hits":{"H":[]}}})",
+                  "auto");
+    checkConflict(R"({"A":{"C":{"collID":0,"collType":"C","collection":[]}},
+                      "bad/event":{"Hits":{"H":[]}}})",
+                  "edm4hep");
+}
+
+TEST_CASE("Event source lets explicit Phoenix retain envelope-like decorations") {
+    constexpr auto json = R"({"e":{"Hits":{"H":[]},
+        "jetInfo":{"collType":"calib","collection":"AntiKt4"}}})";
+    const auto source = loadEvents(json, "phoenix");
+    const auto &event = detail::EventAccess::get(source.events.at(0));
+    REQUIRE(event.attributes.size() == 1);
+    CHECK(event.attributes.front().first == "jetInfo");
+    CHECK(event.hits.at(0).name == "H");
+}
+
+TEST_CASE("Event source reports errors at the selected decoder's collection or row") {
+    const auto checkError = [](std::string_view json, std::string_view format,
+                               std::string_view code, std::string_view path) {
+        CAPTURE(json, format);
+        try {
+            (void)loadEvents(json, format);
+            FAIL("Malformed data accepted");
+        } catch (const Error &e) {
+            CHECK(e.code() == code);
+            CHECK(e.context() == path);
+        }
+    };
+    checkError(R"({"e":{"Tracks":{"collID":3}}})", "edm4hep", "NH1404", "e/Tracks");
+    checkError(R"({"e":{"Tracks":{"collection":[],"collID":3,"collType":5}}})", "edm4hep", "NH1404",
+               "e/Tracks");
+    checkError(R"({"e":{"Tracks":{"collID":3,"collType":"T","collection":[],"isSubsetColl":3}}})",
+               "auto", "NH1404", "e/Tracks");
+    checkError(R"({"e":{"Hits":{"H":[{"type":3,"pos":[1,2,3]}]}}})", "auto", "NH1400",
+               "e/Hits/H[0]");
+    checkError(R"({"e":{"Hits":{"H":[{"pos":[0,0,0]},{"type":3,"pos":[1,2,3]}]}}})", "phoenix",
+               "NH1400", "e/Hits/H[1]");
+    checkError(R"({"first":{"Hits":{"H":[]}},"e":{"C":{"collID":1,"collType":"T"}}})", "auto",
+               "NH1404", "e/C");
+}
+
+TEST_CASE("Event source reports malformed data without retrying another decoder") {
+    for (
+        const auto *json : {
+            "{}",
+            "{",
+            "[]",
+            R"({"bad":{},"bad":{}})",
+            R"({"bad":{"Hits":{"H":"not rows"}}})",
+            R"({"bad":{"PlanarCaloCells":{"P":{"plane":[0,0,1,7]}}}})",
+            R"({"bad":{"Hits":{"H":[[1]]}}})",
+            R"({"bad":{"Hits":{"H":[],"H":[]}}})",
+            R"({"bad":{"T":{"collID":0,"collType":"","collection":[]}}})",
+            R"({"bad":{"T":{"collID":0,"collType":"T","collection":{}}}})",
+            R"({"bad":{"T":{"collID":-1,"collType":"T","collection":[]}}})",
+            R"({"bad":{"C":{"collID":0,"collType":"edm4hep::TrackerHitCollection","collection":[{}]}}})",
+        }) {
+        CAPTURE(json);
+        try {
+            (void)loadEvents(json);
+            FAIL("Malformed events accepted");
+        } catch (const Error &e) {
+            CHECK(e.code() != "NH1409");
+        }
+    }
+}
+
 TEST_CASE("Event source preserves Phoenix order, units and reader diagnostics") {
     const auto source = loadEvents(R"({
         "B":{"CaloCells":{"E":[{"energy":-2500,"phi":0,"eta":1}]}},

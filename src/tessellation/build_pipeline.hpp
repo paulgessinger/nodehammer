@@ -95,6 +95,7 @@ class BuildPipeline {
     [[nodiscard]] std::size_t wedgeCutProcessed() const;
 
   private:
+    bool advanceStep(std::uint64_t budget_ns);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

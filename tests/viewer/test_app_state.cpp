@@ -108,6 +108,7 @@ TEST_CASE("viewer config state round-trips through TOML") {
 
     auto state = viewerConfigStateFrom(cfg, camera);
     state.show_project = false;
+    state.show_geometry = false;
     state.show_debug = false;
 
     auto parsed = viewerConfigStateFromToml(viewerConfigStateToToml(state));
@@ -118,6 +119,7 @@ TEST_CASE("viewer config state round-trips through TOML") {
     applyViewerConfigState(*parsed, restored_cfg, &restored_camera);
 
     CHECK(parsed->show_project == false);
+    CHECK_FALSE(parsed->show_geometry);
     CHECK(parsed->show_status == true);
     CHECK(parsed->show_view == true);
     CHECK(parsed->show_debug == false);
@@ -138,6 +140,13 @@ TEST_CASE("viewer config state round-trips through TOML") {
     CHECK(restored_camera.fov_deg == camera.fov_deg);
     CHECK(restored_camera.near_plane == camera.near_plane);
     CHECK(restored_camera.far_plane == camera.far_plane);
+}
+
+TEST_CASE("viewer settings saved before the Geometry panel still show it by default") {
+    const auto parsed = viewerConfigStateFromToml("[ui]\nshow_project = false\n");
+    REQUIRE(parsed.has_value());
+    CHECK_FALSE(parsed->show_project);
+    CHECK(parsed->show_geometry);
 }
 
 TEST_CASE("invalid viewer config state TOML is rejected") {

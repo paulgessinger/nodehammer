@@ -2,11 +2,8 @@
 
 // A static file server for one staged directory.
 //
-// Small on purpose. It serves the ~10 files `stageRoot` assembles, over
-// loopback, to one browser — which is a different problem from serving the
-// internet, and a few hundred lines of it beats a dependency. The moment the
-// routes stop being static (docs/cli-and-web-viewer-plan.md Part 4's
-// `HttpProjectFs`) that trade flips and this should become cpp-httplib.
+// The optional event debugger adds a producer endpoint and a single
+// controlling browser to the same loopback server.
 //
 // **The handle is the design.** `serve` binds, starts a thread and returns; it
 // never loops until interrupted. Two reasons, both about the Python door:
@@ -35,6 +32,9 @@ struct ServeOptions {
     /// default because a fixed port collides with `just wasm-serve` and with a
     /// second copy of this command, and neither failure is interesting.
     unsigned short port{0};
+
+    /// Opt in to the blocking event debugger. Only available on loopback.
+    bool live_events{false};
 };
 
 /// A running server. Stops on `stop()`, and on destruction.

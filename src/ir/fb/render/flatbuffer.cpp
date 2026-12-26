@@ -177,6 +177,10 @@ flatbuffers::Offset<fbr::RenderNode> serializeNode(flatbuffers::FlatBufferBuilde
     }
     auto lodProxyBindings = b.CreateVectorOfStructs(proxyBindings);
     const auto wireLod = serializeWireLod(b, node.wireLod);
+    flatbuffers::Offset<flatbuffers::Vector<std::uint64_t>> mergedOrdinals;
+    if (!node.mergedOrdinals.empty()) {
+        mergedOrdinals = b.CreateVector(node.mergedOrdinals);
+    }
     const fbr::Mat4f local = toMat4(node.localTransform);
     const fbr::Mat4f world = toMat4(node.worldTransform);
     fbr::RenderNodeBuilder nb(b);
@@ -190,6 +194,11 @@ flatbuffers::Offset<fbr::RenderNode> serializeNode(flatbuffers::FlatBufferBuilde
     nb.add_lod_proxy_bindings(lodProxyBindings);
     nb.add_wire_lod(wireLod);
     nb.add_semantic_node_id(node.semanticNodeId.value);
+    if (node.sourceOrdinal) {
+        nb.add_source_ordinal(*node.sourceOrdinal);
+    }
+    nb.add_merged_descendants(node.mergedDescendants);
+    nb.add_merged_ordinals(mergedOrdinals);
     return nb.Finish();
 }
 
@@ -380,6 +389,13 @@ render::Scene renderSceneFromFlatBuffer(const fbr::RenderScene &fb) {
                 node.wireLod = policy;
             }
             node.semanticNodeId = expanded::NodeId{n->semantic_node_id()};
+            if (const auto ordinal = n->source_ordinal()) {
+                node.sourceOrdinal = *ordinal;
+            }
+            node.mergedDescendants = n->merged_descendants();
+            if (const auto *ordinals = n->merged_ordinals()) {
+                node.mergedOrdinals.assign(ordinals->begin(), ordinals->end());
+            }
             if (node.id.value == 0 || !scene.nodes.emplace(node.id, std::move(node)).second) {
                 throw Error{codes::kFatalInvalidNodeTree,
                             std::format("invalid or duplicate render node ID {}", n->id())};

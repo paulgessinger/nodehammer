@@ -5,12 +5,15 @@
 #endif
 #include <nodehammer/edm4hep_json.hpp>
 #include <nodehammer/event_builder.hpp>
+#include <nodehammer/event_recording.hpp>
 #include <nodehammer/nhb.hpp>
 #include <nodehammer/phoenix_json.hpp>
 #include <nodehammer/version.hpp>
 
 #include <array>
+#include <filesystem>
 #include <iostream>
+#include <random>
 
 #ifdef CONSUMER_WITH_TGEO
 #include <TGeoManager.h>
@@ -23,6 +26,33 @@
 #ifdef CONSUMER_WITH_GEOMODEL
 bool checkGeoModel();
 #endif
+
+namespace {
+bool checkRecording(const nodehammer::EventScene &first, const nodehammer::EventScene &second) {
+    namespace fs = std::filesystem;
+    const auto dir =
+        fs::temp_directory_path() / ("nh-consumer-" + std::to_string(std::random_device{}()));
+    if (!fs::create_directory(dir)) {
+        return false;
+    }
+    struct Cleanup {
+        const fs::path &directory;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(directory, ec);
+        }
+    } cleanup{dir};
+    const auto path = dir / "events.nhe";
+    nodehammer::EventRecordingWriter writer(path);
+    writer.append(first);
+    writer.append(second);
+    writer.finish();
+    const nodehammer::EventRecording recording(path);
+    return recording.index().size() == 2 && recording.index().back().eventNumber == "007" &&
+           nodehammer::toPhoenixJson(recording.read(1)) == nodehammer::toPhoenixJson(second) &&
+           recording.read(0).key() == first.key();
+}
+} // namespace
 
 int main() {
     const auto edm = nodehammer::fromEdm4hepJson(R"({"Event 0":{"ECAL":{
@@ -40,7 +70,12 @@ int main() {
     const std::array<nodehammer::Vec3, 2> path{{{1, 2, 3}, {4, 5, 6}}};
     track.setTrajectory(path);
     event.vertices("Primary").add({.position = {1, 2, 3}}).addTrack(track);
-    const auto json = nodehammer::toPhoenixJson(event.finish());
+    const auto scene = event.finish();
+    if (!checkRecording(edm.events.front(), scene)) {
+        std::cerr << "NHE recording round trip failed\n";
+        return 1;
+    }
+    const auto json = nodehammer::toPhoenixJson(scene);
     const auto decoded = nodehammer::fromPhoenixJson(json);
     if (decoded.events.size() != 1 || decoded.events.front().eventNumber() != "007" ||
         json.find("9007199254740993") == std::string::npos ||

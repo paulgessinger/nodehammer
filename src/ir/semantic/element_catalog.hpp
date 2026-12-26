@@ -26,17 +26,18 @@ struct ElementPlacement {
 // unique within a readout. Several keys may address the same placement.
 class ElementCatalog {
   public:
+    /// Use the persistent bindings on an annotated source. Avoid duplicating
+    /// potentially large readout columns in the viewer.
+    explicit ElementCatalog(std::shared_ptr<const Scene> scene);
     ElementCatalog(std::shared_ptr<const Scene> scene, std::vector<ElementBinding> bindings);
 
     [[nodiscard]] const Scene &scene() const { return *scene_; }
     [[nodiscard]] std::optional<ElementPlacement> resolve(const DetectorElementKey &key) const;
 
   private:
-    struct Entry {
-        std::uint64_t id, ordinal;
-    };
+    using Entry = DetectorAnnotations::Entry;
     std::shared_ptr<const Scene> scene_;
-    ankerl::unordered_dense::map<std::string, std::vector<Entry>> readouts_;
+    std::optional<DetectorAnnotations::Readouts> overrides_;
     SourceOccurrenceIndex::ChildOffsets childOffsets_;
 };
 

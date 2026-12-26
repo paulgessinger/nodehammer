@@ -6,6 +6,7 @@
 #include <diagnostics.hpp>
 #include <ir/expanded/scene.hpp>
 #include <ir/render.hpp>
+#include <tessellation/occurrence_mapping.hpp>
 #include <tessellation/wedge_cut.hpp>
 
 #include <filesystem>
@@ -46,6 +47,7 @@ struct ScenePrepResult {
     ir::semantic::Scene scene;
     tessellation::OccurrenceOverrides cutOverrides;
     DiagnosticList diags;
+    tessellation::OccurrenceMapping sourceMapping;
 };
 
 /// Synchronous drive-to-completion shim for headless callers

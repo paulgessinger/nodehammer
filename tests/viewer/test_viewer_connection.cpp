@@ -1,3 +1,4 @@
+#include <viewer/event_step.hpp>
 #include <viewer/viewer_connection.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -8,6 +9,24 @@
 #endif
 
 using namespace nodehammer::viewer;
+
+TEST_CASE("A new viewer step releases abandoned payloads without dropping camera commands") {
+    ViewerConnection connection;
+    auto old = std::make_shared<EventStep>("old", 1);
+    connection.submit(commands::BeginEvent{old});
+    connection.submit(commands::GetCamera{17});
+    connection.submit(commands::ShowEvent{old, {}});
+    REQUIRE(old->cancel());
+    std::weak_ptr<EventStep> abandoned = old;
+    old.reset();
+    auto step = std::make_shared<EventStep>("fresh", 1);
+    connection.submit(commands::BeginEvent{step});
+    CHECK(abandoned.expired());
+    const auto commands = connection.takeCommands();
+    REQUIRE(commands.size() == 2);
+    CHECK(std::get<commands::GetCamera>(commands.front()).request_id == 17);
+    CHECK(std::get<commands::BeginEvent>(commands.back()).step == step);
+}
 
 #ifndef __EMSCRIPTEN__
 TEST_CASE("viewer commands can be submitted from a controller thread in order") {

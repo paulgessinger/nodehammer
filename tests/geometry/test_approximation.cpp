@@ -1,3 +1,4 @@
+#include <api/handles_config.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <config/predicate_parser.hpp>
@@ -5,6 +6,10 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <ir/semantic/flatbuffer.hpp>
 #include <ir/semantic/occurrence_tree.hpp>
+#include <nodehammer/build.hpp>
+#include <nodehammer/nhb.hpp>
+
+#include <algorithm>
 
 using namespace nodehammer;
 using namespace nodehammer::ir::semantic;
@@ -114,9 +119,53 @@ TEST_CASE("Geometry approximation uses outermost matching subtree", "[geometry][
 
 TEST_CASE("Geometry approximation allows leaf replacements", "[geometry][approximation]") {
     auto s = cells();
-    REQUIRE_FALSE(geometry::approximate(s, hullConfig("name ~= \"cell0\"")).hasErrors());
+    s.detector.emplace().readouts["cells"] = {{42, 6}};
+    CHECK(geometry::approximate(s, hullConfig("name ~= \"cell0\"")).empty());
     CHECK(s.validate() == 7);
+    REQUIRE(s.detector);
+    CHECK(s.detector->readouts.at("cells").front().ordinal == 6);
     bounds(hull(s, {0, 0}), {-1, -2, -3}, {1, 2, 3});
+}
+
+TEST_CASE("Geometry reductions drop invalid detector ordinals through the shared build API",
+          "[geometry][approximation][api]") {
+    // Removing A's children makes ordinal 2 refer to B instead of cell0.
+    // Ordinal 6 then lies beyond the end of the shortened preorder.
+    for (const auto ordinal : {2u, 6u}) {
+        CAPTURE(ordinal);
+        auto source = cells();
+        source.detector.emplace().readouts["cells"] = {{42, ordinal}};
+        const auto before = sceneToBytes(source);
+        const auto input = api::asHandle(source);
+        const auto warned = [](const DiagnosticList &diags) {
+            return std::ranges::count_if(diags, [](const auto &d) {
+                       return d.code == codes::kWarnDetectorCatalogDropped &&
+                              d.severity == Diagnostic::Severity::Warning;
+                   }) == 1;
+        };
+        auto simplified = source;
+        CHECK(warned(geometry::approximate(simplified, hullConfig())));
+        CHECK(simplified.validate() == 5);
+        CHECK_FALSE(sceneFromBytes(sceneToBytes(simplified)).detector);
+        const auto hull = api::asHandle(hullConfig()).scene();
+        CHECK(warned(build(input, hull).diags));
+        CHECK(warned(tessellate(input, hull).diags));
+
+        NHConfig selection;
+        selection.selection.push_back(
+            {SelectionAction::DropIf, {}, PredicateExpr{NameGlobPredicate{"A"}}});
+        const auto dropA = api::asHandle(selection).scene();
+        const auto selected = applySelection(input, dropA);
+        CHECK(warned(selected.diags));
+        CHECK(detectorCatalog(selected.scene).elements.empty());
+        CHECK(warned(build(input, dropA).diags));
+        selection.selection.front().predicate = PredicateExpr{NameGlobPredicate{"unknown"}};
+        const auto kept = applySelection(input, api::asHandle(selection).scene());
+        CHECK_FALSE(warned(kept.diags));
+        REQUIRE(detectorCatalog(kept.scene).elements.size() == 1);
+        CHECK(detectorCatalog(kept.scene).elements.front().ordinal == ordinal);
+        CHECK(toNhb(input) == before);
+    }
 }
 
 TEST_CASE("Geometry approximation rejects empty or coplanar hull without mutation",

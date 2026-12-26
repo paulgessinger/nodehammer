@@ -35,7 +35,9 @@ constexpr std::string_view fixture = R"({
       "empty":[]
     },
     "CaloClusters":{"tower":[{"energy":1234,"phi":1,"eta":2,"theta":0,"side":3,"radius":4,"opacity":0.7}]},
-    "CaloCells":{"cells":[{"energy":-500,"phi":0,"eta":1,"cellID":"0001"}]},
+    "CaloCells":{"cells":[{"energy":-500,"phi":0,"eta":1,"cellID":"0001"},
+                          {"energy":0,"phi":0,"eta":2,"cellID":"unknown"},
+                          {"energy":1,"phi":0,"eta":3,"cellID":"18446744073709551615"}]},
     "PlanarCaloCells":{"endcap":{"plane":[0,0,-1,7],"label":"back",
       "cells":[{"pos":[1,2],"cellSize":0.5,"energy":1000,"cellID":9007199254740995}]}},
     "IrregularCaloCells":{"barrel":[{"layer":3,"color":[0,128,255],"opacity":1,
@@ -72,8 +74,8 @@ void verify(const PhoenixResult &result) {
     check(e.hits.size() == 5 && e.hits.back().rows.empty(), "empty collection");
     check(std::get<EventPoint>(e.hits.front().rows.at(1).shape)[0] == 40, "point order");
     const auto &line = e.hits.at(1).rows.front();
-    check(std::get<EventSegment>(line.shape).end[1] == 50 && line.channelId == "9007199254740993" &&
-              line.time == 2000,
+    check(std::get<EventSegment>(line.shape).end[1] == 50 &&
+              line.channelId.number() == 9007199254740993ULL && line.time == 2000,
           "line");
     check(std::get<EventBox>(e.hits.at(2).rows.front().shape).dimensions[2] == 30, "box");
     check(e.hits.at(3).rows.front().circular, "circular point");
@@ -105,10 +107,16 @@ void verify(const PhoenixResult &result) {
     check(c.direction.theta == 0 && c.direction.eta == 2 && c.display.radius == 40 &&
               c.energy == 1.234,
           "cluster");
-    check(e.caloCells.front().rows.front().energy == -0.5, "signed energy");
+    const auto &cells = e.caloCells.front().rows;
+    check(cells.front().energy == -0.5, "signed energy");
+    const auto *padded = cells.front().cellId.text();
+    const auto *label = cells.at(1).cellId.text();
+    check(padded && *padded == "0001" && label && *label == "unknown" &&
+              cells.at(2).cellId.number() == 18446744073709551615ULL,
+          "textual and numeric cell IDs");
     const auto &plane = e.planarCaloCells.front();
     check(plane.normal[2] == -1 && plane.distance == 70 && plane.cells.front().cellSize == 5 &&
-              plane.cells.front().cellId == "9007199254740995",
+              plane.cells.front().cellId.number() == 9007199254740995ULL,
           "plane");
     check(e.irregularCaloCells.front().rows.front().corners.back()[2] == 10, "corners");
     check(e.jets.front().rows.front().et == 1.2 && e.missingEnergy.front().rows.front().etx == -1,
@@ -123,6 +131,8 @@ void roundTrip() {
     verify(result);
     auto encoded = toPhoenixJson(result.events, result.units);
     check(encoded.find(R"("id":"18446744073709551615")") != std::string::npos &&
+              encoded.find(R"("cellID":"18446744073709551615")") != std::string::npos &&
+              encoded.find(R"("cellID":"9007199254740995")") != std::string::npos &&
               encoded.find(R"("channelID":"9007199254740993")") != std::string::npos,
           "quoted IDs");
     check(encoded.find(R"("labels":[true,null,"ok",-1,18446744073709551615])") !=

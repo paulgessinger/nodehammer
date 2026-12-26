@@ -1,3 +1,4 @@
+#include <diagnostic_codes.hpp>
 #include <selection/occurrence_selector.hpp>
 #include <selection/selector.hpp>
 #include <selection/shared_scene.hpp>
@@ -112,7 +113,8 @@ class Definitions {
 // A disengaged result means the original topology is retained (or selection failed).
 static std::optional<Scene> projectSelection(const Scene &scene,
                                              const std::vector<config::SelectionRule> &rules,
-                                             bool hoist, DiagnosticList &diags) {
+                                             bool hoist, DiagnosticList &diags,
+                                             selection::SelectionOrdinals *ordinals = nullptr) {
     if (scene.logVols.empty() && scene.root.logVolId.value == 0) {
         return {};
     }
@@ -123,6 +125,9 @@ static std::optional<Scene> projectSelection(const Scene &scene,
     diags = selected.diagnostics();
     if (diags.hasErrors() || selected.size() == original.size())
         return std::nullopt;
+    if (ordinals) {
+        *ordinals = selected.ordinals();
+    }
 
     Scene result;
     result.sourceFile = scene.sourceFile;
@@ -242,16 +247,25 @@ static std::optional<Scene> projectSelection(const Scene &scene,
 DiagnosticList select(Scene &scene, const std::vector<config::SelectionRule> &rules, bool hoist) {
     DiagnosticList diags;
     auto result = projectSelection(scene, rules, hoist, diags);
-    if (result)
+    if (result) {
+        if (scene.detector) {
+            diags.warn(codes::kWarnDetectorCatalogDropped,
+                       "Dropped detector catalog because selection removed placements and "
+                       "changed source ordinals");
+        }
         scene = std::move(*result);
-    else if (!diags.hasErrors() && !scene.logVols.empty())
+    } else if (!diags.hasErrors() && !scene.logVols.empty()) {
         scene.collectGarbage();
+    }
     return diags;
 }
 
 Scene selectCopy(const Scene &scene, const std::vector<config::SelectionRule> &rules, bool hoist,
-                 DiagnosticList &diags) {
-    auto result = projectSelection(scene, rules, hoist, diags);
+                 DiagnosticList &diags, selection::SelectionOrdinals *ordinals) {
+    if (ordinals) {
+        *ordinals = {};
+    }
+    auto result = projectSelection(scene, rules, hoist, diags, ordinals);
     if (result)
         return std::move(*result);
     auto copy = scene;

@@ -78,6 +78,7 @@ function(nh_add_viewer_lib name sokol_lib backend)
         ${_dir}/imgui_backend.cpp
         ${_dir}/ui/debug_panel.cpp
         ${_dir}/ui/event_panel.cpp
+        ${_dir}/ui/geometry_panel.cpp
         ${_dir}/ui/icon_font.cpp
         ${_dir}/ui/menu_bar.cpp
         ${_dir}/ui/notifications.cpp
@@ -93,6 +94,7 @@ function(nh_add_viewer_lib name sokol_lib backend)
         $<IF:$<BOOL:${EMSCRIPTEN}>,${_dir}/platform_web.cpp,$<IF:$<BOOL:${APPLE}>,${_dir}/platform_macos.mm,${_dir}/platform_native_default.cpp>>
         $<$<NOT:$<BOOL:${EMSCRIPTEN}>>:${_dir}/platform_native_common.cpp>
         $<$<BOOL:${EMSCRIPTEN}>:${_dir}/web_embed_connection.cpp>
+        $<$<BOOL:${EMSCRIPTEN}>:${_dir}/web_event_connection.cpp>
         # bag_project_fs.cpp + build_session.cpp now live in nodehammer_lib
         # (no sokol deps, headless `buildSceneFromPaths` shares them).
     )

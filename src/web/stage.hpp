@@ -2,23 +2,21 @@
 
 // Assembling the directory the server will serve.
 //
-// The web viewer has exactly two postures, and which one it comes up in is
-// decided by a single file's presence: an `nh_manifest.json` sidecar next to the
-// shell means "viewer mode, here is the archive, locked"; its absence means "the
-// application", which starts empty and accepts drops. Staging is therefore not
-// copying-plus-configuration — the sidecar *is* the configuration, and writing
-// one is the whole difference between the two postures the viewer already
-// ships. See docs/viewer-project-strategy.md.
+// A sidecar can select a locked detector, a published event source,
+// or both. Without it, the application restores the local project.
+// See docs/viewer-project-strategy.md and docs/event-viewer.md.
 //
 // This is `scripts/stage_wasm_viewer.sh` promoted out of shell, which leaves
 // that script as the dev-loop tool it actually is rather than the definition of
 // the payload.
 
 #include <filesystem>
+#include <optional>
+#include <string>
+
 namespace nodehammer::ir {
 class ImporterRegistry;
 }
-#include <string>
 
 namespace nodehammer::web {
 
@@ -27,7 +25,7 @@ enum class Posture {
     /// No sidecar: the viewer comes up empty, restores from IndexedDB and
     /// accepts dropped files.
     Application,
-    /// A sidecar naming a locked archive: opening the page just builds it.
+    /// A sidecar with an optional locked archive and event defaults.
     Viewer,
 };
 
@@ -51,6 +49,12 @@ struct StageOptions {
 
     /// Browser tab title in viewer mode. A default is derived when empty.
     std::string title{};
+    std::filesystem::path events{};
+    std::string initialEvent{};
+    std::optional<std::size_t> event_index{};
+    std::optional<double> event_world_scale{};
+    std::optional<double> event_energy_scale{};
+    std::string event_format{"auto"};
 };
 
 struct StagedRoot {

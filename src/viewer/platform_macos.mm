@@ -584,6 +584,9 @@ void Platform::clearProjectBlob() {}
 void Platform::fetchRuntimeForPublish() {}
 
 void Platform::openFilePicker() { impl_->pickers.openFilePicker(); }
+void Platform::openEventPicker(std::uint32_t request_id) {
+    impl_->pickers.openEventPicker(request_id);
+}
 void Platform::openFolderPicker() { impl_->pickers.openFolderPicker(); }
 void Platform::openArchivePicker() { impl_->pickers.openArchivePicker(); }
 void Platform::saveArchivePicker() { impl_->pickers.saveArchivePicker(); }

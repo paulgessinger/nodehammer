@@ -135,6 +135,20 @@ table StringPool {
  suffix_lengths:[uint32] (required);
  suffix_bytes:[ubyte] (required);
 }
+// Grouped by readout. Within one group, order by source preorder, then ID.
+// IDs wrap modulo 2^64. Ordinals are unsigned LEB128 gaps, starting at zero.
+table ElementReadout {
+ name:string (required);
+ id_deltas:[uint64] (required);
+ ordinal_gaps:[ubyte] (required);
+ // Optional unsigned display fields in order from bit zero, e.g. "sensor:20,layer:8".
+ id_spec:string;
+}
+table DetectorCatalog {
+ world_units_per_mm:double = 1.0;
+ alignment:string (required);
+ readouts:[ElementReadout] (required);
+}
 table SharedGeometry {
  // Only revision 6 is supported; unreleased NHS9 layouts are not compatible.
  schema_version:uint32;
@@ -150,6 +164,8 @@ table SharedGeometry {
  metadata:MetadataColumns (required);
  // Shared dictionary for absolute and delta-encoded string references.
  strings:StringPool (required);
+ // Required feature 4 when present. Geometry-only files omit this field.
+ detector:DetectorCatalog;
 }
 root_type SharedGeometry;
 file_identifier "NHS9";

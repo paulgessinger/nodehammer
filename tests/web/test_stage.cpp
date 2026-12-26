@@ -1,5 +1,3 @@
-#include <format>
-#include <web/runtime_locator.hpp>
 // Assembling the directory the server serves.
 //
 // The assertion that matters most is the smallest: an `nh_manifest.json` next to
@@ -8,9 +6,13 @@
 // root selects a posture, which means a stale sidecar left behind by a previous
 // stage silently changes what the next one is.
 
+#include "web/runtime_locator.hpp"
 #include "web/stage.hpp"
 
+#include <nlohmann/json.hpp>
 #include <nodehammer/diagnostics.hpp>
+#include <nodehammer/event_builder.hpp>
+#include <nodehammer/event_recording.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -19,6 +21,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -71,6 +74,24 @@ std::string readAll(const fs::path &p) {
     std::ostringstream ss;
     ss << in.rdbuf();
     return ss.str();
+}
+
+constexpr auto escapedKey = "run/007 \"test\" \\ #?&";
+constexpr auto eventMap =
+    R"({"A":{"Hits":{"Si":[]}},"run/007 \"test\" \\ #?&":{"Hits":{"Si":[]}}})";
+
+void makeRecording(const fs::path &path, std::string first = "A") {
+    nodehammer::EventRecordingWriter writer(path);
+    writer.append(nodehammer::EventBuilder(first).finish());
+    writer.append(nodehammer::EventBuilder(escapedKey).finish());
+    writer.finish();
+}
+
+void checkNoScratch(const TempDir &dir) {
+    for (const auto &entry : fs::directory_iterator(dir.path())) {
+        CHECK(entry.is_regular_file());
+        CHECK_FALSE(entry.path().filename().string().starts_with(".nh-"));
+    }
 }
 
 } // namespace
@@ -171,4 +192,184 @@ TEST_CASE("what is not there is named, not guessed at", "[web][stage]") {
             web::stageRoot({.runtime = runtime.path() / "absent", .target = target.path()}),
             nodehammer::Error);
     }
+}
+
+TEST_CASE("staging a recording keeps indexed bytes separate from the locked archive",
+          "[web][stage][event]") {
+    TempDir runtime, target, source;
+    makeRuntime(runtime);
+    const auto recording = source.path() / "data.nhe";
+    makeRecording(recording);
+    const web::StageOptions options{.runtime = runtime.path(),
+                                    .target = target.path(),
+                                    .project = source.write("detector.nhproj", "PK"),
+                                    .events = recording,
+                                    .initialEvent = escapedKey,
+                                    .event_world_scale = 0.1,
+                                    .event_format = "nhe"};
+    const auto staged = web::stageRoot(options);
+    REQUIRE(staged.posture == web::Posture::Viewer);
+    const auto sidecar = target.path() / "nh_manifest.json";
+    const auto manifest = nlohmann::json::parse(readAll(sidecar));
+    CHECK(manifest.at("archive") == "detector.nhproj");
+    CHECK(manifest.at("lock") == true);
+    const auto &events = manifest.at("events");
+    CHECK(events.at("initialEvent") == escapedKey);
+    CHECK(events.at("worldScale") == 0.1);
+    CHECK(events.at("format") == "nhe");
+    CHECK_FALSE(events.contains("initialIndex"));
+    CHECK_FALSE(events.contains("energyScale"));
+    const auto name = events.at("source").get<std::string>();
+    CHECK(name.starts_with("events-"));
+    CHECK(name.ends_with(".nhe"));
+    const auto original = readAll(recording);
+    CHECK(readAll(target.path() / name) == original);
+    CHECK(nodehammer::EventRecording(target.path() / name).read(1).key() == escapedKey);
+
+    // Same event count and key length, different record checksum.
+    makeRecording(recording, "B");
+    static_cast<void>(web::stageRoot(options));
+    const auto updated = nlohmann::json::parse(readAll(sidecar));
+    const auto changed = updated.at("events").at("source").get<std::string>();
+    CHECK(changed != name);
+    CHECK(readAll(target.path() / name) == original);
+    CHECK(readAll(target.path() / changed) == readAll(recording));
+    checkNoScratch(target);
+}
+
+TEST_CASE("event-only JSON publications preserve source bytes, selections and scales",
+          "[web][stage][event]") {
+    TempDir runtime, target, source;
+    makeRuntime(runtime);
+    web::StageOptions options{.runtime = runtime.path(),
+                              .target = target.path(),
+                              .events = source.write("run.json", eventMap),
+                              .event_index = 0,
+                              .event_world_scale = 0.1,
+                              .event_energy_scale = 0.001,
+                              .event_format = "phoenix"};
+    const auto staged = web::stageRoot(options);
+    CHECK(staged.posture == web::Posture::Viewer);
+    CHECK(staged.archive.empty());
+    const auto sidecar = target.path() / "nh_manifest.json";
+    const auto manifest = nlohmann::json::parse(readAll(sidecar));
+    CHECK_FALSE(manifest.contains("archive"));
+    CHECK_FALSE(manifest.contains("lock"));
+    CHECK(manifest.at("title") == "nodehammer events");
+    const auto &events = manifest.at("events");
+    CHECK(events.at("source") == "events.json");
+    CHECK(events.at("initialIndex") == 0);
+    CHECK_FALSE(events.contains("initialEvent"));
+    CHECK(events.at("format") == "phoenix");
+    CHECK(events.at("energyScale") == 0.001);
+    CHECK(events.at("worldScale") == 0.1);
+    CHECK(readAll(target.path() / "events.json") == eventMap);
+
+    options.event_index.reset();
+    options.initialEvent = escapedKey;
+    options.event_format = "auto";
+    static_cast<void>(web::stageRoot(options));
+    const auto automatic = nlohmann::json::parse(readAll(sidecar));
+    CHECK(automatic.at("events").at("initialEvent") == escapedKey);
+    CHECK_FALSE(automatic.at("events").contains("format"));
+    checkNoScratch(target);
+}
+
+TEST_CASE("a live detector can supply a scale without an event source", "[web][stage][event]") {
+    TempDir runtime, target;
+    makeRuntime(runtime);
+    const auto staged = web::stageRoot(
+        {.runtime = runtime.path(), .target = target.path(), .event_world_scale = 0.1});
+    CHECK(staged.posture == web::Posture::Viewer);
+    const auto manifest = nlohmann::json::parse(readAll(target.path() / "nh_manifest.json"));
+    CHECK(manifest.at("events") == nlohmann::json{{"worldScale", 0.1}});
+    CHECK_FALSE(manifest.contains("lock"));
+    checkNoScratch(target);
+}
+
+TEST_CASE("bad event inputs fail staging without publishing a source or leaving scratch",
+          "[web][stage][event]") {
+    TempDir runtime, target, source;
+    makeRuntime(runtime);
+    web::StageOptions options{.runtime = runtime.path(), .target = target.path()};
+    SECTION("unsupported file type") { options.events = source.write("file.bin", eventMap); }
+    SECTION("missing file") { options.events = source.path() / "missing.json"; }
+    SECTION("directory with a JSON name") {
+        options.events = source.path() / "directory.json";
+        REQUIRE(fs::create_directory(options.events));
+    }
+    SECTION("malformed JSON") { options.events = source.write("bad.json", "{"); }
+    SECTION("an undecidable JSON map needs a format") {
+        options.events = source.write("unknown.json", R"({"a":{}})");
+    }
+    SECTION("oversized JSON") {
+        options.events = source.write("large.json", "{}");
+        fs::resize_file(options.events, (64u << 20) + 1);
+    }
+    SECTION("unindexed NHE") { options.events = source.write("bad.nhe", "NHE1"); }
+    SECTION("empty recording") {
+        options.events = source.path() / "empty.nhe";
+        nodehammer::EventRecordingWriter(options.events).finish();
+    }
+    SECTION("damaged selected event") {
+        options.events = source.path() / "bad.nhe";
+        makeRecording(options.events);
+        auto bytes = readAll(options.events);
+        bytes.at(nodehammer::eventRecordHeaderSize) ^= 1;
+        source.write("bad.nhe", bytes);
+    }
+    CHECK_THROWS_AS(web::stageRoot(options), nodehammer::Error);
+    for (const auto &entry : fs::directory_iterator(target.path())) {
+        CHECK(fs::exists(runtime.path() / entry.path().filename()));
+    }
+    checkNoScratch(target);
+}
+
+TEST_CASE("invalid event options never replace a previous publication", "[web][stage][event]") {
+    TempDir runtime, target, source;
+    makeRuntime(runtime);
+    web::StageOptions options{.runtime = runtime.path(),
+                              .target = target.path(),
+                              .events = source.write("old.json", eventMap)};
+    static_cast<void>(web::stageRoot(options));
+    const auto sidecar = target.path() / "nh_manifest.json";
+    const auto original = readAll(sidecar);
+    options.events = source.write("new.json", R"({"new":{"Hits":{"Si":[]}}})");
+    SECTION("ambiguous event key") {
+        options.events = source.path() / "duplicates.nhe";
+        makeRecording(options.events, escapedKey);
+        options.initialEvent = escapedKey;
+    }
+    SECTION("out-of-range ordinal") { options.event_index = 1; }
+    SECTION("missing JSON event") { options.initialEvent = "absent"; }
+    SECTION("missing source") {
+        options.events.clear();
+        options.event_index = 0;
+    }
+    SECTION("conflicting selections") {
+        options.event_index = 0;
+        options.initialEvent = "new";
+    }
+    SECTION("invalid world scale") { options.event_world_scale = 0.; }
+    SECTION("unrepresentable world scale") { options.event_world_scale = 1e100; }
+    SECTION("invalid energy scale") {
+        options.event_energy_scale = std::numeric_limits<double>::infinity();
+    }
+    SECTION("EDM4hep has fixed units") {
+        options.events = source.write(
+            "edm.json", R"({"A":{"Tracks":{"collID":1,"collType":"Track","collection":[]}}})");
+        options.event_energy_scale = 1.;
+    }
+    SECTION("recording") {
+        options.events = source.path() / "run.nhe";
+        makeRecording(options.events);
+        SECTION("missing NHE event") { options.initialEvent = "absent"; }
+        SECTION("invalid ordinal") { options.event_index = 2; }
+        SECTION("wrong format") { options.event_format = "phoenix"; }
+        SECTION("fixed units") { options.event_energy_scale = 0.1; }
+    }
+    CHECK_THROWS_AS(web::stageRoot(options), nodehammer::Error);
+    CHECK(readAll(sidecar) == original);
+    CHECK(readAll(target.path() / "events.json") == eventMap);
+    checkNoScratch(target);
 }

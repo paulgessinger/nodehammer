@@ -89,6 +89,7 @@ void registerCmdGeoModelNative(CLI::App &app, const CliOptions &options,
 void registerCmdDD4hepNative(CLI::App &app, const CliOptions &options,
                              ir::ImporterRegistry &registry);
 void registerCmdUpgrade(CLI::App &app, const CliOptions &options);
+void registerCmdEvents(CLI::App &app, const CliOptions &options);
 
 // Native-only: packing mounts a `FilesystemProjectFs`, which the web build
 // does not have. Registered beside `viewer` for the same reason.

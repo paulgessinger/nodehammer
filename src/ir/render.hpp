@@ -141,6 +141,15 @@ struct Node {
     ExtrasMap extras;
 
     std::optional<WireLod> wireLod;
+
+    /// Zero-based preorder in the immutable input, before selection and cuts.
+    /// Expanded-only inputs and older NHRs may have no source correspondence.
+    std::optional<std::uint64_t> sourceOrdinal;
+    /// A merged mesh or a replacement hull represents a whole subtree.
+    bool mergedDescendants{};
+    /// Source placements contributing to a merge, local to this instance.
+    /// A replacement hull has no individually recoverable contributors.
+    std::vector<std::uint64_t> mergedOrdinals;
 };
 
 // ── Render scene ─────────────────────────────────────────────────────────────

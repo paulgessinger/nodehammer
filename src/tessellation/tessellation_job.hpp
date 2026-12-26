@@ -8,6 +8,7 @@
 namespace nodehammer::tessellation {
 
 struct OccurrenceOverrides;
+struct OccurrenceMapping;
 
 /// Cooperative, iterator-driven version of `TessellationPass::lower`. The
 /// pass walks reachable occurrences lazily (or accepts an already expanded tree); this lets the
@@ -32,8 +33,11 @@ class TessellationJob {
     void start(const config::NHConfig &config, const ir::expanded::Scene &scene);
 
     /// Traverse shared geometry directly; no expanded semantic tree is allocated.
+    /// To retain source placement identity for the viewer, pass the mapping
+    /// from preparation. Both optional inputs must outlive the job.
     void start(const config::NHConfig &config, const ir::semantic::Scene &scene,
-               const OccurrenceOverrides *overrides = nullptr);
+               const OccurrenceOverrides *overrides = nullptr,
+               const OccurrenceMapping *mapping = nullptr);
 
     /// Process pending semantic nodes for up to `budget_ns` of wall-clock
     /// time. The atomic unit is one outer-BFS iteration (one semantic

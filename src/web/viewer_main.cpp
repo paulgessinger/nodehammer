@@ -26,10 +26,12 @@
 #include <viewer/camera_json.hpp>
 #include <viewer/config.hpp>
 #include <viewer/web_embed_connection.hpp>
+#include <viewer/web_event_connection.hpp>
 
 #include <emscripten/fetch.h>
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -46,11 +48,31 @@ namespace {
 // sync with the readField calls below — the warnUnknownKeys check uses it
 // to flag silent typos in JSON keys (the boundary's main weakness vs. a
 // strongly-typed binding like embind).
-constexpr std::array<std::string_view, 19> kKnownOptionKeys = {
-    "title",     "width",      "height",     "vsync",          "cull",       "pauseWhenUnfocused",
-    "autoOrbit", "orbitSpeed", "angleCut",   "shaderAngleCut", "booleanCut", "cutStart",
-    "cutEnd",    "pbr",        "background", "archive",        "lock",       "camera",
+constexpr std::array<std::string_view, 24> kKnownOptionKeys = {
+    "title",
+    "width",
+    "height",
+    "vsync",
+    "cull",
+    "pauseWhenUnfocused",
+    "autoOrbit",
+    "orbitSpeed",
+    "angleCut",
+    "shaderAngleCut",
+    "booleanCut",
+    "cutStart",
+    "cutEnd",
+    "pbr",
+    "background",
+    "archive",
+    "lock",
+    "camera",
     "embed",
+    "liveEvents",
+    "publishedEvents",
+    "eventFormat",
+    "eventWorldScale",
+    "eventEnergyScale",
 };
 
 constexpr std::array<std::string_view, 7> kKnownCameraKeys = {
@@ -179,9 +201,20 @@ __attribute__((used)) int nh_viewer_start(const char *opts_json) {
     if (embed) {
         cfg.presentation = nodehammer::viewer::PresentationMode::Surface;
         cfg.connection = nodehammer::viewer::makeWebEmbedConnection();
+    } else if (readField(j, "liveEvents", cfg.live_events) && cfg.live_events) {
+        cfg.connection = nodehammer::viewer::makeWebEventConnection();
     }
 
     bool lock = true; // viewer-mode publications are content-locked by default
+    readField(j, "publishedEvents", cfg.published_events);
+    readField(j, "eventFormat", cfg.event_format);
+    cfg.event_world_scale_explicit = readField(j, "eventWorldScale", cfg.event_world_scale);
+    readField(j, "eventEnergyScale", cfg.event_energy_scale);
+    if (!std::isfinite(cfg.event_world_scale) || cfg.event_world_scale <= 0 ||
+        !std::isfinite(cfg.event_energy_scale) || cfg.event_energy_scale <= 0) {
+        std::fprintf(stderr, "viewer: invalid event scale\n");
+        return 1;
+    }
     readField(j, "archive", cfg.web_archive_url);
     readField(j, "lock", lock);
 
@@ -212,13 +245,13 @@ __attribute__((used)) int nh_viewer_start(const char *opts_json) {
             emscripten_fetch_close(f);
         };
         emscripten_fetch(&attr, cfg.web_archive_url.c_str());
-    } else if (cfg.presentation != nodehammer::viewer::PresentationMode::Surface) {
+    } else if (cfg.presentation != nodehammer::viewer::PresentationMode::Surface &&
+               !cfg.live_events && !cfg.published_events) {
         // Application mode (no sidecar-provided archive): the App keeps its
         // eagerly-allocated empty working set. Kick an async IndexedDB restore so a
         // previously-persisted project reappears; drops/picks otherwise accumulate
         // into the working set and App-side recognition picks the root keys.
-        // Embed mode never touches IDB — the host owns all state — so an
-        // archive-less embed simply stays empty.
+        // An archive-less embed or live session starts without a detector.
         application->restoreWebProjectFromIdb();
     }
 

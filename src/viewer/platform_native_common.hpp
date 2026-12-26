@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -14,6 +15,7 @@ namespace nodehammer::viewer::platform {
 class NativePickerState {
   public:
     void openFilePicker();
+    void openEventPicker(std::uint32_t request_id);
     void openFolderPicker();
     void openArchivePicker();
     void saveArchivePicker();
@@ -21,11 +23,13 @@ class NativePickerState {
 
   private:
     bool pending_file_picker_{false};
+    std::optional<std::uint32_t> pending_event_picker_;
     bool pending_folder_picker_{false};
     bool pending_archive_picker_{false};
     bool pending_save_archive_picker_{false};
 
     static void runFilePickerModal(App &app);
+    static void runEventPickerModal(App &app, std::uint32_t request_id);
     static void runFolderPickerModal(App &app);
     static void runArchivePickerModal(App &app);
     static void runSaveArchivePickerModal(App &app);

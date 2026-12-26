@@ -8,7 +8,9 @@
 #include <viewer/config.hpp>
 #include <viewer/event_source.hpp>
 #include <viewer/filesystem_project_fs.hpp>
+#include <viewer/viewer_connection.hpp>
 #include <viewer/watched_filesystem_project_fs.hpp>
+#include <web/event_server.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -85,6 +87,7 @@ enum class NativeMode { Open, Shot, Bench };
 struct WindowOptions {
     CLI::Option *eventFileOpt = nullptr;
     CLI::Option *eventEnergyScaleOpt = nullptr;
+    CLI::Option *eventWorldScaleOpt = nullptr;
     CLI::Option *cullModeOpt = nullptr;
     CLI::Option *pauseWhenUnfocusedOpt = nullptr;
     CLI::Option *autoOrbitOpt = nullptr;
@@ -116,27 +119,29 @@ WindowOptions addWindowOptions(CLI::App &sub,
                                const std::shared_ptr<std::string> &cullModeStr,
                                const std::shared_ptr<std::string> &backgroundStr) {
     WindowOptions win;
-    win.eventFileOpt =
-        sub.add_option("--event-file", cfg->event_file, "Native path to a JSON event file")
-            ->type_name("PATH");
+    win.eventFileOpt = sub.add_option("--event-file", cfg->event_file,
+                                      "Path to an NHE recording or JSON event file")
+                           ->type_name("PATH");
     sub.add_flag("--event-demo", cfg->event_demo, "Show synthetic ODD collisions and sensor hits")
         ->excludes(win.eventFileOpt);
     sub.add_option("--event-format", cfg->event_format, "Input event format")
-        ->check(CLI::IsMember({"phoenix", "edm4hep"}))
+        ->check(CLI::IsMember({"auto", "phoenix", "edm4hep", "nhe"}))
         ->capture_default_str()
+        ->needs(win.eventFileOpt);
+    sub.add_option("--event-index", cfg->event_index, "Zero-based event ordinal")
         ->needs(win.eventFileOpt);
     sub.add_option("--event-key", cfg->event_key, "Select an event by key (default: first)");
     win.eventEnergyScaleOpt = sub.add_option("--event-energy-scale", cfg->event_energy_scale,
                                              "GeV per Phoenix energy unit (use 0.001 for MeV)")
                                   ->capture_default_str()
                                   ->needs(win.eventFileOpt);
-    sub.add_flag("--event-full-azimuth", cfg->event_full_azimuth,
-                 "Keep the full event visible through a detector cutaway");
+    sub.add_flag("--event-full-azimuth,!--event-follow-cut", cfg->event_full_azimuth,
+                 "Keep the full event visible (default) or clip it to the detector cut");
     sub.add_flag("--event-outline-xray", cfg->event_outline_xray,
                  "Show event-linked detector outlines through material");
-    sub.add_option("--event-world-scale", cfg->event_world_scale,
-                   "Detector world units per mm (use 0.1 for ODD)")
-        ->capture_default_str();
+    win.eventWorldScaleOpt = sub.add_option("--event-world-scale", cfg->event_world_scale,
+                                            "Detector world units per mm (use 0.1 for ODD)")
+                                 ->capture_default_str();
     sub.add_option("--event-cut", cfg->event_cut, "Minimum absolute calorimeter cell energy")
         ->type_name("GEV")
         ->capture_default_str();
@@ -220,6 +225,13 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
 
     const auto openWin = addWindowOptions(*openSub, cfg, initialCamera, cameraYawDeg,
                                           cameraPitchDeg, cullModeStr, backgroundStr);
+    auto *eventPort = openSub
+                          ->add_option("--event-port", "Listen for blocking event POSTs on "
+                                                       "127.0.0.1 (0 picks a free port)")
+                          ->type_name("PORT")
+                          ->check(CLI::Range(0, 65535))
+                          ->excludes(openWin.eventFileOpt)
+                          ->excludes(openSub->get_option("--event-demo"));
     const auto shotWin = addWindowOptions(*shotSub, cfg, initialCamera, cameraYawDeg,
                                           cameraPitchDeg, cullModeStr, backgroundStr);
     const auto benchWin = addWindowOptions(*benchSub, cfg, initialCamera, cameraYawDeg,
@@ -262,7 +274,7 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
     // window option are resolved the same way whether a person is going to look
     // at the result or a file is.
     const auto runNative = [viewer, cfg, initialCamera, cameraYawDeg, cameraPitchDeg, cullModeStr,
-                            backgroundStr, screenshot,
+                            backgroundStr, screenshot, eventPort,
                             benchScale](NativeMode mode, const WindowOptions &win,
                                         const std::string &outPath) {
         // The only command that never had one. Every other `cmd_*.cpp` has run
@@ -353,12 +365,13 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
                 cfg->title = title;
             }
 
+            cfg->event_world_scale_explicit = win.eventWorldScaleOpt->count() > 0;
             const bool hasEvents = *win.eventFileOpt || cfg->event_demo;
             if (!hasEvents && !cfg->event_key.empty()) {
                 throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
                                         "--event-key requires --event-file or --event-demo"};
             }
-            if (*win.eventEnergyScaleOpt && cfg->event_format != "phoenix") {
+            if (*win.eventEnergyScaleOpt && cfg->event_format == "edm4hep") {
                 throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
                                         "--event-energy-scale applies only to Phoenix JSON"};
             }
@@ -395,7 +408,8 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
             }
 
             // An event-only session has no implicit detector project.
-            if (projectPath.empty() && inputPath.empty() && !hasEvents) {
+            cfg->live_events = eventPort->count() != 0;
+            if (projectPath.empty() && inputPath.empty() && !hasEvents && !cfg->live_events) {
                 std::error_code cwd_ec;
                 const auto cwd = std::filesystem::current_path(cwd_ec);
                 if (cwd_ec) {
@@ -406,14 +420,26 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
                 projectPath = cwd.string();
             }
 
-            nodehammer::viewer::App::Handle application(*cfg);
+            nodehammer::web::EventServer eventServer;
+            auto windowConfig = *cfg;
+            if (cfg->live_events) {
+                windowConfig.connection = std::make_shared<nodehammer::viewer::ViewerConnection>();
+                windowConfig.connection->setEventOptions(
+                    {.world_scale = cfg->event_world_scale, .cell_cut = cfg->event_cut});
+                eventServer =
+                    nodehammer::web::serveEvents(windowConfig.connection, eventPort->as<int>());
+                windowConfig.stop_event_server = [&eventServer] { eventServer.stop(); };
+                std::println(stderr, "viewer: listening for events at http://127.0.0.1:{}/event",
+                             eventServer.port());
+            }
+            nodehammer::viewer::App::Handle application(std::move(windowConfig));
             if (cfg->event_demo) {
                 application->setEvents(nodehammer::viewer::demoEvents());
             } else if (*win.eventFileOpt) {
-                const auto bytes = nodehammer::detail::file_io::readFile(cfg->event_file);
-                application->setEvents(nodehammer::viewer::loadEvents(
-                    {reinterpret_cast<const char *>(bytes.data()), bytes.size()}, cfg->event_format,
-                    cfg->event_energy_scale));
+                application->setEvents(nodehammer::viewer::openEventPath(
+                    cfg->event_file, cfg->event_format,
+                    *win.eventEnergyScaleOpt ? std::optional{cfg->event_energy_scale}
+                                             : std::nullopt));
             }
             if (mode == NativeMode::Shot) {
                 application->requestScreenshot(outPath, *screenshot);

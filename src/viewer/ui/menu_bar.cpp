@@ -74,12 +74,16 @@ void renderMenuBar(UiState &state, const ViewerUiContext &ctx, const UiActions &
         if (ImGui::MenuItem("Events", nullptr, &state.show_events)) {
             state.focus_events = state.show_events;
         }
+        if (ImGui::MenuItem("Geometry", nullptr, &state.show_geometry)) {
+            state.focus_geometry = state.show_geometry;
+        }
         ImGui::MenuItem("Status", nullptr, &state.show_status);
         ImGui::MenuItem("View Controls", nullptr, &state.show_view);
         ImGui::MenuItem("Debug", nullptr, &state.show_debug);
         ImGui::Separator();
         if (ImGui::MenuItem("Reset layout")) {
             state.show_project = true;
+            state.show_geometry = true;
             state.show_status = true;
             state.show_view = true;
             state.show_debug = true;
