@@ -48,7 +48,17 @@ struct DetectorElementKey {
 class CellId {
   public:
     CellId() = default;
-    CellId(std::uint64_t number) : value_(number) {}
+    template <std::integral T>
+        requires(!std::same_as<T, bool> && sizeof(T) <= sizeof(std::uint64_t))
+    CellId(T number) {
+        if constexpr (std::signed_integral<T>) {
+            if (number < 0) {
+                rejectNegative();
+            }
+        }
+        value_ = static_cast<std::uint64_t>(number);
+    }
+    CellId(std::nullptr_t) = delete;
     NH_API CellId(std::string_view text);
     template <std::convertible_to<std::string_view> T>
     CellId(const T &text) : CellId(std::string_view{text}) {}
@@ -72,6 +82,7 @@ class CellId {
     bool operator==(const CellId &) const = default;
 
   private:
+    [[noreturn]] static NH_API void rejectNegative();
     std::variant<std::monostate, std::uint64_t, std::string> value_;
 };
 

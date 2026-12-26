@@ -9,6 +9,11 @@
 
 namespace nodehammer {
 
+void CellId::rejectNegative() {
+    throw Error(codes::kFatalEventBuilder, "Cell and channel IDs must be nonnegative",
+                "EventBuilder");
+}
+
 CellId::CellId(std::string_view text) {
     if (!text.empty() && (text.size() == 1 || text.front() != '0')) {
         std::uint64_t number{};

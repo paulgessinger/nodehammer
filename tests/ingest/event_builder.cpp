@@ -16,6 +16,9 @@ static_assert(!std::is_copy_constructible_v<EventBuilder>);
 static_assert(std::is_nothrow_move_constructible_v<EventBuilder>);
 static_assert(std::is_copy_constructible_v<EventScene>);
 static_assert(!std::is_convertible_v<HitRef, TrackRef>);
+static_assert(!std::is_constructible_v<CellId, double>);
+static_assert(!std::is_constructible_v<CellId, bool>);
+static_assert(!std::is_constructible_v<CellId, std::nullptr_t>);
 
 void check(bool condition, const char *message) {
     if (!condition) {
@@ -238,6 +241,12 @@ void columns() {
     constexpr std::array<std::uint64_t, 2> ids{0, 18446744073709551615ULL};
     constexpr std::array shortColumn{1.0};
     check(hits.extend({}) == 0 && cells.extend({}) == 0, "empty input");
+    rejects([&] { hits.add({.position = Vec3{}, .channelId = -1}); });
+    rejects(
+        [&] { cells.add({.energy = 1.2, .cellId = std::numeric_limits<std::int64_t>::min()}); });
+    check(CellId{0}.number() == 0 && CellId{ids.back()}.number() == ids.back() &&
+              CellId{"-1"}.toString() == "-1",
+          "numeric ID boundaries and text labels");
     hits.add({.position = Vec3{}});
     cells.add({.energy = 1.2, .cellId = "0012"});
     rejects([&] { hits.extend({.position = positions, .time = shortColumn}); });

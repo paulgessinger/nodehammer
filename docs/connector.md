@@ -223,9 +223,10 @@ for each readout within the same collection. Source `channelId` and `cellId`
 columns are independent. A connector can reuse the same span for both IDs
 when their meaning agrees.
 
-Single-row inputs accept a `CellId` for `cellId` and `channelId`. Numeric
-inputs and canonical unsigned decimal strings use `std::uint64_t` in the
-scene. NHE stores [lossless ID deltas](event-record.md#integer-id-columns).
+Single-row inputs accept a `CellId` for `cellId` and `channelId`. Negative
+integers raise `NH1406`. The scene stores nonnegative integers and canonical
+unsigned decimal strings as `std::uint64_t`. NHE stores
+[lossless ID deltas](event-record.md#integer-id-columns).
 Zero is a valid ID. Omit the field for a missing ID.
 Text such as `"0007"` or `"unknown"` retains its original spelling for
 inspection and JSON export. The bulk API takes unsigned integers directly.
