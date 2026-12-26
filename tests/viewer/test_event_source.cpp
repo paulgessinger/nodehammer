@@ -322,7 +322,8 @@ TEST_CASE("Event source switches retain layer preferences but clear selection") 
     CHECK_FALSE(next.layers.front().visible);
     CHECK(next.layers.front().color == cells.color);
     CHECK(next.layers.front().energy_cut == 0.5f);
-    CHECK(next.layers.front().batches.at(0).instances.at(0).transform[3].x == Approx(180.));
+    const auto &tower = next.layers.front().batches.at(0).instances.at(0).transform;
+    CHECK((tower[3] - 0.5f * tower[2]).x == Approx(180.));
     CHECK(view.current.selection.has_value());
     CHECK(view.current.source.key() == "one");
     view.select(std::nullopt);

@@ -2,7 +2,16 @@
 -- Placement names are often ANON: use original paths and source materials.
 local apply_materials = use("materials.lua")
 return function(phase, detailed)
-  config { hoist_orphans = true, deduplicate_shapes = true }
+  config {
+    hoist_orphans = true, deduplicate_shapes = true,
+    -- First LAr envelope along a ray from the interaction point. These are
+    -- logical volume names in the uncut source, shared by both snapshots.
+    calorimeter_volumes = {
+      "LAr::Barrel::Presampler", "LAr::EMB::ECAM", "LAr::EMEC::Mother",
+      "LAr::HEC::LiquidArgon", "LAr::FCAL::Module1::Absorber",
+      "LAr::FCAL::Module2::Absorber", "LAr::FCAL::Module3::Absorber",
+    },
+  }
   export("gltf", { unit_scale = 0.001, bake_unit_scale = true }) -- GeoModel mm -> m
   export("obj", { unit_scale = 0.001 })
   defaults {

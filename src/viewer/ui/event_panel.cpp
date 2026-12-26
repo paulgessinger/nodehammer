@@ -1,5 +1,6 @@
 #include "event_panel.hpp"
 
+#include <viewer/calo_projection.hpp>
 #include <viewer/event_outlines.hpp>
 #include <viewer/event_source.hpp>
 #include <viewer/event_step.hpp>
@@ -8,6 +9,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <span>
@@ -161,28 +163,65 @@ template <class Mode> bool modeCombo(const char *label, Mode &mode, const char *
     return true;
 }
 
-void trackPaths(const EventRenderData &data, const UiActions &actions) {
-    const auto applied = data.field_z;
-    bool all_states = data.all_states;
-    const bool changed = ImGui::Checkbox("Curve through all states", &all_states);
+void xrayControl(Config &cfg, const UiActions &actions) {
+    constexpr std::array labels{"Off", "Selected", "All"};
+    // Keep an outline-only CLI session identifiable until the user picks a mode.
+    const char *preview = cfg.event_outline_xray
+                              ? "Outlines only"
+                              : labels.at(static_cast<std::size_t>(cfg.event_xray));
+    if (ImGui::BeginCombo("X-ray", preview)) {
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            const auto mode = static_cast<EventXray>(i);
+            const bool active = !cfg.event_outline_xray && cfg.event_xray == mode;
+            if (ImGui::Selectable(labels[i], active) && !active) {
+                cfg.event_outline_xray = false;
+                cfg.event_xray = mode;
+                actions.event_style_changed();
+            }
+            if (active) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
     ImGui::SetItemTooltip(
-        "By default, interpolate fitted states at accepted measurements when possible.\n"
-        "Enable to include material, hole and outlier states in the curve.");
-    // Keep the preview in the panel. Rebuilding the current event on every
-    // slider tick would repeatedly resample and upload all of its tracks.
+        "Show occluded portions dimly through detector material.\n"
+        "Selected includes the inspected object, linked hits or cells and their sensor outlines.\n"
+        "All includes every visible event collection. Visibility and cuts still apply.");
+}
+
+// Keep the preview in the panel. Rebuilding the current event on every
+// slider tick would repeatedly resample tracks and upload all instances.
+void stagedSlider(const char *id, float &value, float min, float max, const char *format,
+                  ImGuiSliderFlags flags = 0) {
     auto *storage = ImGui::GetStateStorage();
-    const auto key = ImGui::GetID("##pending_field");
-    float field = storage->GetFloat(key, applied);
+    const auto key = ImGui::GetID(id);
+    constexpr float idle = std::numeric_limits<float>::quiet_NaN();
+    float pending = storage->GetFloat(key, idle);
+    if (!std::isfinite(pending)) {
+        pending = value;
+    }
     ImGui::SetNextItemWidth(-1.f);
-    ImGui::SliderFloat("##field", &field, -20.f, 20.f, "Fallback Bz   %.2f T",
-                       ImGuiSliderFlags_AlwaysClamp);
-    const bool commit =
-        ImGui::IsItemDeactivatedAfterEdit() && std::isfinite(field) && field != applied;
-    storage->SetFloat(key, ImGui::IsItemActive() || commit ? field : applied);
+    ImGui::SliderFloat(id, &pending, min, max, format, flags | ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit() && std::isfinite(pending)) {
+        value = std::clamp(pending, min, max);
+    }
+    storage->SetFloat(key, ImGui::IsItemActive() ? pending : idle);
+}
+
+void trackPaths(const EventRenderData &data, const UiActions &actions) {
+    float field = data.field_z;
+    bool all_states = data.all_states;
+    const bool changed = ImGui::Checkbox("Include all track states", &all_states);
+    ImGui::SetItemTooltip(
+        "By default, curves and markers use accepted measurements on tracks with state flags.\n"
+        "Enable to include passive material, holes and outliers, and show reference markers.\n"
+        "Supplied trajectories stay unchanged. The inspector always lists every state.");
+    stagedSlider("##field", field, -20.f, 20.f, "Fallback Bz   %.2f T");
     ImGui::SetItemTooltip("Uniform field for tracks with only initial parameters.\n"
                           "Supplied paths and fitted states are unchanged.");
-    if (commit || changed) {
-        actions.event_paths_changed(commit ? field : applied, all_states);
+    if (field != data.field_z || changed) {
+        actions.event_paths_changed(field, all_states);
     }
 }
 
@@ -207,7 +246,7 @@ void hitAndTrackControls(EventRenderData &data, const UiActions &actions) {
     }
     if (tracks) {
         visibility_changed |= modeCombo("States", style.states, "All\0Selected track\0Hidden\0");
-        ImGui::SetItemTooltip("Show markers at fitted state positions.");
+        ImGui::SetItemTooltip("Choose which tracks show fitted state markers.");
         visibility_changed |= ImGui::Checkbox("Isolate selected track", &style.isolate_track);
         ImGui::SetItemTooltip("Select a track in the scene or a collection.\n"
                               "Clear the selection to see all tracks again.");
@@ -267,6 +306,64 @@ void hitAndTrackControls(EventRenderData &data, const UiActions &actions) {
     }
     if (tracks) {
         trackPaths(data, actions);
+    }
+}
+
+void towerScaleControls(const EventRenderData &data, CaloStyle &style) {
+    ImGui::PushItemWidth(-ImGui::CalcTextSize("Direction").x -
+                         ImGui::GetStyle().ItemInnerSpacing.x);
+    modeCombo("Quantity", style.quantity, "Energy\0Transverse energy\0");
+    ImGui::SetItemTooltip("Scale tower lengths by absolute energy or its transverse component.\n"
+                          "Cuts and the inspector always use the original energy.");
+    modeCombo("Scaling", style.scale, "Linear\0Square root\0Logarithmic\0Asinh\0");
+    ImGui::SetItemTooltip("Nonlinear scales use a fixed reference of 10 GeV across events.\n"
+                          "Asinh is nearly linear at low energies and compresses long towers.");
+    if (data.has_projected_towers) {
+        modeCombo("Direction", style.direction, "Outward\0Centered\0");
+        ImGui::SetItemTooltip(
+            "Start projected towers at the calorimeter surface or center them on it.\n"
+            "Supplied positions, explicit lengths and planar cell anchors stay unchanged.");
+    }
+    ImGui::PopItemWidth();
+    stagedSlider("##calo_scale", style.length_per_gev, 1.f, 300.f, "Scale   %.1f mm/GeV",
+                 ImGuiSliderFlags_Logarithmic);
+    ImGui::SetItemTooltip("Adjust the height scale. Ctrl-click to enter a value.");
+    stagedSlider("##calo_max", style.max_length, 10.f, 50000.f, "Max length   %.0f mm",
+                 ImGuiSliderFlags_Logarithmic);
+    ImGui::SetItemTooltip("Limit generated tower lengths. Ctrl-click to enter a value.");
+}
+
+void calorimeterControls(const EventRenderData &data, const UiActions &actions) {
+    const bool project = data.projection && (data.surface_towers || data.fallback_towers);
+    if ((!project && !data.has_scaled_towers) || !ImGui::CollapsingHeader("Calorimeter")) {
+        return;
+    }
+    auto style = data.calo;
+    if (project) {
+        ImGui::BeginDisabled(data.projection_mismatch);
+        ImGui::Checkbox("Use detector surfaces", &style.use_detector);
+        ImGui::SetItemTooltip(
+            "Place angular cells and clusters on the first marked surface.\n"
+            "Missing surfaces use the default barrel or endcap. Counts are before energy cuts.");
+        ImGui::EndDisabled();
+        if (data.projection_mismatch) {
+            ImGui::TextWrapped("Detector revision differs. Using default surfaces.");
+        } else if (data.calo.use_detector) {
+            ImGui::TextDisabled("%zu projected   %zu fallback", data.surface_towers,
+                                data.fallback_towers);
+            if (data.projection->truncated()) {
+                ImGui::TextWrapped("Projection limit reached. Mark fewer or simpler volumes.");
+            }
+        }
+    }
+    if (data.has_scaled_towers) {
+        towerScaleControls(data, style);
+    }
+    if (ImGui::SmallButton("Reset calorimeter")) {
+        style = {};
+    }
+    if (style != data.calo) {
+        actions.event_calo_changed(style);
     }
 }
 
@@ -512,6 +609,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     if (ImGui::Checkbox("Ignore detector cut", &ctx.cfg.event_full_azimuth)) {
         actions.event_style_changed();
     }
+    xrayControl(ctx.cfg, actions);
     if (ImGui::Checkbox("Dark background", &view.dark_background)) {
         actions.event_style_changed();
     }
@@ -532,12 +630,6 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
         if (ImGui::Checkbox("Sensor outlines", &view.show_outlines)) {
             actions.event_visibility_changed();
         }
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!view.show_outlines);
-        if (ImGui::Checkbox("X-ray", &ctx.cfg.event_outline_xray)) {
-            actions.event_style_changed();
-        }
-        ImGui::EndDisabled();
         if (!view.outline_note.empty()) {
             ImGui::TextWrapped("%s", view.outline_note.c_str());
         } else if (view.show_outlines) {
@@ -562,6 +654,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     }
     ImGui::TextDisabled("%u draws   %u instances", ctx.event_draws, ctx.event_instances);
     hitAndTrackControls(view.current, actions);
+    calorimeterControls(view.current, actions);
     selectionDetails(view, ctx, actions);
     ImGui::SeparatorText("Collections");
     if (!view.current.instance_count && !view.visible_outlines) {

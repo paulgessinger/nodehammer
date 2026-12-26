@@ -397,7 +397,7 @@ TEST_CASE("A rejected monitor sample keeps Stop available before another sample 
     CHECK_FALSE(session.step());
 }
 
-TEST_CASE("Track presentation survives rebuilds, navigation and predecoded live steps") {
+TEST_CASE("Event presentation survives rebuilds, navigation and predecoded live steps") {
     EventSession session;
     REQUIRE(session.open(session.request(), demoEvents(), 0, {}, upload));
     auto &view = session.view;
@@ -409,25 +409,35 @@ TEST_CASE("Track presentation survives rebuilds, navigation and predecoded live 
     view.select(EventSelection{2, 0});
     view.selectState(3);
     const auto pending = session.request();
-    const EventDisplayOptions options{.field_z = -1.f, .all_states = true};
+    const EventDisplayOptions options{
+        .field_z = -1.f,
+        .all_states = true,
+        .calo = {.quantity = CaloQuantity::TransverseEnergy, .max_length = 500.f}};
     const auto fail = [](const EventRenderData &) { throw std::runtime_error("upload failed"); };
     CHECK_THROWS(session.rebuild(options, fail));
     CHECK(view.current.field_z == 2.f);
+    CHECK(view.current.calo == CaloStyle{});
     session.rebuild(options, upload);
     CHECK(session.current(pending));
     CHECK(view.current.field_z == -1.f);
     CHECK(view.current.all_states);
+    CHECK(view.current.calo == options.calo);
     CHECK(view.current.selection == EventSelection{2, 0});
     REQUIRE(view.track_state);
     CHECK(view.track_state->index == 3);
     session.select(1, options, upload);
     CHECK_FALSE(view.current.selection);
+    CHECK(view.current.calo == options.calo);
     CHECK(view.current.style.isolate_track);
     auto step = std::make_shared<EventStep>("job", 1);
     REQUIRE(session.begin(step));
     auto source = hits();
-    REQUIRE(session.show({step, source, prepareEvent(source.read(0), options), options}, options,
-                         upload));
+    // The producer prepared its event before the last UI adjustment.
+    auto stale = options;
+    stale.calo = {};
+    REQUIRE(
+        session.show({step, source, prepareEvent(source.read(0), stale), stale}, options, upload));
+    CHECK(view.current.calo == options.calo);
     CHECK(view.current.style.track_color == TrackColor::Momentum);
     CHECK(view.current.style.min_hit_pixels == 5.f);
     CHECK(view.current.style.hits == EventVisibility::Selected);

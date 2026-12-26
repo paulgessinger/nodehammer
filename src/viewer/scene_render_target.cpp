@@ -4,7 +4,7 @@
 
 namespace nodehammer::viewer {
 
-void SceneRenderTarget::create(uint32_t w, uint32_t h, sg_pixel_format color_fmt,
+bool SceneRenderTarget::create(uint32_t w, uint32_t h, sg_pixel_format color_fmt,
                                sg_pixel_format depth_fmt, bool for_readback) {
     destroy();
 
@@ -38,6 +38,11 @@ void SceneRenderTarget::create(uint32_t w, uint32_t h, sg_pixel_format color_fmt
     ddesc.sample_count = 1;
     ddesc.label = "scene_depth";
     depth = sg_make_image(&ddesc);
+    if (sg_query_image_state(color) != SG_RESOURCESTATE_VALID ||
+        sg_query_image_state(depth) != SG_RESOURCESTATE_VALID) {
+        destroy();
+        return false;
+    }
 
     // Attachment views — bound by the scene pass.
     sg_view_desc cv_att_desc{};
@@ -62,6 +67,13 @@ void SceneRenderTarget::create(uint32_t w, uint32_t h, sg_pixel_format color_fmt
     dv_tex_desc.texture.image = depth;
     dv_tex_desc.label = "scene_depth_texture_view";
     depth_texture_view = sg_make_view(&dv_tex_desc);
+    if (sg_query_view_state(color_attachment_view) != SG_RESOURCESTATE_VALID ||
+        sg_query_view_state(depth_attachment_view) != SG_RESOURCESTATE_VALID ||
+        sg_query_view_state(color_texture_view) != SG_RESOURCESTATE_VALID ||
+        sg_query_view_state(depth_texture_view) != SG_RESOURCESTATE_VALID) {
+        destroy();
+        return false;
+    }
 
     sg_sampler_desc sdesc{};
     sdesc.min_filter = SG_FILTER_LINEAR;
@@ -84,6 +96,12 @@ void SceneRenderTarget::create(uint32_t w, uint32_t h, sg_pixel_format color_fmt
     dsdesc.wrap_w = SG_WRAP_CLAMP_TO_EDGE;
     dsdesc.label = "scene_target_depth_sampler";
     depth_sampler = sg_make_sampler(&dsdesc);
+    if (sg_query_sampler_state(sampler) != SG_RESOURCESTATE_VALID ||
+        sg_query_sampler_state(depth_sampler) != SG_RESOURCESTATE_VALID) {
+        destroy();
+        return false;
+    }
+    return true;
 }
 
 void SceneRenderTarget::destroy() {

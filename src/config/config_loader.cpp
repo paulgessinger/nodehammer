@@ -768,6 +768,21 @@ ConfigResult parseTable(const toml::table &tbl) {
     if (auto v = tbl["deduplicate_shapes"].value<bool>()) {
         cfg.deduplicateShapes = *v;
     }
+    if (const auto node = tbl[keys::kCalorimeterVolumes]; node) {
+        if (const auto *names = node.as_array()) {
+            for (const auto &item : *names) {
+                if (auto name = item.value<std::string>(); name && !name->empty()) {
+                    cfg.calorimeterVolumes.push_back(std::move(*name));
+                } else {
+                    diags.error(codes::kErrConfigParse,
+                                "calorimeter_volumes must contain nonempty strings", "<top-level>");
+                }
+            }
+        } else {
+            diags.error(codes::kErrConfigParse, "calorimeter_volumes must be an array",
+                        "<top-level>");
+        }
+    }
     if (const auto *exportTbl = tbl["export"].as_table()) {
         // ── Table-driven export config ───────────────────────────────────────
         // Which key each format accepts now lives in config_keys.hpp

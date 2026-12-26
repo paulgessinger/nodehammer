@@ -52,6 +52,7 @@ belong to the most recent `[[rules]]`.
 |---|---|
 | `hoist_orphans` | Default false. True reparents kept descendants of dropped nodes to the nearest kept ancestor (or root), preserving world placement. The root stays. |
 | `deduplicate_shapes` | Default true. Deduplicates identical shape definitions. |
+| `calorimeter_volumes` | Optional list of exact logical volume names for angular cell and cluster projection, e.g. `["EMBarrel", "EMEndcap"]`. The viewer uses the first intersection in the uncut source. Uncovered rays use the nominal barrel or endcaps. |
 | `[[selection_rules]]` | Exactly one `keep_if` or `drop_if`, plus optional `scope` (a path glob pre-filter). |
 | `[[rules]]` | Optional `match`, `material`, `geometry`, `tessellation`, and `extras`. Omitted `match` matches every node. These rules do not select nodes. |
 | `[defaults.tessellation]` | Fallback per field, below every matching rule. |

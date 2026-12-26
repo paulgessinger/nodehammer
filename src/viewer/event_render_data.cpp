@@ -1,3 +1,4 @@
+#include <viewer/calo_projection.hpp>
 #include <viewer/event_render_data.hpp>
 #include <viewer/event_track_path.hpp>
 
@@ -47,19 +48,58 @@ glm::dmat3 basis(Point n) {
     return {{y * y + n.z * x * x, xy, -n.x}, {xy, x * x + n.z * y * y, -n.y}, n};
 }
 
-// The detector envelope is a display convention for angular data only.
-Point project(Point n, const CaloDisplay &display, const EventDisplayOptions &opt) {
+double nominalDistance(Point n, const EventDisplayOptions &opt) {
+    const double r = std::hypot(n.x, n.y);
+    const double barrel = r > 0. ? opt.barrel_radius / r : std::numeric_limits<double>::infinity();
+    const double endcap =
+        n.z != 0. ? opt.endcap_z / std::abs(n.z) : std::numeric_limits<double>::infinity();
+    return std::min(barrel, endcap);
+}
+
+// A producer's placement takes precedence. A missing surface only affects
+// this ray, which still gets a tower on the nominal barrel or endcap.
+Point project(Point n, const CaloDisplay &display, const EventDisplayOptions &opt,
+              EventRenderData &data) {
     if (display.z && n.z != 0.) {
         return n * (*display.z / n.z);
     }
     if (display.radius) {
         return n * *display.radius;
     }
-    const double r = std::hypot(n.x, n.y);
-    const double barrel = r > 0. ? opt.barrel_radius / r : std::numeric_limits<double>::infinity();
-    const double endcap =
-        n.z != 0. ? opt.endcap_z / std::abs(n.z) : std::numeric_limits<double>::infinity();
-    return n * std::min(barrel, endcap);
+    if (opt.projection && opt.calo.use_detector && !data.projection_mismatch) {
+        const auto depth = opt.projection->distance(n);
+        if (depth && *depth > 0. && *depth < 1.e18) {
+            ++data.surface_towers;
+            return n * (*depth / opt.world_scale);
+        }
+    }
+    ++data.fallback_towers;
+    return n * nominalDistance(n, opt);
+}
+
+// A fixed reference energy keeps lengths comparable across events. Both
+// asinh and log1p approach the linear scale at low energy.
+double towerLength(const CaloStyle &style, double energy, Point ray, double side) {
+    constexpr double reference = 10.; // GeV
+    double x = std::abs(energy) / reference;
+    if (style.quantity == CaloQuantity::TransverseEnergy) {
+        x *= std::hypot(ray.x, ray.y);
+    }
+    switch (style.scale) {
+    case CaloScale::Linear:
+        break;
+    case CaloScale::SquareRoot:
+        x = std::sqrt(x);
+        break;
+    case CaloScale::Logarithmic:
+        x = std::log1p(x);
+        break;
+    case CaloScale::Asinh:
+        x = std::asinh(x);
+        break;
+    }
+    const double length = reference * style.length_per_gev * x;
+    return std::min<double>(style.max_length, std::max(side, length));
 }
 
 TrackDisplay trackDisplay(const EventTrack &track, TrackPathKind path) {
@@ -193,12 +233,18 @@ struct Builder {
         if (track.trajectory.size() == 1) {
             mark(track.trajectory.front(), false);
         }
-        if (const auto *p = std::get_if<TrackParameters>(&track.reference)) {
-            mark(p->position, has_path);
+        const bool measurements = measurementStatesOnly(track, opt.all_states);
+        if (!measurements) {
+            if (const auto *p = std::get_if<TrackParameters>(&track.reference)) {
+                mark(p->position, has_path);
+            }
         }
         if (track.states) {
             for (const auto &state : *track.states) {
-                if (auto *p = std::get_if<TrackParameters>(&state.parameters)) {
+                if (measurements && !acceptedMeasurement(state.flags)) {
+                    continue;
+                }
+                if (const auto *p = std::get_if<TrackParameters>(&state.parameters)) {
                     mark(p->position, has_path);
                 }
             }
@@ -209,17 +255,30 @@ struct Builder {
         if (!t.position && !t.direction.phi) {
             return;
         }
-        Point axis = t.direction.phi ? direction(t.direction) : unit(point(*t.position));
-        const Point anchor = t.position ? point(*t.position) : project(axis, t.display, opt);
+        const Point ray = t.direction.phi ? direction(t.direction) : unit(point(*t.position));
+        Point center = t.position ? point(*t.position) : project(ray, t.display, opt, data);
+        Point axis = ray;
         if constexpr (std::is_same_v<T, EventCaloCluster>) {
             if (t.intrinsicTheta && t.intrinsicPhi) {
                 axis = direction({.phi = t.intrinsicPhi, .theta = t.intrinsicTheta});
             }
         }
         const double side = t.display.side.value_or(default_side);
-        const double length =
-            t.display.length.value_or(std::max(side, std::abs(t.energy) * opt.length_per_gev));
-        add(EventShape::Box, anchor, {side, side, length}, basis(axis), t.energy);
+        if (t.display.length) {
+            add(EventShape::Box, center, {side, side, *t.display.length}, basis(axis), t.energy);
+            return;
+        }
+        data.has_scaled_towers = true;
+        data.has_projected_towers |= !t.position;
+        const double length = towerLength(opt.calo, t.energy, ray, side);
+        // Grow from a projected surface, but preserve measured centroids.
+        if (!t.position && opt.calo.direction == CaloDirection::Outward) {
+            if (glm::dot(axis, center) < 0.) {
+                axis = -axis;
+            }
+            center += axis * (0.5 * length);
+        }
+        add(EventShape::Box, center, {side, side, length}, basis(axis), t.energy);
     }
 
     void draw(const EventCaloDeposit &t) {
@@ -242,7 +301,7 @@ struct Builder {
         const Point origin{jet.originX.value_or(0.), jet.originY.value_or(0.),
                            jet.originZ.value_or(0.)};
         const auto axis = direction(jet.direction);
-        const double length = glm::length(project(axis, {}, opt)) * 0.85;
+        const double length = nominalDistance(axis, opt) * 0.85;
         add(EventShape::Cone, origin + axis * (0.5 * length),
             {0.18 * length, 0.18 * length, length}, basis(axis), jet.energy.value_or(0.));
     }
@@ -285,12 +344,13 @@ struct Builder {
             };
             if constexpr (std::is_same_v<C, EventCaloPlane>) {
                 const auto axes = basis(unit(point(item.normal)));
+                data.has_scaled_towers |= !item.cells.empty();
                 append(item.cells, [&](const auto &cell) {
                     const double side = cell.cellSize;
-                    const double length =
-                        std::max(side, std::abs(cell.energy) * opt.length_per_gev);
-                    const Point center = axes * Point{cell.position[0], cell.position[1],
-                                                      item.distance + 0.5 * length};
+                    const Point base =
+                        axes * Point{cell.position[0], cell.position[1], item.distance};
+                    const double length = towerLength(opt.calo, cell.energy, unit(base), side);
+                    const Point center = base + axes[2] * (0.5 * length);
                     add(EventShape::Box, center, {side, side, length}, axes, cell.energy);
                 });
             } else {
@@ -348,9 +408,10 @@ EventRenderData prepareEvent(const EventScene &event, const EventDisplayOptions 
     if (!event.valid()) {
         throw std::invalid_argument("Cannot prepare an empty event handle");
     }
-    for (const auto scale : {options.world_scale, options.barrel_radius, options.endcap_z,
-                             options.hit_diameter, options.track_diameter, options.vertex_diameter,
-                             options.cell_side, options.cluster_side, options.length_per_gev}) {
+    for (const auto scale :
+         {options.world_scale, options.barrel_radius, options.endcap_z, options.hit_diameter,
+          options.track_diameter, options.vertex_diameter, options.cell_side, options.cluster_side,
+          options.calo.length_per_gev, options.calo.max_length}) {
         if (!(scale > 0.f) || !std::isfinite(scale)) {
             throw std::invalid_argument("Event display scales must be finite and positive");
         }
@@ -365,6 +426,10 @@ EventRenderData prepareEvent(const EventScene &event, const EventDisplayOptions 
     builder.data.world_scale = options.world_scale;
     builder.data.field_z = options.field_z;
     builder.data.all_states = options.all_states;
+    builder.data.calo = options.calo;
+    builder.data.projection = options.projection;
+    builder.data.projection_mismatch =
+        options.projection && !options.projection->matches(event.detectorRevision());
     builder.data.source = event;
     const auto &src = nodehammer::detail::EventAccess::get(event);
     builder.collections(src.hits, EventKind::Hit, {0.2f, 0.95f, 1.f});

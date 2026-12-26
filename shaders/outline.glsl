@@ -98,7 +98,7 @@ void main() {
 @fs outline_fs
 layout(binding=1) uniform fs_params {
     vec4 cut_start; // xy = start direction, z = enabled, w = span > pi
-    vec4 cut_end;
+    vec4 cut_end;   // xy = end direction, z = minimum stroke coverage
 };
 
 in vec2 v_world_xy;
@@ -121,7 +121,7 @@ void main() {
     vec2 pixel = v_line.xy / v_line.w;
     pixel.x -= clamp(pixel.x, 0.0, v_line.z);
     float coverage = clamp(v_style.x + 0.5 - length(pixel), 0.0, 1.0);
-    if (coverage <= 0.0) {
+    if (coverage <= cut_end.z) {
         discard;
     }
     vec3 color = mix(vec3(0.01, 1.6, 1.25), vec3(2.5, 0.65, 0.015), v_style.y);

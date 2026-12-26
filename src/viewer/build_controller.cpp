@@ -1,6 +1,7 @@
 #include "build_controller.hpp"
 
 #include <diagnostics.hpp>
+#include <viewer/calo_projection.hpp>
 
 #include <chrono>
 #include <cstdio>
@@ -38,6 +39,7 @@ void BuildController::setRootKeys(std::string config_key, std::string geometry_k
 
 void BuildController::reset() {
     resident_ = {};
+    projection_.reset();
     pending_ = {};
     root_config_key_.clear();
     root_geometry_key_.clear();
@@ -148,6 +150,19 @@ void BuildController::finishBuild(const AngleCut &cut, const BuildSessionInputs 
                     cb_.on_cut_scene_ready(std::move(built.scene));
                 }
             } else {
+                // Material, selection and tessellation edits do not affect
+                // the uncut source. Reuse its surfaces and projected events.
+                if (!resident_.scene || resident_.geometry_hash != pending_.geometry_hash ||
+                    resident_.config->calorimeterVolumes != pending_.config->calorimeterVolumes) {
+                    projection_.reset();
+                    try {
+                        projection_ = CaloProjection::build(*pending_.scene,
+                                                            pending_.config->calorimeterVolumes);
+                    } catch (const std::exception &projection_error) {
+                        std::println(stderr, "viewer: using default calorimeter surfaces: {}",
+                                     projection_error.what());
+                    }
+                }
                 resident_ = std::move(pending_);
                 if (cb_.on_base_scene_ready) {
                     cb_.on_base_scene_ready(std::move(built.scene));

@@ -4,11 +4,14 @@
 
 #include <cstddef>
 #include <glm/glm.hpp>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace nodehammer::viewer {
+
+class CaloProjection;
 
 // Canonical solids occupy [-0.5, 0.5] along each local axis. The cylinder
 // and cone run along +Z, with the cone tip at the negative end.
@@ -16,6 +19,21 @@ enum class EventShape { Box, Sphere, Cylinder, Cone };
 enum class EventVisibility { All, Selected, Hidden };
 enum class TrackColor { Collection, Charge, Momentum };
 enum class TrackPathKind;
+
+// Changing tower dimensions requires rebuilding the event instances.
+enum class CaloQuantity { Energy, TransverseEnergy };
+enum class CaloScale { Linear, SquareRoot, Logarithmic, Asinh };
+enum class CaloDirection { Outward, Centered };
+
+struct CaloStyle {
+    CaloQuantity quantity{CaloQuantity::Energy};
+    CaloScale scale{CaloScale::Asinh};
+    CaloDirection direction{CaloDirection::Outward};
+    float length_per_gev{30.f};
+    float max_length{1800.f}; // mm
+    bool use_detector{true};
+    bool operator==(const CaloStyle &) const = default;
+};
 
 // Live controls. These require neither a new event nor a GPU re-upload.
 struct EventStyle {
@@ -96,10 +114,16 @@ struct EventRenderData {
     glm::vec3 min{}, max{};
     std::size_t instance_count{};
     bool has_elements{};
+    bool has_scaled_towers{};
+    bool has_projected_towers{};
     EventStyle style{};
     float world_scale{1.f};
     float field_z{2.f};
     bool all_states{};
+    CaloStyle calo{};
+    std::shared_ptr<const CaloProjection> projection;
+    std::size_t surface_towers{}, fallback_towers{};
+    bool projection_mismatch{};
 
     [[nodiscard]] EventBatchStyle batchStyle(std::size_t layer, const EventBatch &batch) const;
     [[nodiscard]] EventVisibility rowVisibility(std::size_t layer) const;
@@ -115,10 +139,11 @@ struct EventDisplayOptions {
     float vertex_diameter{39.6f};
     float cell_side{40.f};
     float cluster_side{95.f};
-    float length_per_gev{30.f};
     float cell_cut{};
     float field_z{2.f}; // uniform axial field in tesla, initial-only display paths
     bool all_states{};
+    CaloStyle calo{};
+    std::shared_ptr<const CaloProjection> projection{};
     bool operator==(const EventDisplayOptions &) const = default;
 };
 

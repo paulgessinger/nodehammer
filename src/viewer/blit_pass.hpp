@@ -4,6 +4,8 @@
 
 namespace nodehammer::viewer {
 
+struct SceneRenderTarget;
+
 /// Fullscreen 1:1 blit of a color texture into the currently-bound pass (the
 /// swapchain). Backs the "pause when static" present-cache path: a full frame
 /// renders the composite + ImGui into a persistent offscreen target, then this
@@ -13,9 +15,8 @@ namespace nodehammer::viewer {
 /// flip-model back buffer (which read as the perf plot jumping backward).
 ///
 /// Owns its shader, pipeline, a static fullscreen-triangle VBO, and a NEAREST
-/// sampler so the copy is exact at a 1:1 pixel mapping. The pipeline targets the
-/// swapchain's default color/depth format + sample count (like CompositePass),
-/// so it must only be drawn inside a swapchain pass.
+/// sampler so the copy is exact at a 1:1 pixel mapping. A separate lazy
+/// pipeline blends the X-ray target into the scene before compositing.
 class BlitPass {
   public:
     BlitPass();
@@ -34,11 +35,18 @@ class BlitPass {
     /// currently-bound swapchain pass.
     void draw(sg_view src_view);
 
+    /// Blend the nearest eligible event fragment where detector depth hides it.
+    /// Must precede ordinary event draws in the matching scene target.
+    void drawXray(const SceneRenderTarget &src);
+
   private:
     sg_shader shader_{};
     sg_pipeline pipeline_{};
     sg_buffer vbuf_{};
     sg_sampler sampler_{};
+    sg_shader xray_shader_{};
+    sg_pipeline xray_pipeline_{};
+    sg_pixel_format xray_format_{SG_PIXELFORMAT_NONE};
     bool initialized_{false};
 };
 

@@ -15,6 +15,91 @@ detector cut** to apply the same cut to event objects, sensor outlines and
 picking. Native `open`, `shot` and `bench` accept `--event-follow-cut` for
 this behavior. `--event-full-azimuth` explicitly selects the default.
 
+## See events through the detector
+
+Use **Events > X-ray** to reveal the parts of an event hidden behind detector
+material. Occluded portions appear dimmer. You can use X-ray with **Sensor
+outlines** turned off or with events that have no sensor links.
+
+- **Off** (default) lets the detector obscure event objects and outlines.
+- **Selected** reveals the selected object and its visible sensor outlines.
+  Selecting a track also reveals its linked hits. Selecting a cluster reveals
+  its linked calorimeter cells. With no selection, this works like **Off**.
+- **All** reveals every visible event collection and any enabled sensor outlines.
+
+X-ray respects visibility, opacity, energy thresholds and event clipping.
+Where several event objects overlap behind the detector, you see the
+nearest one eligible for the chosen mode. Use **Selected** to follow a
+track behind a cluster.
+
+Native `open`, `shot` and `bench` accept `--event-xray off`, `--event-xray selected`
+or `--event-xray all`. For a scripted capture without a selection, use
+`--event-xray all`.
+
+## Adjust calorimeter towers
+
+Open **Events > Calorimeter** when cells or clusters have energy-dependent
+lengths. The same scale applies across events. Changing it keeps the camera,
+selection and energy cuts. The inspector always reports the signed source
+energy, and cuts always use its absolute value.
+
+- **Quantity** uses either the magnitude of the energy or its transverse
+  component, `|E| sin(θ)`. The angle is the direction from the interaction
+  point to the deposit, independent of any shower orientation.
+- **Scaling** defaults to **Asinh**. Small deposits have nearly linear
+  lengths and large deposits are compressed. With `x = quantity / 10 GeV`,
+  choose `x`, `sqrt(x)`, `log(1 + x)` or `asinh(x)`. The viewer multiplies
+  the result by 10 GeV and **Scale** (default 30 mm/GeV).
+- **Max length** defaults to 1,800 mm. Each tower is at least as long as
+  its width unless the maximum is smaller. Drag either slider and release
+  to apply, or Ctrl-click to type a value.
+- **Direction** appears for projected towers. **Outward** starts them
+  at the projected surface. **Centered** places their midpoint there.
+  Measured centroids stay centered, planar cells start at their plane,
+  and explicit lengths and irregular cell geometry remain unchanged.
+
+For example, a 1,201 GeV cluster at η = 4.17 draws a 1.64 m tower with
+the defaults. Switching to transverse energy shortens it to about 0.61 m.
+These lengths encode energy for display and do not measure shower depth.
+
+## Project towers onto detector surfaces
+
+For cells and clusters given only by angles, the viewer casts a ray from
+the interaction point and places the tower at the first marked detector
+surface it meets. Hiding a branch, cutting a wedge or switching between
+simple and detailed rendering leaves these positions unchanged. The viewer
+uses the original detector geometry, including placements omitted by the
+display rules.
+
+Mark envelope volumes by their exact, case-sensitive logical volume names
+in the detector configuration. For example, a Lua configuration can include
+
+```lua
+config { calorimeter_volumes = { "EMBarrel", "EMEndcap" } }
+```
+
+In TOML, set `calorimeter_volumes = ["EMBarrel", "EMEndcap"]` at the top
+level. The [ATLAS configuration](../fixtures/configs/lua/atlas/shared/scene.lua)
+marks seven liquid-argon volumes. Projection estimates the front of the
+calorimeter. It cannot identify a readout channel or the sampling layer
+that measured the energy. Explicit positions, `display.radius` and
+`display.z` take precedence. Planar and irregular cells keep their geometry.
+
+**Events > Calorimeter > Use detector surfaces** is on by default for
+configured detectors. Switch it off to compare with the nominal barrel
+(radius 1,800 mm) and endcaps (|z| = 3,600 mm). Each ray that misses all
+marked volumes uses this same fallback independently. With no markings,
+no matching names or a conflicting event detector revision, all angular
+towers use the nominal surfaces. The projected and fallback counts include
+cells and clusters before energy cuts. Projection preserves signed energies,
+selection and cuts.
+
+Choose a few large envelopes. The viewer uses exact radial profiles for
+coaxial, full-circle tubes, cones and polycones, and tests other shapes
+against triangulated surfaces. It limits projection to 4,096 marked
+placements and 262,144 triangles. If the panel reports a limit, simplify
+the list. Uncovered directions still use the nominal surfaces.
+
 ## Reproduce the ODD cutaway
 
 From the repository root, with the built executable on your path, run
@@ -35,7 +120,7 @@ default scale is 1 for detectors in millimetres.
 
 ## Inspect and hide detector parts
 
-Open the full ODD geometry to try the calorimeter controls.
+Open the full ODD geometry to try hiding parts of the detector.
 
 ```bash
 nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd.toml open
@@ -82,8 +167,9 @@ for the selected hit, cell or track state if it is in the current build.
 
 With the bundled `odd.nhb.zst` loaded, choose **Load ODD demo**, select
 `demo/sensors`, choose **cm** and click **Frame event**. Hide **Detector**
-for a clear view of the five outlines or enable **X-ray** to see them through
-material. This command opens a cutaway with the event visible in the gap.
+for a clear view of the five outlines or set **X-ray** to **All** to see
+them through material. This command opens a cutaway with the event visible
+in the gap.
 
 ```bash
 nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml open \
@@ -102,9 +188,10 @@ link. Hide either hit collection to remove its outlines. Switch to `demo/1`
 to clear the outlines and select **Frame event** to see the full collision.
 
 **Sensor outlines** uses the original placements even when detector meshes
-are merged. Outlines normally respect depth and event clipping. **X-ray**
-(`--event-outline-xray`) disables depth testing for outlines only. Click a
-hit or select an event row to highlight a sensor. To pick the sensor itself,
+are merged. For compatibility, `--event-outline-xray` still reveals only
+outlines and cannot be combined with `--event-xray`. The X-ray control shows
+**Outlines only** until you choose a mode. Click a hit or select an event
+row to highlight a sensor. To pick the sensor itself,
 show **Detector** and choose **Sensitive** in [Geometry](#inspect-and-hide-detector-parts).
 
 The readout IDs are synthetic and live in memory. The example checks the
@@ -300,10 +387,11 @@ event units. It also previews attributes, track states and linked cells with
 weights when available. A missing momentum stays absent.
 
 In **Auto** mode, picking uses the nearest event surface along the camera ray.
-It respects collection visibility, energy cuts and event clipping. You can pick through
-detector material. Hide the detector or use a cutaway to see an obscured
-highlight. Curved shapes use analytic intersections, so clicks next to a
-faceted edge can differ slightly from the rendered silhouette.
+It respects collection visibility, energy cuts and event clipping. You can
+pick through detector material. Use [X-ray](#see-events-through-the-detector)
+in **Selected** mode to see an obscured highlight. Curved shapes use analytic
+intersections, so clicks next to a faceted edge can differ slightly from the
+rendered silhouette.
 
 Click empty space or **Clear selection** to deselect. Hiding the selected
 collection, filtering out the row or changing events also clears selection.
@@ -320,8 +408,15 @@ Clear the selection to restore the other tracks.
 - **Hits** can show all hits, only linked hits or the inspected hit, or no
   hits. Collection visibility still applies. **Sensor outlines** is separate.
 - **States** defaults to **Selected track**. Choose **All** to compare
-  estimates or **Hidden** to remove the markers. A track without a drawable
-  path retains its point markers by default so you can pick it.
+  tracks or **Hidden** to remove the markers. By default, a lone accepted
+  measurement remains pickable even when there is no curve.
+- By default, curves and markers use fitted positions at accepted measurements.
+  A measurement can also be a material crossing. **Include all track states**
+  adds passive crossings, holes and outliers to the curve and markers, and
+  shows reference markers. The inspector always lists the original states
+  in order. Tracks without flags on their global estimates keep all positions.
+  If a flagged track has no accepted position or supplied trajectory, select
+  it from the collection list and enable **Include all track states**.
 - **Size**, **Minimum** and **Opacity** control hits and tracks independently.
   Point hits start at 2.5 mm diameter with a 3 px minimum. Track lines start
   at 1 mm with a 1.5 px minimum. Set a minimum to zero for pure world sizing.
@@ -337,10 +432,8 @@ The viewer uses the following order and leaves the recording unchanged.
 1. Follow a supplied trajectory of at least two points exactly.
 2. With two or more distinct global fitted positions, interpolate in state
    order with cubic Hermite segments. Momentum or direction gives the tangent.
-   Missing tangents follow the chord. When possible, use fitted states at
-   accepted measurements. **Curve through all states** also includes material
-   crossings, outliers and holes with global estimates. You can always inspect
-   the original states, even when they lie off the displayed curve.
+   Missing tangents follow the chord. Only states included by the display
+   settings contribute to the curve.
 3. For an isolated global initial estimate, **Fallback Bz** specifies an
    approximate uniform axial field in tesla. The default is +2 T. A bend
    requires charge and vector momentum. Neutral particles and zero-field

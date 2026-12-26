@@ -383,6 +383,33 @@ struct MemoryFiles {
 
 } // namespace
 
+TEST_CASE("evalLuaConfig: imported calorimeter volumes survive flattening", "[config][lua]") {
+    MemoryFiles project;
+    project.put("proj/volumes.lua", R"(return {"LAr::EMB::ECAM", "Forward Module"})");
+    project.put("proj/base.lua", R"(config { calorimeter_volumes = use("volumes.lua") })");
+    const auto r = evalLuaConfig(R"LUA(
+        include("base.lua")
+        config { calorimeter_volumes = {"Another::Volume"} }
+    )LUA",
+                                 "proj/scene.lua", project.fetcher());
+    REQUIRE(r.diags.empty());
+    CHECK(r.config.calorimeterVolumes ==
+          std::vector<std::string>{"LAr::EMB::ECAM", "Forward Module", "Another::Volume"});
+    const auto flat = ConfigLoader::collectFromString(configToToml(r.config));
+    REQUIRE(flat.diags.empty());
+    CHECK(flat.config.calorimeterVolumes == r.config.calorimeterVolumes);
+}
+
+TEST_CASE("evalLuaConfig: calorimeter volumes require a sequence of nonempty names",
+          "[config][lua]") {
+    for (const auto *value :
+         {R"("EMB")", R"({"EMB", 2})", R"({""})", R"({foo="EMB"})", R"({[2]="EMB"})"}) {
+        CAPTURE(value);
+        CHECK(
+            eval(std::string{"config { calorimeter_volumes = "} + value + " }").diags.hasErrors());
+    }
+}
+
 TEST_CASE("evalLuaConfig: includes resolve through a fetcher with no filesystem", "[config][lua]") {
     MemoryFiles project;
     project.put("proj/materials.lua", R"LUA(

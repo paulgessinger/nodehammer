@@ -90,8 +90,8 @@ void OutlineRenderer::setInstances(std::span<const OutlineInstance> instances) {
     if (instances.size() > std::numeric_limits<int>::max() / sizeof(glm::mat4)) {
         throw std::runtime_error("Outline instances exceed GPU buffer limits");
     }
-    // Draw selected elements last so they stay legible even through other
-    // outlines in X-ray mode. Store selection in the affine matrix's last w.
+    // Pack selected elements last for the selected-only X-ray pass and to
+    // keep them legible in overlays. Store selection in the matrix's last w.
     std::map<std::pair<bool, std::size_t>, std::vector<glm::mat4>> groups;
     for (const auto &instance : instances) {
         if (meshes_.at(instance.mesh).vertex_count != 0) {
@@ -100,9 +100,13 @@ void OutlineRenderer::setInstances(std::span<const OutlineInstance> instances) {
         }
     }
     std::vector<Draw> draws;
+    std::size_t selected_draws = 0;
     std::vector<glm::mat4> packed;
     packed.reserve(instances.size());
     for (const auto &[key, group] : groups) {
+        if (key.first) {
+            ++selected_draws;
+        }
         draws.push_back({meshes_.at(key.second),
                          static_cast<int>(packed.size() * sizeof(glm::mat4)),
                          static_cast<int>(group.size())});
@@ -112,11 +116,14 @@ void OutlineRenderer::setInstances(std::span<const OutlineInstance> instances) {
     destroy(instances_);
     instances_ = buffer;
     draws_ = std::move(draws);
+    selected_draws_ = selected_draws;
 }
 
-void OutlineRenderer::ensurePipeline(sg_pixel_format color_format, bool xray) {
-    if (pipeline_.id != SG_INVALID_ID && color_format == color_format_ && xray == xray_) {
-        return;
+sg_pipeline OutlineRenderer::ensurePipeline(sg_pixel_format color_format, Pass pass) {
+    // The X-ray and scene targets may use different color formats.
+    auto &cached = pipelines_.at(static_cast<std::size_t>(pass));
+    if (cached.handle.id != SG_INVALID_ID && color_format == cached.color_format) {
+        return cached.handle;
     }
     if (shader_.id == SG_INVALID_ID) {
         shader_ = sg_make_shader(outline_outline_shader_desc(sg_query_backend()));
@@ -150,21 +157,24 @@ void OutlineRenderer::ensurePipeline(sg_pixel_format color_format, bool xray) {
         attr.format = SG_VERTEXFORMAT_FLOAT4;
         attr.offset = static_cast<int>(i * sizeof(glm::vec4));
     }
-    // The composite pass identifies sky by clear depth, so even an outline
-    // extending beyond a detector surface needs to write depth.
+    // Scene compositing uses depth to identify the sky. The X-ray pass
+    // needs the nearest event depth to compare with the detector.
     desc.depth.write_enabled = true;
-    desc.depth.compare = xray             ? SG_COMPAREFUNC_ALWAYS
-                         : useReversedZ() ? SG_COMPAREFUNC_GREATER_EQUAL
-                                          : SG_COMPAREFUNC_LESS_EQUAL;
+    desc.depth.compare = pass == Pass::Overlay ? SG_COMPAREFUNC_ALWAYS
+                         : useReversedZ()      ? SG_COMPAREFUNC_GREATER_EQUAL
+                                               : SG_COMPAREFUNC_LESS_EQUAL;
     desc.cull_mode = SG_CULLMODE_NONE;
     desc.color_count = 1;
     desc.colors[0].pixel_format = color_format;
-    auto &blend = desc.colors[0].blend;
-    blend.enabled = true;
-    blend.src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA;
-    blend.dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-    blend.src_factor_alpha = SG_BLENDFACTOR_ONE;
-    blend.dst_factor_alpha = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    // Preserve straight color and coverage for the later X-ray blend.
+    if (pass != Pass::Xray) {
+        auto &blend = desc.colors[0].blend;
+        blend.enabled = true;
+        blend.src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA;
+        blend.dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.src_factor_alpha = SG_BLENDFACTOR_ONE;
+        blend.dst_factor_alpha = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    }
     desc.label = "outline pipeline";
     const auto pipeline = sg_make_pipeline(&desc);
     if (sg_query_pipeline_state(pipeline) != SG_RESOURCESTATE_VALID) {
@@ -173,22 +183,43 @@ void OutlineRenderer::ensurePipeline(sg_pixel_format color_format, bool xray) {
         }
         throw std::runtime_error("Outline pipeline creation failed");
     }
-    if (pipeline_.id != SG_INVALID_ID) {
-        sg_destroy_pipeline(pipeline_);
+    if (cached.handle.id != SG_INVALID_ID) {
+        sg_destroy_pipeline(cached.handle);
     }
-    pipeline_ = pipeline;
-    color_format_ = color_format;
-    xray_ = xray;
+    cached = {pipeline, color_format};
+    return pipeline;
+}
+
+void OutlineRenderer::renderOccluded(const Camera &camera, const glm::mat4 &view_proj,
+                                     std::uint32_t width, std::uint32_t height,
+                                     sg_pixel_format color_format, const Config &cfg,
+                                     float pixel_scale) {
+    if (cfg.event_xray == EventXray::Off) {
+        return;
+    }
+    // setInstances packs the selected groups at the end of the buffer.
+    std::span<const Draw> draws{draws_};
+    if (cfg.event_xray == EventXray::Selected) {
+        draws = draws.last(selected_draws_);
+    }
+    renderPass(camera, view_proj, width, height, color_format, cfg, pixel_scale, Pass::Xray, draws);
 }
 
 void OutlineRenderer::render(const Camera &camera, const glm::mat4 &view_proj, std::uint32_t width,
                              std::uint32_t height, sg_pixel_format color_format, const Config &cfg,
                              bool xray, float pixel_scale) {
-    if (draws_.empty() || !width || !height) {
+    renderPass(camera, view_proj, width, height, color_format, cfg, pixel_scale,
+               xray ? Pass::Overlay : Pass::Visible, draws_);
+}
+
+void OutlineRenderer::renderPass(const Camera &camera, const glm::mat4 &view_proj,
+                                 std::uint32_t width, std::uint32_t height,
+                                 sg_pixel_format color_format, const Config &cfg, float pixel_scale,
+                                 Pass pass, std::span<const Draw> draws) {
+    if (draws.empty() || !width || !height) {
         return;
     }
-    ensurePipeline(color_format, xray);
-    sg_apply_pipeline(pipeline_);
+    sg_apply_pipeline(ensurePipeline(color_format, pass));
     const bool perspective = camera.projection == ProjectionMode::Perspective;
     const auto eye = perspective ? camera.eye() : camera.eye() - camera.target;
     outline_vs_params_t vs{};
@@ -212,11 +243,13 @@ void OutlineRenderer::render(const Camera &camera, const glm::mat4 &view_proj, s
     fs.cut_start[3] = wedge.large ? 1.f : 0.f;
     fs.cut_end[0] = wedge.end.x;
     fs.cut_end[1] = wedge.end.y;
+    // A weak fringe must not replace a solid hit or edge in the nearest-surface target.
+    fs.cut_end[2] = pass == Pass::Xray ? 0.5f : 0.f;
     sg_apply_uniforms(UB_outline_fs_params, SG_RANGE(fs));
     sg_bindings bindings{};
     bindings.vertex_buffers[0] = vertices_;
     bindings.vertex_buffers[1] = instances_;
-    for (const auto &draw : draws_) {
+    for (const auto &draw : draws) {
         bindings.vertex_buffer_offsets[1] = draw.instance_offset;
         sg_apply_bindings(&bindings);
         sg_draw(draw.mesh.first_vertex, draw.mesh.vertex_count, draw.instance_count);
@@ -228,13 +261,16 @@ void OutlineRenderer::clear() {
     destroy(instances_);
     meshes_.clear();
     draws_.clear();
+    selected_draws_ = 0;
 }
 
 void OutlineRenderer::release() {
     clear();
-    if (pipeline_.id != SG_INVALID_ID) {
-        sg_destroy_pipeline(pipeline_);
-        pipeline_ = {};
+    for (auto &pipeline : pipelines_) {
+        if (pipeline.handle.id != SG_INVALID_ID) {
+            sg_destroy_pipeline(pipeline.handle);
+            pipeline = {};
+        }
     }
     if (shader_.id != SG_INVALID_ID) {
         sg_destroy_shader(shader_);

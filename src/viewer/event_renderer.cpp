@@ -5,6 +5,7 @@
 #include <viewer/event_inspector.hpp>
 #include <viewer/event_render_data.hpp>
 #include <viewer/event_wedge.hpp>
+#include <viewer/event_xray.hpp>
 
 #include <glm/gtc/type_ptr.hpp>
 
@@ -218,12 +219,17 @@ sg_pipeline EventRenderer::ensurePipeline(sg_pixel_format color_format, bool ble
 
 void EventRenderer::render(const EventRenderData &data, const Camera &camera,
                            const glm::mat4 &view_proj, sg_pixel_format color_format,
-                           const Config &cfg, float viewport_height) {
-    stats_ = {};
+                           const Config &cfg, float viewport_height, Target target) {
     if (draws_.empty()) {
         return;
     }
-    const auto selected = selectedEventRows(data);
+    // Links depend only on the immutable event and selection. Reuse them
+    // across frames, especially for clusters with many calorimeter cells.
+    if (selection_ != data.selection) {
+        selected_rows_ = selectedEventRows(data, true);
+        selection_ = data.selection;
+    }
+    const bool xray = target == Target::Xray;
     const auto projection = camera.proj(1.f, true);
     const float pixel_scale = 2.f / (projection[1][1] * viewport_height);
     const EventWedge wedge{cfg};
@@ -246,13 +252,23 @@ void EventRenderer::render(const EventRenderData &data, const Camera &camera,
     bindings.vertex_buffers[1] = instances_;
     bindings.index_buffer = indices_;
     for (const bool blend : {false, true}) {
+        // For X-ray keep the nearest surface and its straight alpha. Blend it
+        // once, against detector color, after resolving all event geometry.
+        if (xray && blend) {
+            break;
+        }
         bool started = false;
         for (const auto &draw : draws_) {
             const auto &layer = data.layers.at(draw.layer);
             const auto &batch = layer.batches.at(draw.batch);
-            const auto style = data.batchStyle(draw.layer, batch);
-            if (style.visibility == EventVisibility::Hidden || (style.opacity < 1.f) != blend ||
-                (style.visibility == EventVisibility::Selected && selected.empty())) {
+            auto style = data.batchStyle(draw.layer, batch);
+            if (xray) {
+                style.visibility = occludedVisibility(cfg.event_xray, style.visibility);
+            } else if ((style.opacity < 1.f) != blend) {
+                continue;
+            }
+            if (style.visibility == EventVisibility::Hidden ||
+                (style.visibility == EventVisibility::Selected && selected_rows_.empty())) {
                 continue;
             }
             if (!started) {
@@ -278,7 +294,7 @@ void EventRenderer::render(const EventRenderData &data, const Camera &camera,
                 layer.kind == EventKind::Track ? static_cast<float>(data.style.track_color) : 0.f;
             sg_apply_uniforms(UB_event_vs_params, SG_RANGE(vs));
             visitEventRanges(
-                batch, draw.layer, style.visibility, selected,
+                batch, draw.layer, style.visibility, selected_rows_,
                 [&](std::size_t first, std::size_t count) {
                     bindings.vertex_buffer_offsets[1] =
                         draw.instance_offset + static_cast<int>(first * sizeof(glm::mat4));
@@ -296,6 +312,8 @@ void EventRenderer::render(const EventRenderData &data, const Camera &camera,
 void EventRenderer::clear() {
     destroy(instances_);
     draws_.clear();
+    selection_.reset();
+    selected_rows_.clear();
     stats_ = {};
 }
 
