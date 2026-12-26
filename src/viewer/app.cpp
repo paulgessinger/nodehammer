@@ -265,6 +265,7 @@ struct App::Impl {
     SceneRenderer cut_renderer;       ///< draws the Boolean-cut scene
     SceneRenderer *active_renderer{}; ///< last renderer drawn; for UI stats
     SceneRenderTarget scene_rt;
+    SceneRenderTarget xray_rt;
     // AO targets, all sized to ao_resolution_scale of the *scaled* scene
     // resolution (coupled to the depth buffer the GTAO pass reads — computing AO
     // at a different resolution than its source depth quantizes it to the
@@ -554,7 +555,7 @@ struct App::Impl {
     // backend pixel formats. Fed to DynamicRenderScale, which owns the
     // memory-budget clamp arithmetic (the GPU-format part stays here; the pure
     // math moved into the controller).
-    [[nodiscard]] float sceneTargetBytesPerScenePx() const;
+    [[nodiscard]] float sceneTargetBytesPerScenePx(bool xray) const;
     void ensureSceneTarget(uint32_t width, uint32_t height);
     void syncBrowserUrl() const;
     void addProjectPath(const std::filesystem::path &path);
@@ -1909,7 +1910,7 @@ void App::Impl::ensureSceneTarget(uint32_t width, uint32_t height) {
     }
 }
 
-float App::Impl::sceneTargetBytesPerScenePx() const {
+float App::Impl::sceneTargetBytesPerScenePx(bool xray) const {
     // Per-pixel byte cost of the resolution-scaling offscreen targets — the
     // GPU-format-dependent input to DynamicRenderScale's memory-budget clamp.
     // The targets that grow with resolution are scene color + scene depth (full
@@ -1939,6 +1940,10 @@ float App::Impl::sceneTargetBytesPerScenePx() const {
     const sg_pixel_format color_fmt =
         (quality.enable_hdr && hdr_fmt != SG_PIXELFORMAT_NONE) ? hdr_fmt : swap_fmt;
     float bytes_per_scene_px = bytes_per_pixel(color_fmt) + bytes_per_pixel(depth_fmt);
+    if (xray) {
+        // The nearest event surface uses a second color/depth pair at scene resolution.
+        bytes_per_scene_px *= 2.f;
+    }
     if (quality.enable_ao && aoSupported()) {
         const float ao_scale = std::clamp(quality.ao_resolution_scale, 0.25f, 1.0f);
         // AO is coupled to the scaled scene resolution: the final AO target,
@@ -2104,6 +2109,13 @@ void App::Impl::render() {
                             quality.progressive_aa_samples > 1 &&
                             quality.debug_view == DebugView::Off && format != SG_PIXELFORMAT_NONE &&
                             output_size != failed_aa_size_;
+    const bool draw_detector = scene && scene_uploaded && events.show_detector;
+    const bool draw_events =
+        events.current.instance_count && quality.debug_view != DebugView::Overdraw;
+    const bool draw_outlines = events.visible_outlines && quality.debug_view != DebugView::Overdraw;
+    const bool draw_xray = draw_detector && (draw_events || draw_outlines) &&
+                           (cfg.event_xray == EventXray::All ||
+                            (cfg.event_xray == EventXray::Selected && events.current.selection));
     const DynamicRenderScale::Inputs dyn_inputs{
         .frame_ms = frame_interval_ms,
         .now_seconds = stm_sec(stm_now()),
@@ -2113,7 +2125,7 @@ void App::Impl::render() {
         .fb_w = fb_width,
         .fb_h = fb_height,
         .limits = {static_cast<std::uint32_t>(sg_query_limits().max_image_size_2d)},
-        .bytes_per_scene_px = sceneTargetBytesPerScenePx(),
+        .bytes_per_scene_px = sceneTargetBytesPerScenePx(draw_xray),
         .bytes_per_history_px = request_aa ? (format == SG_PIXELFORMAT_RGBA16F ? 8.f : 4.f) : 0.f,
     };
     const float render_scale = dyn_scale_.update(quality, cam_snapshot, dyn_inputs);
@@ -2138,6 +2150,9 @@ void App::Impl::render() {
     // A resize / scale change reallocates scene_rt; if it does we MUST render
     // into it this frame (an empty target can't be composited).
     const bool scene_target_resized = scene_rt.width != want_w || scene_rt.height != want_h;
+    if (!draw_xray || scene_target_resized) {
+        xray_rt.destroy();
+    }
     ensureSceneTarget(want_w, want_h);
 
     const bool cut_ready = cutReady();
@@ -2187,7 +2202,6 @@ void App::Impl::render() {
         // Only the visible renderer needs shadow maps as we switch between
         // the live cut preview and the baked geometry.
         SceneRenderer &renderer = cut_ready ? cut_renderer : scene_renderer;
-        const bool draw_detector = scene && scene_uploaded && events.show_detector;
         if (active_renderer && (active_renderer != &renderer || !draw_detector)) {
             active_renderer->clearShadows();
         }
@@ -2225,11 +2239,51 @@ void App::Impl::render() {
         scene_pass.action.depth.store_action = SG_STOREACTION_STORE;
         scene_pass.attachments = scene_rt.passAttachments();
         scene_pass.label = "scene_pass";
-        // Metal waits for an in-flight frame to drain at the first sg_begin_pass.
-        // Usually that's here. On a shadow rebuild the shadow pass waits instead.
+        const float outline_scale =
+            exporting_frame ? static_cast<float>(exporter_.supersample()) : render_scale;
+        const float event_height =
+            exporting_frame
+                ? static_cast<float>(exporter_.internalHeight() / exporter_.supersample())
+                : ImGui::GetIO().DisplaySize.y;
+        std::string xray_error;
+        if (draw_xray &&
+            !xray_rt.matches(want_w, want_h, scene_rt.color_format, scene_rt.depth_format) &&
+            !xray_rt.create(want_w, want_h, scene_rt.color_format, scene_rt.depth_format)) {
+            xray_error = std::format("Could not allocate a {}x{} render target", want_w, want_h);
+        }
+        const bool xray_ready = draw_xray && xray_error.empty();
+        event_renderer.beginFrame();
+        // Metal can block at the first pass waiting for an in-flight frame.
         const uint64_t gpu_wait_start = stm_now();
+        if (xray_ready) {
+            // Resolve the closest eligible event surface independently of the
+            // detector. Overlapping segments, deposits and outlines blend only once.
+            auto pass = scene_pass;
+            pass.action.colors[0].clear_value = {0.f, 0.f, 0.f, 0.f};
+            pass.attachments = xray_rt.passAttachments();
+            pass.label = "event_xray";
+            sg_begin_pass(&pass);
+            gpu_wait_ms = stm_sec(stm_diff(stm_now(), gpu_wait_start)) * 1000.0;
+            try {
+                if (draw_events) {
+                    event_renderer.render(events.current, camera, view_proj, xray_rt.color_format,
+                                          cfg, event_height, EventRenderer::Target::Xray);
+                }
+                if (draw_outlines) {
+                    outline_renderer.renderOccluded(camera, view_proj, xray_rt.width,
+                                                    xray_rt.height, xray_rt.color_format, cfg,
+                                                    outline_scale);
+                }
+            } catch (const std::exception &error) {
+                xray_error = error.what();
+            }
+            sg_end_pass();
+            gpu_pass_timer_.stamp("event xray");
+        }
         sg_begin_pass(&scene_pass);
-        gpu_wait_ms = stm_sec(stm_diff(stm_now(), gpu_wait_start)) * 1000.0;
+        if (!xray_ready) {
+            gpu_wait_ms = stm_sec(stm_diff(stm_now(), gpu_wait_start)) * 1000.0;
+        }
 
         if (scene && scene_uploaded) {
             // Choose between the base scene (interactive shader-cut preview) and the
@@ -2286,15 +2340,20 @@ void App::Impl::render() {
             scene_submit_ms = stm_sec(stm_diff(stm_now(), scene_submit_start)) * 1000.0;
         }
 
-        std::string render_error;
-        if (events.current.instance_count && quality.debug_view != DebugView::Overdraw) {
+        // Only detector depth participates in the X-ray comparison. Normal
+        // draws below still own all event fragments in front of the detector.
+        if (draw_xray && xray_error.empty()) {
             try {
-                const float height =
-                    exporting_frame
-                        ? static_cast<float>(exporter_.internalHeight() / exporter_.supersample())
-                        : ImGui::GetIO().DisplaySize.y;
+                blit_pass_.drawXray(xray_rt);
+            } catch (const std::exception &error) {
+                xray_error = error.what();
+            }
+        }
+        std::string render_error;
+        if (draw_events) {
+            try {
                 event_renderer.render(events.current, camera, view_proj, scene_rt.color_format, cfg,
-                                      height);
+                                      event_height, EventRenderer::Target::Scene);
             } catch (const std::exception &error) {
                 render_error = error.what();
             }
@@ -2307,27 +2366,34 @@ void App::Impl::render() {
             auto clipping = cfg;
             clipping.event_full_azimuth = false;
             try {
-                const float scale =
-                    exporting_frame ? static_cast<float>(exporter_.supersample()) : render_scale;
                 geometry_outline.render(camera, view_proj, scene_rt.width, scene_rt.height,
-                                        scene_rt.color_format, clipping, true, scale);
+                                        scene_rt.color_format, clipping, true, outline_scale);
             } catch (const std::exception &error) {
                 geometry_error = error.what();
             }
         }
         std::string outline_error;
-        if (events.visible_outlines && quality.debug_view != DebugView::Overdraw) {
+        if (draw_outlines) {
             try {
-                const float scale =
-                    exporting_frame ? static_cast<float>(exporter_.supersample()) : render_scale;
                 outline_renderer.render(camera, view_proj, scene_rt.width, scene_rt.height,
-                                        scene_rt.color_format, cfg, cfg.event_outline_xray, scale);
+                                        scene_rt.color_format, cfg, cfg.event_outline_xray,
+                                        outline_scale);
             } catch (const std::exception &error) {
                 outline_error = error.what();
             }
         }
         sg_end_pass();
         gpu_pass_timer_.stamp("scene");
+        if (!xray_error.empty()) {
+            cfg.event_xray = EventXray::Off;
+            ++scene_revision_;
+            notifications.error(std::format("X-ray unavailable: {}", xray_error));
+            std::println(stderr, "viewer: X-ray unavailable: {}", xray_error);
+            if (bench_pending_ || bench_ || startup_screenshot_pending || exporter_.active()) {
+                event_render_failed = true;
+                sapp_quit();
+            }
+        }
         if (!geometry_error.empty()) {
             geometry_outline.clear();
             geometry->outline = {};
@@ -3911,6 +3977,7 @@ void App::Impl::onCleanup() {
     bench_grab_rt_.destroy();
     bench_readback_.reset();
     scene_rt.destroy();
+    xray_rt.destroy();
     event_renderer.release();
     outline_renderer.release();
     geometry_outline.release();

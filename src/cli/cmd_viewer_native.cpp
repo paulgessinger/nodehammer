@@ -137,8 +137,20 @@ WindowOptions addWindowOptions(CLI::App &sub,
                                   ->needs(win.eventFileOpt);
     sub.add_flag("--event-full-azimuth,!--event-follow-cut", cfg->event_full_azimuth,
                  "Keep the full event visible (default) or clip it to the detector cut");
-    sub.add_flag("--event-outline-xray", cfg->event_outline_xray,
-                 "Show event-linked detector outlines through material");
+    auto *outlineXray = sub.add_flag("--event-outline-xray", cfg->event_outline_xray,
+                                     "Show only sensor outlines through detector material");
+    sub.add_option_function<std::string>(
+           "--event-xray",
+           [cfg](const std::string &mode) {
+               using nodehammer::viewer::EventXray;
+               cfg->event_xray = mode == "selected" ? EventXray::Selected
+                                 : mode == "all"    ? EventXray::All
+                                                    : EventXray::Off;
+           },
+           "Reveal event objects through detector material")
+        ->check(CLI::IsMember({"off", "selected", "all"}))
+        ->default_str("off")
+        ->excludes(outlineXray);
     win.eventWorldScaleOpt = sub.add_option("--event-world-scale", cfg->event_world_scale,
                                             "Detector world units per mm (use 0.1 for ODD)")
                                  ->capture_default_str();

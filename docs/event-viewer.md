@@ -15,6 +15,27 @@ detector cut** to apply the same cut to event objects, sensor outlines and
 picking. Native `open`, `shot` and `bench` accept `--event-follow-cut` for
 this behavior. `--event-full-azimuth` explicitly selects the default.
 
+## See events through the detector
+
+Use **Events > X-ray** to reveal the parts of an event hidden behind detector
+material. Occluded portions appear dimmer. You can use X-ray with **Sensor
+outlines** turned off or with events that have no sensor links.
+
+- **Off** (default) lets the detector obscure event objects and outlines.
+- **Selected** reveals the selected object and its visible sensor outlines.
+  Selecting a track also reveals its linked hits. Selecting a cluster reveals
+  its linked calorimeter cells. With no selection, this works like **Off**.
+- **All** reveals every visible event collection and any enabled sensor outlines.
+
+X-ray respects visibility, opacity, energy thresholds and event clipping.
+Where several event objects overlap behind the detector, you see the
+nearest one eligible for the chosen mode. Use **Selected** to follow a
+track behind a cluster.
+
+Native `open`, `shot` and `bench` accept `--event-xray off`, `--event-xray selected`
+or `--event-xray all`. For a scripted capture without a selection, use
+`--event-xray all`.
+
 ## Reproduce the ODD cutaway
 
 From the repository root, with the built executable on your path, run
@@ -82,8 +103,9 @@ for the selected hit, cell or track state if it is in the current build.
 
 With the bundled `odd.nhb.zst` loaded, choose **Load ODD demo**, select
 `demo/sensors`, choose **cm** and click **Frame event**. Hide **Detector**
-for a clear view of the five outlines or enable **X-ray** to see them through
-material. This command opens a cutaway with the event visible in the gap.
+for a clear view of the five outlines or set **X-ray** to **All** to see
+them through material. This command opens a cutaway with the event visible
+in the gap.
 
 ```bash
 nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml open \
@@ -102,9 +124,10 @@ link. Hide either hit collection to remove its outlines. Switch to `demo/1`
 to clear the outlines and select **Frame event** to see the full collision.
 
 **Sensor outlines** uses the original placements even when detector meshes
-are merged. Outlines normally respect depth and event clipping. **X-ray**
-(`--event-outline-xray`) disables depth testing for outlines only. Click a
-hit or select an event row to highlight a sensor. To pick the sensor itself,
+are merged. For compatibility, `--event-outline-xray` still reveals only
+outlines and cannot be combined with `--event-xray`. The X-ray control shows
+**Outlines only** until you choose a mode. Click a hit or select an event
+row to highlight a sensor. To pick the sensor itself,
 show **Detector** and choose **Sensitive** in [Geometry](#inspect-and-hide-detector-parts).
 
 The readout IDs are synthetic and live in memory. The example checks the
@@ -300,10 +323,11 @@ event units. It also previews attributes, track states and linked cells with
 weights when available. A missing momentum stays absent.
 
 In **Auto** mode, picking uses the nearest event surface along the camera ray.
-It respects collection visibility, energy cuts and event clipping. You can pick through
-detector material. Hide the detector or use a cutaway to see an obscured
-highlight. Curved shapes use analytic intersections, so clicks next to a
-faceted edge can differ slightly from the rendered silhouette.
+It respects collection visibility, energy cuts and event clipping. You can
+pick through detector material. Use [X-ray](#see-events-through-the-detector)
+in **Selected** mode to see an obscured highlight. Curved shapes use analytic
+intersections, so clicks next to a faceted edge can differ slightly from the
+rendered silhouette.
 
 Click empty space or **Clear selection** to deselect. Hiding the selected
 collection, filtering out the row or changing events also clears selection.

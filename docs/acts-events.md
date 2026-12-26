@@ -93,8 +93,9 @@ python3 "$demo/ckf.py" --acts "$acts" --port 8080 --recording "$out/live.nhe" \
   --detector "$out/live.nhb" --cli "$nh/nodehammer"
 ```
 
-1. In **View > Events**, enable **X-ray** under **Sensor outlines**. Expand
-   **ckf** and select a candidate. Its linked sensors light up together.
+1. In **View > Events**, set [**X-ray**](event-viewer.md#see-events-through-the-detector)
+   to **Selected** and enable **Sensor outlines**. Expand **ckf** and select
+   a candidate to see its track, linked hits and sensor outlines through the detector.
 2. Use the arrows or Ctrl-click **State** to go to a zero-based state index.
    **Inspect linked hit** selects the measurement and its individual sensor.
    A strip can have one measured coordinate and no global point.

@@ -1,8 +1,12 @@
 #include "blit_pass.hpp"
 
+#include "backend_caps.hpp"
+#include "scene_render_target.hpp"
+
 // sokol-shdc emits a reflection helper that calls strcmp; pull in <cstring>
 // before the generated header so the TU compiles standalone.
 #include <cstring>
+#include <stdexcept>
 
 #include "blit.glsl.h"
 
@@ -63,6 +67,14 @@ void BlitPass::release() {
     if (!initialized_) {
         return;
     }
+    if (xray_pipeline_.id != SG_INVALID_ID) {
+        sg_destroy_pipeline(xray_pipeline_);
+        xray_pipeline_ = {};
+    }
+    if (xray_shader_.id != SG_INVALID_ID) {
+        sg_destroy_shader(xray_shader_);
+        xray_shader_ = {};
+    }
     if (pipeline_.id != SG_INVALID_ID) {
         sg_destroy_pipeline(pipeline_);
         pipeline_ = sg_pipeline{};
@@ -103,6 +115,51 @@ void BlitPass::draw(sg_view src_view) {
     sg_range u{&params, sizeof(params)};
     sg_apply_uniforms(UB_blit_blit_params, &u);
 
+    sg_draw(0, 3, 1);
+}
+
+void BlitPass::drawXray(const SceneRenderTarget &src) {
+    if (xray_shader_.id == SG_INVALID_ID) {
+        xray_shader_ = sg_make_shader(blit_xray_shader_desc(sg_query_backend()));
+        if (sg_query_shader_state(xray_shader_) != SG_RESOURCESTATE_VALID) {
+            sg_destroy_shader(xray_shader_);
+            xray_shader_ = {};
+            throw std::runtime_error("X-ray shader creation failed");
+        }
+    }
+    if (xray_pipeline_.id == SG_INVALID_ID || xray_format_ != src.color_format) {
+        sg_pipeline_desc desc{};
+        desc.shader = xray_shader_;
+        desc.layout.buffers[0].stride = sizeof(float) * 2;
+        desc.layout.attrs[ATTR_blit_xray_a_pos].format = SG_VERTEXFORMAT_FLOAT2;
+        // Strict complement of the ordinary depth test. Preserve the detector
+        // depth for subsequent visible geometry, AO and sky classification.
+        desc.depth.write_enabled = false;
+        desc.depth.compare = useReversedZ() ? SG_COMPAREFUNC_LESS : SG_COMPAREFUNC_GREATER;
+        desc.colors[0].pixel_format = src.color_format;
+        auto &blend = desc.colors[0].blend;
+        blend.enabled = true;
+        blend.src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA;
+        blend.dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.src_factor_alpha = SG_BLENDFACTOR_ONE;
+        blend.dst_factor_alpha = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        desc.label = "event_xray_blit";
+        const auto pipeline = sg_make_pipeline(&desc);
+        if (sg_query_pipeline_state(pipeline) != SG_RESOURCESTATE_VALID) {
+            sg_destroy_pipeline(pipeline);
+            throw std::runtime_error("X-ray pipeline creation failed");
+        }
+        sg_destroy_pipeline(xray_pipeline_);
+        xray_pipeline_ = pipeline;
+        xray_format_ = src.color_format;
+    }
+    sg_apply_pipeline(xray_pipeline_);
+    sg_bindings bind{};
+    bind.vertex_buffers[0] = vbuf_;
+    bind.views[VIEW_blit_xray_color] = src.color_texture_view;
+    bind.views[VIEW_blit_xray_depth] = src.depth_texture_view;
+    bind.samplers[SMP_blit_xray_smp] = sampler_;
+    sg_apply_bindings(&bind);
     sg_draw(0, 3, 1);
 }
 

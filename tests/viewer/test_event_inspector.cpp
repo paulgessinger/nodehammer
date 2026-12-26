@@ -1,4 +1,5 @@
 #include <viewer/event_inspector.hpp>
+#include <viewer/event_xray.hpp>
 
 #include <nodehammer/edm4hep_json.hpp>
 #include <nodehammer/event_builder.hpp>
@@ -17,6 +18,62 @@ std::string field(const EventFields &fields, std::string_view name) {
     return it == fields.end() ? "" : it->second;
 }
 } // namespace
+
+TEST_CASE("Event X-ray never expands collection visibility") {
+    using enum EventVisibility;
+    CHECK(Config{}.event_xray == EventXray::Off);
+    for (const auto visibility : {All, Selected, Hidden}) {
+        CHECK(occludedVisibility(EventXray::Off, visibility) == Hidden);
+        CHECK(occludedVisibility(EventXray::All, visibility) == visibility);
+    }
+    CHECK(occludedVisibility(EventXray::Selected, All) == Selected);
+    CHECK(occludedVisibility(EventXray::Selected, Selected) == Selected);
+    CHECK(occludedVisibility(EventXray::Selected, Hidden) == Hidden);
+}
+
+TEST_CASE("Selected X-ray follows track and cluster links without revealing unrelated rows") {
+    EventBuilder event{"linked"};
+    const auto hits = event.hits("Pixels");
+    const auto first = hits.add({.position = Vec3{}});
+    hits.add({.position = Vec3{1, 0, 0}});
+    const auto last = hits.add({.position = Vec3{2, 0, 0}});
+    const auto track = event.tracks("Fitted").add();
+    track.addHit(first);
+    track.addState({.flags = {.measurement = true}, .hit = first});
+    track.addState({.flags = {.measurement = true}, .hit = last});
+    const auto cells = event.caloCells("Cells");
+    cells.add({.energy = 3., .position = Vec3{0, 1, 0}});
+    const auto cell = cells.add({.energy = -2., .position = Vec3{0, 2, 0}});
+    event.caloClusters("Clusters").add({.energy = 5.}).addCell(cell);
+    auto data = prepareEvent(event.finish());
+    const auto hitRows = [&](EventXray mode) {
+        const auto &batch = data.layers.at(0).batches.at(0);
+        const auto visibility = occludedVisibility(mode, data.batchStyle(0, batch).visibility);
+        const auto selected = selectedEventRows(data, true);
+        std::vector<std::size_t> rows;
+        visitEventRanges(batch, 0, visibility, selected, [&](std::size_t start, std::size_t count) {
+            for (std::size_t i = start; i < start + count; ++i) {
+                rows.push_back(batch.instances.at(i).row);
+            }
+        });
+        return rows;
+    };
+    CHECK(hitRows(EventXray::Selected).empty());
+    data.selection = EventSelection{1, 0};
+    CHECK(hitRows(EventXray::Off).empty());
+    CHECK(hitRows(EventXray::Selected) == std::vector<std::size_t>{0, 2});
+    CHECK(hitRows(EventXray::All) == std::vector<std::size_t>{0, 1, 2});
+    data.style.hits = EventVisibility::Selected;
+    CHECK(hitRows(EventXray::All) == std::vector<std::size_t>{0, 2});
+    data.style.hits = EventVisibility::Hidden;
+    CHECK(hitRows(EventXray::Selected).empty());
+    data.style.hits = EventVisibility::All;
+    data.style.hit_opacity = 0.f;
+    CHECK(hitRows(EventXray::All).empty());
+    data.selection = EventSelection{3, 0};
+    CHECK(selectedEventRows(data) == EventRows{{3, 0}});
+    CHECK(selectedEventRows(data, true) == EventRows{{2, 1}, {3, 0}});
+}
 
 TEST_CASE("Event inspector uses source rows across collections and skipped instances") {
     EventBuilder event{"example"};
@@ -145,4 +202,19 @@ TEST_CASE("Event inspector preserves signed cell energy and weighted cluster mem
     CHECK(field(fields, "Cells") == "2");
     CHECK(field(fields, "Cell 0") == "ECal[0] (weight 0)");
     CHECK(field(fields, "Cell 1") == "ECal[1]");
+}
+
+TEST_CASE("Selected event ranges merge adjacent instances and skip unselected gaps") {
+    EventBatch batch;
+    for (const auto row : {0u, 1u, 1u, 2u, 4u, 5u, 8u, 9u}) {
+        batch.instances.push_back({.row = row});
+    }
+    // Row 3 has no instance here. Row 5 is selected only on a different layer.
+    const EventRows selected{{0, 0}, {1, 1}, {1, 2}, {1, 3}, {1, 4}, {1, 8}, {1, 9}, {2, 5}};
+    using Range = std::pair<std::size_t, std::size_t>;
+    std::vector<Range> ranges;
+    visitEventRanges(
+        batch, 1, EventVisibility::Selected, selected,
+        [&](std::size_t first, std::size_t count) { ranges.emplace_back(first, count); });
+    CHECK(ranges == std::vector<Range>{{1, 4}, {6, 2}});
 }

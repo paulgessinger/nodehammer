@@ -8,6 +8,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <span>
@@ -159,6 +160,33 @@ template <class Mode> bool modeCombo(const char *label, Mode &mode, const char *
     }
     mode = static_cast<Mode>(index);
     return true;
+}
+
+void xrayControl(Config &cfg, const UiActions &actions) {
+    constexpr std::array labels{"Off", "Selected", "All"};
+    // Keep an outline-only CLI session identifiable until the user picks a mode.
+    const char *preview = cfg.event_outline_xray
+                              ? "Outlines only"
+                              : labels.at(static_cast<std::size_t>(cfg.event_xray));
+    if (ImGui::BeginCombo("X-ray", preview)) {
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            const auto mode = static_cast<EventXray>(i);
+            const bool active = !cfg.event_outline_xray && cfg.event_xray == mode;
+            if (ImGui::Selectable(labels[i], active) && !active) {
+                cfg.event_outline_xray = false;
+                cfg.event_xray = mode;
+                actions.event_style_changed();
+            }
+            if (active) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip(
+        "Show occluded portions dimly through detector material.\n"
+        "Selected includes the inspected object, linked hits or cells and their sensor outlines.\n"
+        "All includes every visible event collection. Visibility and cuts still apply.");
 }
 
 void trackPaths(const EventRenderData &data, const UiActions &actions) {
@@ -513,6 +541,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     if (ImGui::Checkbox("Ignore detector cut", &ctx.cfg.event_full_azimuth)) {
         actions.event_style_changed();
     }
+    xrayControl(ctx.cfg, actions);
     if (ImGui::Checkbox("Dark background", &view.dark_background)) {
         actions.event_style_changed();
     }
@@ -533,12 +562,6 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
         if (ImGui::Checkbox("Sensor outlines", &view.show_outlines)) {
             actions.event_visibility_changed();
         }
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!view.show_outlines);
-        if (ImGui::Checkbox("X-ray", &ctx.cfg.event_outline_xray)) {
-            actions.event_style_changed();
-        }
-        ImGui::EndDisabled();
         if (!view.outline_note.empty()) {
             ImGui::TextWrapped("%s", view.outline_note.c_str());
         } else if (view.show_outlines) {

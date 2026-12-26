@@ -54,7 +54,8 @@ struct SceneRenderTarget {
     /// When `for_readback` is set, the color image is created so the PNG-export
     /// GPU→CPU readback can copy from it (via `makeReadbackColorImage` — only
     /// WebGPU needs the special CopySrc texture; other backends are unaffected).
-    void create(uint32_t w, uint32_t h, sg_pixel_format color_fmt, sg_pixel_format depth_fmt,
+    /// Returns false and frees partial resources on allocation failure.
+    bool create(uint32_t w, uint32_t h, sg_pixel_format color_fmt, sg_pixel_format depth_fmt,
                 bool for_readback = false);
 
     /// Release every sokol handle held. Idempotent — safe to call when the

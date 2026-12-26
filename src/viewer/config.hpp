@@ -39,6 +39,9 @@ class ViewerConnection;
 /// Surface mode gives presentation and persistence ownership to the caller.
 enum class PresentationMode { Interactive, Surface };
 
+/// Which event objects to reveal through detector material.
+enum class EventXray { Off, Selected, All };
+
 struct Config {
     std::string title{"nodehammer viewer"};
     uint32_t width{1280};
@@ -74,7 +77,8 @@ struct Config {
     std::function<void()> stop_event_server;
     std::string event_key;
     bool event_demo{};
-    bool event_outline_xray{};      ///< Show sensor outlines through detector material.
+    EventXray event_xray{EventXray::Off};
+    bool event_outline_xray{};      ///< Legacy --event-outline-xray affects outlines alone.
     bool event_full_azimuth{true};  ///< Keep event geometry when cutting away the detector.
     double event_energy_scale{1.0}; ///< GeV per Phoenix input energy unit.
     bool event_world_scale_explicit{};
