@@ -161,3 +161,45 @@ For instance, selecting sensor `2089670364539128576` in **Geometry** shows
 volume 29, layer 2 and sensitive element 1035. Older detectors still show
 the raw ID. To add field labels to an existing run, regenerate the detector
 and recording together so their revisions match.
+
+## Interpret material disc states
+
+The writer copies `pathLengthMm` from the CKF propagation. Smoothing updates
+the estimated positions and preserves that path length. A chord between two
+smoothed positions can therefore exceed the difference in path length.
+Treat a large excess as a reason to inspect the fit. **Curve through all
+states** shows where the estimates land, including passive discs.
+
+In a four-event ODD run with ACTS `0434a61eae` (the CKF example with
+48 muons per event and seed 407), 400 of 5,119 adjacent pairs on 86 of 201
+candidates exceeded the propagation increment by more than 10 mm. Every
+pair included a material disc. The same check on ACTS's filtered and
+predicted positions found zero such pairs in either set.
+
+We checked all 5,320 positions and path lengths directly against ACTS before
+conversion. For the 341 disc states we transformed the local polar coordinates
+as `(r cos(phi), r sin(phi), 0)` from the disc frame to global coordinates,
+with `phi` in radians.
+Every position and path length matched the replay exactly. For example, on
+event 0, candidate 0, state 23 (zero-based), the filtered and smoothed
+azimuths were −3.119935 and −2.998809 rad at about 899 mm radius. The
+109 mm displacement was already present in the ACTS estimates.
+
+In that ACTS revision, `CombinatorialKalmanFilter::Actor::filter` transports
+the covariance and Jacobian to a curvilinear frame on material-only surfaces.
+The single-stepper path then stores the parameters in the physical surface
+frame. Both local curvilinear coordinates are lengths. On a disc,
+`GainMatrixSmoother` therefore adds a length correction to an azimuth.
+
+As a diagnostic, we rebuilt the ACTS track finder separately, changing only
+material discs to use `transportToBound` instead of `transportToCurvilinear`.
+All state and geometry IDs stayed in the same order. The largest chord
+excess fell from 1,366 mm to 1.25 mm. Rebuilding with the original code
+reproduced the 400 flagged pairs and the same recording bytes. The
+nodehammer writer continues to preserve the estimates ACTS supplies.
+
+The [fixture](../examples/event_display/acts/fixture.cpp) supplies distinct
+filtered and smoothed azimuths on a translated material disc. Run
+`ctest --test-dir "$out" -R '^acts_(record|replay)$' --output-on-failure`
+to verify that the [replay check](../examples/event_display/acts/check_recording.cpp)
+gets the original smoothed point and propagation length together.

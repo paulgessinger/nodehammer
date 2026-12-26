@@ -6,6 +6,7 @@
 #include <Acts/EventData/SourceLink.hpp>
 #include <Acts/EventData/TrackStatePropMask.hpp>
 #include <Acts/Geometry/GeometryIdentifier.hpp>
+#include <Acts/Surfaces/DiscSurface.hpp>
 #include <Acts/Surfaces/PlaneSurface.hpp>
 #include <Acts/Utilities/TrackHelpers.hpp>
 #include <ActsExamples/EventData/IndexSourceLink.hpp>
@@ -123,6 +124,24 @@ void addCandidate(const AlgorithmContext &ctx, TrackContainer &tracks, const Tra
     Acts::SourceLink link{IndexSourceLink{plane->geometryId(), 0}};
     PassThroughCalibrator{}.calibrate(measurements, nullptr, ctx.recoGeoContext, ctx.calibContext,
                                       link, shared);
+
+    // A material disc can have a smoothed position farther from the previous
+    // state than the propagation step. Keep both estimates distinct.
+    auto frame = Acts::Transform3::Identity();
+    frame.translation() = Acts::Vector3(125., 90., 20.);
+    auto disc = Acts::Surface::makeShared<Acts::DiscSurface>(frame, 0., 150.);
+    disc->assignGeometryId(Acts::GeometryIdentifier{}.withVolume(17).withLayer(3));
+    auto material = candidate.appendTrackState(Mask::Smoothed | Mask::Filtered);
+    material.setReferenceSurface(disc);
+    material.pathLength() = 61.;
+    material.typeFlags().setHasParameters().setHasMaterial();
+    material.filtered() = candidate.parameters();
+    material.filtered()[Acts::eBoundLoc0] = 100.;
+    material.filtered()[Acts::eBoundLoc1] = std::atan2(-3., -4.);
+    material.filteredCovariance().setIdentity();
+    material.smoothed() = material.filtered();
+    material.smoothed()[Acts::eBoundLoc1] = std::atan2(-4., -3.);
+    material.smoothedCovariance().setIdentity();
 
     auto inactive = candidate.appendTrackState(Mask::None);
     inactive.setReferenceSurface(primary.outermostTrackState().referenceSurface().getSharedPtr());

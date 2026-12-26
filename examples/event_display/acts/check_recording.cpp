@@ -109,7 +109,7 @@ void checkCandidate(const detail::EventData &data) {
               attribute<std::uint64_t>(candidate.attributes, "trackIndex") == 1 &&
               attribute<std::uint64_t>(candidate.attributes, "nSharedHits") == 1,
           "Wrong competing candidate summary");
-    check(candidate.states && candidate.states->size() == 2, "Expected two candidate states");
+    check(candidate.states && candidate.states->size() == 3, "Expected three candidate states");
     const auto &shared = candidate.states->front();
     const auto &first = tracks.front().states->front();
     check(attribute<bool>(shared.attributes, "sharedHit") && shared.hit && first.hit &&
@@ -119,6 +119,15 @@ void checkCandidate(const detail::EventData &data) {
     check(attribute<std::string>(shared.attributes, "estimate") == "filtered" &&
               fit.position == Vec3{40., 30., 0.} && fit.time && near(*fit.time, 21.),
           "Invalid smoothed estimate did not fall back to the filtered fit");
+    const auto &disc = candidate.states->at(1);
+    const auto &position = std::get<TrackParameters>(disc.parameters).position;
+    // The local (r, phi) maps to (-60, -80) mm before the disc translation.
+    check(disc.flags.material && !disc.flags.measurement && !disc.hit &&
+              attribute<std::string>(disc.attributes, "surfaceType") == "Disc" &&
+              attribute<std::string>(disc.attributes, "estimate") == "smoothed" &&
+              attribute<double>(disc.attributes, "pathLengthMm") == 61. &&
+              near(position.at(0), 65.) && near(position.at(1), 10.) && near(position.at(2), 20.),
+          "Material disc lost its smoothed position or propagation path length");
     const auto &inactive = candidate.states->back();
     check(attribute<bool>(inactive.attributes, "noExpectedHit") && !inactive.hit &&
               !inactive.flags.hole && !inactive.flags.measurement &&
