@@ -6,6 +6,7 @@
 
 #include <map>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace nodehammer::viewer {
@@ -44,6 +45,13 @@ class EventOutlines {
         return &catalog_.scene() == &scene;
     }
     [[nodiscard]] std::vector<OutlineInstance> visible(const EventRenderData &data) const;
+    [[nodiscard]] std::span<const EventSelection> contributors(std::uint64_t ordinal) const;
+    /// Direct element of a hit, cell or one specific track state in the prepared event.
+    [[nodiscard]] std::optional<std::uint64_t>
+    placement(const EventRenderData &data, EventSelection row, std::size_t state = 0) const;
+    /// First state on this track that contributed to the selected placement.
+    [[nodiscard]] std::optional<std::size_t>
+    stateAt(const EventRenderData &data, EventSelection row, std::uint64_t ordinal) const;
 
     [[nodiscard]] const auto &meshes() const { return meshes_; }
     [[nodiscard]] std::size_t unresolved() const { return unresolved_; }
@@ -56,9 +64,15 @@ class EventOutlines {
         OutlineInstance instance;
         std::vector<EventSelection> contributors;
     };
+    [[nodiscard]] const EventLayer *linkedLayer(const EventRenderData &data,
+                                                EventSelection row) const;
+    [[nodiscard]] std::optional<std::uint64_t>
+    ordinalFor(const std::optional<DetectorElementKey> &key) const;
     ir::semantic::ElementCatalog catalog_;
+    EventScene prepared_;
     std::map<ir::semantic::ShapeId, std::size_t> mesh_indices_;
     std::vector<OutlineMesh> meshes_;
+    std::map<std::uint64_t, std::size_t> placements_;
     std::vector<Target> targets_;
     std::size_t unresolved_{};
     glm::vec3 min_{}, max_{};

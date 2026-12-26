@@ -56,6 +56,9 @@ add_executable(nodehammer_tests
     viewer/test_outline_data.cpp
     viewer/test_event_outlines.cpp
     viewer/test_event_pick.cpp
+    viewer/test_detector_inspector.cpp
+    viewer/test_detector_pick.cpp
+    viewer/test_detector_tree.cpp
     viewer/test_event_inspector.cpp
     viewer/test_wire_lod.cpp
     viewer/test_mesh_buffer_batch.cpp

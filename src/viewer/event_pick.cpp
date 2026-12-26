@@ -1,8 +1,8 @@
 #include <viewer/event_pick.hpp>
 
-#include <viewer/camera.hpp>
 #include <viewer/event_inspector.hpp>
 #include <viewer/event_wedge.hpp>
+#include <viewer/pick_ray.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -11,29 +11,6 @@
 
 namespace nodehammer::viewer {
 namespace {
-
-struct Ray {
-    glm::dvec3 origin;
-    glm::dvec3 direction;
-
-    glm::dvec3 at(double t) const { return origin + t * direction; }
-};
-
-// Parameterize by camera-space depth, so the clip limits apply even off
-// axis and for orthographic projections whose near plane is behind the eye.
-Ray cameraRay(const Camera &camera, glm::vec2 pixel, glm::vec2 viewport) {
-    const auto proj = camera.proj(viewport.x / viewport.y, true);
-    const auto world = glm::inverse(glm::dmat4(camera.view()));
-    const double x = (2.0 * pixel.x / viewport.x - 1.0) / proj[0][0];
-    const double y = (1.0 - 2.0 * pixel.y / viewport.y) / proj[1][1];
-    const glm::dvec3 offset = glm::dmat3(world) * glm::dvec3{x, y, 0};
-    const glm::dvec3 eye{world[3]};
-    const glm::dvec3 forward = -glm::dvec3(world[2]);
-    if (camera.projection == ProjectionMode::Orthographic) {
-        return {eye + offset, forward};
-    }
-    return {eye, forward + offset};
-}
 
 // Roots of a*t*t + 2*b*t + c. Test both surfaces because the nearest
 // one may lie inside the wedge or in front of the camera's near plane.
@@ -94,7 +71,8 @@ PickShape scaledShape(const EventInstance &item, EventShape shape, const EventBa
     return result;
 }
 
-template <class Hit> void intersect(EventShape shape, const Ray &ray, glm::dvec2 radii, Hit hit) {
+template <class Hit>
+void intersect(EventShape shape, const PickRay &ray, glm::dvec2 radii, Hit hit) {
     const auto &[o, d] = ray;
     if (shape == EventShape::Box) {
         double enter = -std::numeric_limits<double>::infinity();
@@ -151,13 +129,11 @@ template <class Hit> void intersect(EventShape shape, const Ray &ray, glm::dvec2
 
 std::optional<EventSelection> pickEvent(const EventRenderData &event, const Camera &camera,
                                         const Config &cfg, glm::vec2 pixel, glm::vec2 viewport) {
-    if (!(camera.near_plane < camera.far_plane) ||
-        !(pixel.x >= 0 && pixel.y >= 0 && pixel.x < viewport.x && pixel.y < viewport.y) ||
-        !std::isfinite(viewport.x) || !std::isfinite(viewport.y)) {
+    if (!validPick(camera, pixel, viewport)) {
         return {};
     }
-    const Ray ray = cameraRay(camera, pixel, viewport);
     const auto projection = camera.proj(viewport.x / viewport.y, true);
+    const auto ray = cameraRay(camera, pixel, viewport, projection);
     const auto view_proj = projection * camera.view();
     const float pixel_scale = 2.f / (viewport.y * projection[1][1]);
     const auto selected = selectedEventRows(event);
@@ -196,7 +172,7 @@ std::optional<EventSelection> pickEvent(const EventRenderData &event, const Came
                             continue;
                         }
                         const auto inverse = glm::inverse(axes);
-                        const Ray local{inverse * offset, inverse * ray.direction};
+                        const PickRay local{inverse * offset, inverse * ray.direction};
                         intersect(batch.shape, local, radii, [&](double t) {
                             const double z = depth + t;
                             if (z >= near_depth && z <= nearest &&

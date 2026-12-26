@@ -6,13 +6,14 @@
 [EDM4hep JSON import](connector.md#reading-edm4hep-json). The [event viewer](event-viewer.md)
 draws world-space and angular data. The [ODD sensor example](event-viewer.md#inspect-the-sensors-on-a-track)
 uses an in-memory detector catalog. The [external detector catalog](event-catalog.md)
-binds NHE records to annotated NHB geometry. Shape overrides, virtual
-segmentation and reverse picking remain proposals.
+binds NHE records to annotated NHB geometry. The [Geometry panel](event-viewer.md#inspect-and-hide-detector-parts)
+links picked sensors to event rows. Shape overrides and virtual segmentation
+remain proposals.
 
 An event should be useful with only world coordinates. A hit can also identify
 the sensor that recorded it. The viewer can then draw the sensor boundary even
 if the detector renderer combined a whole layer into one mesh. The same lookup
-can highlight a calorimeter cell or select all hits on a picked sensor.
+can highlight a calorimeter cell or list the hits on a picked sensor.
 
 ## Phase 1 implementation
 
@@ -382,37 +383,32 @@ can also highlight visible elements through its explicit links. The
 The [shader](../shaders/outline.glsl) tests the two adjacent face normals
 against the camera and expands silhouette edges to screen-width strokes.
 This works in the existing scene pass. It clips strokes at a wedge without
-adding new edges along the cut. A mask pass remains an option for more
-complex silhouettes and reverse picking.
+adding new edges along the cut.
 
-[Mesh merging](../src/tessellation/tessellation_pass.cpp#L1108-L1113)
-consumes child nodes. A draw ID identifies at most the rendered batch or
-instance. The viewer [retains the uncut source](../src/viewer/build_controller.cpp#L199-L223).
-Publish the matching source and catalog together with the successfully installed
-render scene. An in-flight or failed rebuild must never change the resolver
-used for the scene still on screen.
+[Mesh merging](../src/tessellation/tessellation_pass.cpp) consumes child
+nodes. Each merged instance records the source ordinals of its contributors.
+The [geometry tree](../src/viewer/detector_tree.cpp) uses those ordinals
+and the [uncut source](../src/viewer/build_controller.cpp) to recover the
+placement hierarchy, including ancestors skipped by a rendering preset.
+The merged parent controls visibility for the whole mesh.
 
-1. Resolve distinct hit keys once per event. Group by physical target and keep
-   the reverse list of contributing rows. Draw one outline per target with
-   at least one visible contributor. Update this count when a filter changes.
-2. Tessellate each selected solid or polygon lazily in local coordinates.
-   Cache by shape and tessellation settings. Instance the active placements
-   in a separate overlay. Keep the detector's existing merging and LOD.
-3. Draw the selected elements into a screen-space mask. Detect transitions
-   between background and foreground for silhouettes, including visible holes
-   in Boolean shapes. Use distinct transient IDs when touching sensors need
-   separate outlines. Apply the same depth and wedge tests as the scene,
-   with a small bias for coincident surfaces. Make X-ray display opt-in.
-4. Reuse that overlay for hover, hit selection, track-to-sensor selection
-   and cluster-to-cell highlighting. A fill pass can color the same elements
-   by energy, occupancy or detector status.
+The [detector picker](../src/viewer/detector_pick.cpp) tests the camera ray
+against visible meshes on the CPU. In **Sensitive** mode, it tests the
+original sensor solids inside candidate merged meshes, caching local
+triangles by shape. A sensitivity tag or catalog entry identifies a sensor.
+A replacement hull without retained contributors cannot identify individual
+sensors inside it.
 
-A hit already supplies a target. Ship this direction first. Clicking an
-arbitrary sensor inside a merged mesh needs a reverse lookup. Later, draw
-candidate elements into an ID pass or ray-test a spatial index with the same
-visibility rules. Resolve the transient ID to a catalog entry and use the
-event's reverse list to select the contributing hits. Keep the catalog
-immutable across events.
+The viewer resolves distinct element keys once per event, caches outline
+meshes by shape and draws one outline per placement with visible contributors.
+**Event links** uses the reverse list of contributing rows for the selected
+source ordinal. This requires the same detector and scale match as the
+event outlines. The list changes on every event. The catalog stays immutable.
+
+A future screen-space mask could capture more complex silhouettes, including
+visible holes in Boolean shapes. Separate transient IDs could distinguish
+touching sensors. A fill pass could color the same elements by energy,
+occupancy or detector status.
 
 ## First test on the Open Data Detector
 
@@ -451,7 +447,7 @@ of the resulting uncompressed file. The original fixture has no catalog.
 The following checks would establish parity between native and WASM.
 
 - Both hits land on the same 16.8 × 72 mm barrel sensor. Draw two points and
-  one outline. Selecting that outline returns rows 0 and 1 of collection 1.
+  one outline. Picking the sensor lists rows 0 and 1 of collection 1.
   Verify the channel IDs survive a JSON round trip exactly.
 - Merge the module, change LOD and move the cut. The placement stays fixed.
   Advance to an empty event and clear both hits and the outline without

@@ -52,6 +52,8 @@ ir::semantic::ElementCatalog eventCatalog(std::shared_ptr<const ir::semantic::Sc
 EventOutlines::EventOutlines(ir::semantic::ElementCatalog catalog) : catalog_(std::move(catalog)) {}
 
 void EventOutlines::prepare(const EventRenderData &data) {
+    prepared_ = data.source;
+    placements_.clear();
     targets_.clear();
     unresolved_ = 0;
     min_ = glm::vec3{std::numeric_limits<float>::max()};
@@ -62,13 +64,12 @@ void EventOutlines::prepare(const EventRenderData &data) {
     // Resolve each distinct key once, then coalesce aliases on the same
     // physical placement. A missing key or empty solid stays unresolved.
     std::map<std::pair<std::string_view, std::uint64_t>, std::optional<std::size_t>> keys;
-    std::map<std::uint64_t, std::size_t> placements;
     const auto resolve = [&](const DetectorElementKey &key) -> std::optional<std::size_t> {
         const auto p = catalog_.resolve(key);
         if (!p) {
             return {};
         }
-        if (auto it = placements.find(p->ordinal); it != placements.end()) {
+        if (auto it = placements_.find(p->ordinal); it != placements_.end()) {
             return it->second;
         }
         auto mesh = mesh_indices_.find(p->shape);
@@ -97,8 +98,8 @@ void EventOutlines::prepare(const EventRenderData &data) {
         min_ = glm::min(lo, min_);
         max_ = glm::max(hi, max_);
         const auto index = targets_.size();
-        placements.emplace(p->ordinal, index);
         targets_.push_back({{world, mesh->second, false}, {}});
+        placements_.emplace(p->ordinal, index);
         return index;
     };
     const auto add = [&](const std::optional<DetectorElementKey> &key, EventSelection contributor) {
@@ -142,6 +143,76 @@ void EventOutlines::prepare(const EventRenderData &data) {
             }
         }
     }
+}
+
+std::span<const EventSelection> EventOutlines::contributors(std::uint64_t ordinal) const {
+    if (const auto it = placements_.find(ordinal); it != placements_.end()) {
+        return targets_.at(it->second).contributors;
+    }
+    return {};
+}
+
+const EventLayer *EventOutlines::linkedLayer(const EventRenderData &data,
+                                             EventSelection row) const {
+    if (placements_.empty() || !data.source.valid() || !prepared_.valid() ||
+        &detail::EventAccess::get(data.source) != &detail::EventAccess::get(prepared_) ||
+        row.layer >= data.layers.size()) {
+        return nullptr;
+    }
+    const auto &layer = data.layers.at(row.layer);
+    return row.row < layer.rows ? &layer : nullptr;
+}
+
+std::optional<std::uint64_t>
+EventOutlines::ordinalFor(const std::optional<DetectorElementKey> &key) const {
+    if (key) {
+        const auto p = catalog_.resolve(*key);
+        if (p && placements_.contains(p->ordinal)) {
+            return p->ordinal;
+        }
+    }
+    return {};
+}
+
+std::optional<std::uint64_t> EventOutlines::placement(const EventRenderData &data,
+                                                      EventSelection row, std::size_t state) const {
+    const auto *layer = linkedLayer(data, row);
+    if (!layer) {
+        return {};
+    }
+    const auto &event = detail::EventAccess::get(data.source);
+    const auto index = layer->collection;
+    if (layer->kind == EventKind::Hit) {
+        return ordinalFor(event.hits.at(index).rows.at(row.row).element);
+    }
+    if (layer->kind == EventKind::Cell) {
+        return ordinalFor(event.caloCells.at(index).rows.at(row.row).element);
+    }
+    if (layer->kind == EventKind::Track) {
+        const auto &states = event.tracks.at(index).rows.at(row.row).states;
+        if (states && state < states->size()) {
+            return ordinalFor(states->at(state).element);
+        }
+    }
+    return {};
+}
+
+std::optional<std::size_t> EventOutlines::stateAt(const EventRenderData &data, EventSelection row,
+                                                  std::uint64_t ordinal) const {
+    const auto *layer = linkedLayer(data, row);
+    if (!layer || layer->kind != EventKind::Track || !placements_.contains(ordinal)) {
+        return {};
+    }
+    const auto &event = detail::EventAccess::get(data.source);
+    const auto &states = event.tracks.at(layer->collection).rows.at(row.row).states;
+    if (states) {
+        for (std::size_t i = 0; i < states->size(); ++i) {
+            if (ordinalFor(states->at(i).element) == ordinal) {
+                return i;
+            }
+        }
+    }
+    return {};
 }
 
 std::vector<OutlineInstance> EventOutlines::visible(const EventRenderData &data) const {

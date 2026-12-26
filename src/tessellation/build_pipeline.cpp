@@ -128,7 +128,7 @@ bool BuildPipeline::advanceStep(std::uint64_t budget_ns) {
     case Phase::PreparingTessellation:
         // Indexing and the effective-node counting pass have no cheap total.
         // Publish this stage before start() performs that synchronous work.
-        s.tess_job.start(s.prep.config, s.prep.scene, &s.prep.cutOverrides);
+        s.tess_job.start(s.prep.config, s.prep.scene, &s.prep.cutOverrides, &s.prep.sourceMapping);
         s.phase = Phase::Tessellating;
         return false;
     case Phase::Tessellating:

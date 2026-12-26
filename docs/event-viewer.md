@@ -33,6 +33,49 @@ Event positions are in millimetres. The ODD detector uses centimetres, so
 choose **cm** in the Events panel or supply 0.1 world units per mm. The
 default scale is 1 for detectors in millimetres.
 
+## Inspect and hide detector parts
+
+Open the full ODD geometry to try the calorimeter controls.
+
+```bash
+nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd.toml open
+```
+
+Open the **Geometry** tab beside **Project**. If you closed it, choose
+**View > Geometry**. Click the eyes beside **ECal** and **HCal** to hide
+both calorimeters. A partial eye means some children are hidden. **Isolate**
+keeps just the selected branch. **Show all** restores every branch in the
+current build. These controls leave event objects and their outlines alone.
+Visibility and selection carry over to matching placements when you rebuild
+with the same geometry. They stay local to the session.
+
+Click a search result or a part in the scene to reveal it in the tree and
+highlight it in the scene. The search matches part names regardless of case.
+**Frame** fits the selection to the camera. **Parent** moves up one level.
+The inspector shows the placement path and, when available, the logical
+volume, material, shape, position, tags and readout IDs. Click a value to
+copy it. **Pick** controls what a scene click selects.
+
+- **Auto** tries event objects first, even through material, then the detector.
+- **Detector** picks the nearest visible detector surface, ignoring events.
+- **Sensitive** looks through passive material for the nearest sensor. It
+  requires sensitivity tags or a detector catalog.
+
+Detector picks respect the wedge and hidden branches. If a Boolean cut
+falls back to a bounding box, **Sensitive** can differ from what you see
+because it tests the original sensor inside a merged mesh.
+
+You can hide individual placements with an eye. A lock means the renderer
+merged that part into a larger mesh. You can still inspect a retained
+sensor and see its outline.
+Follow **Merged into** to hide the whole mesh.
+
+With a matching event, **Event links** lists hits and cells on that
+placement, along with tracks that reference it in a track state. Click
+an enabled link to inspect the row in **Events**. A track opens at its first
+state on that placement. **Inspect geometry** takes you back to the element
+for the selected hit, cell or track state if it is in the current build.
+
 ## Inspect the sensors on a track
 
 With the bundled `odd.nhb.zst` loaded, choose **Load ODD demo**, select
@@ -59,8 +102,8 @@ to clear the outlines and select **Frame event** to see the full collision.
 **Sensor outlines** uses the original placements even when detector meshes
 are merged. Outlines normally respect depth and event clipping. **X-ray**
 (`--event-outline-xray`) disables depth testing for outlines only. Click a
-hit or select a tree row to highlight a sensor. Clicking a detector module
-directly is still future work.
+hit or select an event row to highlight a sensor. To pick the sensor itself,
+show **Detector** and choose **Sensitive** in [Geometry](#inspect-and-hide-detector-parts).
 
 The readout IDs are synthetic and live in memory. The example checks the
 compressed fixture bytes and the unit scale. A different file, even a
@@ -251,8 +294,8 @@ whole source row in white, including every segment of a selected track.
 event units. It also previews attributes, track states and linked cells with
 weights when available. A missing momentum stays absent.
 
-Picking uses the nearest event surface along the camera ray. It respects
-collection visibility, energy cuts and event clipping. You can pick through
+In **Auto** mode, picking uses the nearest event surface along the camera ray.
+It respects collection visibility, energy cuts and event clipping. You can pick through
 detector material. Hide the detector or use a cutaway to see an obscured
 highlight. Curved shapes use analytic intersections, so clicks next to a
 faceted edge can differ slightly from the rendered silhouette.

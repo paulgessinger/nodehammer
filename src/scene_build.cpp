@@ -40,7 +40,8 @@ prepareSceneForTessellationFromInputs(config::NHConfig config, const ir::semanti
     if (!prep.config.selection.empty()) {
         DiagnosticList selectionDiags;
         scene = ir::semantic::selectCopy(selectionSource, prep.config.selection,
-                                         prep.config.hoistOrphans, selectionDiags);
+                                         prep.config.hoistOrphans, selectionDiags,
+                                         &prep.sourceMapping.selected);
         prep.diags.append(selectionDiags);
     } else {
         if (carved)
@@ -56,7 +57,7 @@ prepareSceneForTessellationFromInputs(config::NHConfig config, const ir::semanti
     prep.diags.append(chamberDiags);
     diagnostics::throwIfErrors(chamberDiags, "drift chamber optimization");
 
-    auto approximationDiags = geometry::approximate(scene, prep.config);
+    auto approximationDiags = geometry::approximate(scene, prep.config, &prep.sourceMapping.hulls);
     prep.diags.append(approximationDiags);
     diagnostics::throwIfErrors(approximationDiags, "geometry approximation");
 

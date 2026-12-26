@@ -2,14 +2,12 @@
 
 #include <viewer/config.hpp>
 
+#include <functional>
 #include <glm/glm.hpp>
+#include <ir/render.hpp>
 #include <memory>
 #include <sokol_gfx.h>
 #include <string_view>
-
-namespace nodehammer::ir::render {
-struct Scene;
-} // namespace nodehammer::ir::render
 
 namespace nodehammer::viewer {
 
@@ -66,6 +64,12 @@ class SceneRenderer {
 
     /// Terminal upload failure, cleared by clearScene or beginUpload.
     [[nodiscard]] std::string_view uploadError() const;
+
+    /// Apply placement visibility and highlighting after upload, before prepareLighting.
+    /// Predicates run here only, against this renderer's node IDs. Empty predicates
+    /// restore the default (all visible, none highlighted).
+    void setNodeDisplay(const std::function<bool(ir::render::NodeId)> &hidden,
+                        const std::function<bool(ir::render::NodeId)> &selected, bool branch);
 
     /// Drop the currently-uploaded scene (shared buffers, materials, draw
     /// groups, instance buffer). Keeps shaders / pipelines / IBL alive so

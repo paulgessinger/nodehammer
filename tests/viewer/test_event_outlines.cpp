@@ -52,6 +52,10 @@ TEST_CASE("Event outlines share ODD sensor meshes across hits, placements and ev
     REQUIRE(outlines.unresolved() == 0);
     REQUIRE(outlines.size() == 5);
     REQUIRE(outlines.meshes().size() == 2);
+    const auto links = outlines.contributors(5255);
+    CHECK(std::ranges::find(links, EventSelection{0, 0}) != links.end());
+    CHECK(std::ranges::find(links, EventSelection{0, 1}) != links.end());
+    CHECK(outlines.contributors(0).empty());
     const auto visible = outlines.visible(data);
     REQUIRE(visible.size() == 5);
     CHECK(visible.at(0).mesh == visible.at(1).mesh);
@@ -103,9 +107,11 @@ TEST_CASE("Event outlines keep aliases together and report distinct unresolved k
     CHECK(outlines.visible(data).size() == 1);
     data.layers.at(1).visible = false;
     CHECK(outlines.visible(data).empty());
+    CHECK(outlines.contributors(0).size() == 2);
     outlines.prepare({});
     CHECK(outlines.size() == 0);
     CHECK(outlines.unresolved() == 0);
+    CHECK(outlines.contributors(0).empty());
 }
 
 TEST_CASE("Event outlines honor signed cuts on ID-only cells linked to a cluster") {
@@ -117,6 +123,9 @@ TEST_CASE("Event outlines honor signed cuts on ID-only cells linked to a cluster
     CHECK(data.instance_count == 0);
     EventOutlines outlines{ElementCatalog{sensor(), {{{"E", 1}, 0}}}};
     outlines.prepare(data);
+    CHECK(outlines.placement(data, {0, 0}) == 0);
+    CHECK_FALSE(outlines.placement(data, {1, 0}));
+    CHECK_FALSE(outlines.stateAt(data, {0, 0}, 0));
     data.layers.at(0).energy_cut = 2.f;
     data.selection = EventSelection{1, 0};
     const auto instances = outlines.visible(data);
@@ -125,6 +134,41 @@ TEST_CASE("Event outlines honor signed cuts on ID-only cells linked to a cluster
     data.layers.at(0).energy_cut = 2.1f;
     CHECK_FALSE(eventRowVisible(data, {0, 0}));
     CHECK(outlines.visible(data).empty());
+}
+
+TEST_CASE("Event outlines navigate to the first matching track state in the prepared event") {
+    EventBuilder event{"states"};
+    event.hits("Pixels").add({.element = DetectorElementKey{"P", 7}});
+    const auto tracks = event.tracks("Tracks");
+    const auto track = tracks.add();
+    track.addState({.flags = {.hole = true}, .element = DetectorElementKey{"P", 6}});
+    track.addState({.flags = {.hole = true}, .element = DetectorElementKey{"P", 7}});
+    track.addState({.flags = {.hole = true}, .element = DetectorElementKey{"Alias", 7}});
+    tracks.add();
+    const auto data = prepareEvent(event.finish());
+    EventOutlines outlines{ElementCatalog{sensor(), {{{"P", 7}, 0}, {{"Alias", 7}, 0}}}};
+    outlines.prepare(data);
+    const EventSelection hit{0, 0}, fitted{1, 0};
+    CHECK(outlines.placement(data, hit) == 0);
+    CHECK_FALSE(outlines.stateAt(data, hit, 0));
+    CHECK_FALSE(outlines.placement(data, fitted));
+    CHECK(outlines.placement(data, fitted, 1) == 0);
+    CHECK(outlines.placement(data, fitted, 2) == 0);
+    CHECK_FALSE(outlines.placement(data, fitted, 3));
+    CHECK(outlines.stateAt(data, fitted, 0) == 1);
+    CHECK_FALSE(outlines.stateAt(data, fitted, 1));
+    CHECK(outlines.contributors(0).size() == 2);
+    for (const EventSelection row :
+         {EventSelection{1, 1}, EventSelection{1, 2}, EventSelection{2, 0}}) {
+        CHECK_FALSE(outlines.placement(data, row));
+        CHECK_FALSE(outlines.stateAt(data, row, 0));
+    }
+
+    EventBuilder next{"new"};
+    next.hits("Pixels").add({.element = DetectorElementKey{"P", 7}});
+    outlines.prepare(prepareEvent(next.finish()));
+    CHECK_FALSE(outlines.placement(data, hit));
+    CHECK_FALSE(outlines.stateAt(data, fitted, 0));
 }
 
 TEST_CASE("Event outlines accept a hole without inventing a measurement") {

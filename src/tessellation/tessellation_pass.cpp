@@ -4,6 +4,7 @@
 #include <geometry/drift_chamber.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <selection/predicate.hpp>
+#include <tessellation/occurrence_mapping.hpp>
 #include <tessellation/occurrence_nodes.hpp>
 #include <tessellation/primitive_tessellator.hpp>
 #include <tessellation/shading.hpp>
@@ -30,6 +31,7 @@
 #include <limits>
 #include <map>
 #include <queue>
+#include <set>
 #include <tuple>
 
 namespace nodehammer::tessellation {
@@ -184,6 +186,10 @@ struct MergeCacheKeyHash {
 struct MergeResult {
     std::vector<ir::render::MeshBinding> detail;
     std::vector<ir::render::MeshBinding> proxy;
+    // A prototype can include empty cut solids or failed Boolean operations.
+    // Cache their shape and tessellation settings, never instance identities.
+    using EmptyShape = std::tuple<uint64_t, int, double, config::Shading, double>;
+    std::set<EmptyShape> emptyShapes;
 };
 
 struct MergeDescendant {
@@ -193,6 +199,12 @@ struct MergeDescendant {
     double genericTrapTolerance{0.01};
     config::Shading shading{config::Shading::Preserve};
     double smoothAngle{30.0};
+    ir::semantic::ShapeId shapeId{};
+    bool contributed{};
+
+    [[nodiscard]] MergeResult::EmptyShape shapeKey() const {
+        return {shapeId.value, maxSegmentsCircle, genericTrapTolerance, shading, smoothAngle};
+    }
 };
 
 struct PrototypeDescendantSignature {
@@ -841,6 +853,7 @@ struct TessellationJob::Impl {
     const ir::semantic::GeometryCatalogs *scene{nullptr};
     const ir::expanded::Scene *expanded{nullptr};
     std::unique_ptr<OccurrenceNodes> occurrences;
+    const OccurrenceMapping *sourceMapping{};
     const OccurrenceOverrides *cutOverrides{};
     ir::expanded::NodeId rootId;
 
@@ -1129,6 +1142,12 @@ bool TessellationJob::Impl::stepOneNode() {
     rn.localTransform = glm::mat4(semNode.localTransform);
     rn.worldTransform = glm::mat4(semNode.worldTransform);
     rn.semanticNodeId = semId;
+    if (sourceMapping) {
+        // Occurrence IDs are one-based preorder in the tessellator input.
+        const auto source = sourceMapping->resolve(semId.value - 1);
+        rn.sourceOrdinal = source.ordinal;
+        rn.mergedDescendants = source.hull;
+    }
 
     if (semNode.parentId.has_value() && nodeMap.contains(*semNode.parentId)) {
         const ir::render::NodeId parentRnId = nodeMap.at(*semNode.parentId);
@@ -1265,8 +1284,24 @@ bool TessellationJob::Impl::tessellateMergeDescendants(const ir::expanded::Node 
              descTess.genericTrapTolerance, descTess.shading, descTess.smoothAngle});
         mergeDescendants.push_back({mergeDesc.nodeId, mergeDesc.toMergeLocal, descSegs,
                                     descTess.genericTrapTolerance, descTess.shading,
-                                    descTess.smoothAngle});
+                                    descTess.smoothAngle, descLv.shapeId});
     }
+
+    rn.mergedDescendants = sourceMapping != nullptr;
+    // The merge key ignores traversal order. Use this instance's own
+    // occurrence IDs even when its mesh bindings come from the cache.
+    const auto recordContributors = [&](const MergeResult &prototype) {
+        if (!sourceMapping) {
+            return;
+        }
+        rn.mergedOrdinals.reserve(mergeDescendants.size());
+        for (const auto &desc : mergeDescendants) {
+            if (!prototype.emptyShapes.contains(desc.shapeKey())) {
+                rn.mergedOrdinals.push_back(sourceMapping->resolve(desc.nodeId.value - 1).ordinal);
+            }
+        }
+        std::ranges::sort(rn.mergedOrdinals);
+    };
 
     if (!tryUsePrototypeMergeKey(*scene, semNode.logVolId, mergeKey)) {
         sortMergeDescendants(mergeKey.descendants);
@@ -1285,6 +1320,7 @@ bool TessellationJob::Impl::tessellateMergeDescendants(const ir::expanded::Node 
         }
         rn.meshBindings = mcIt->second.detail;
         rn.lodProxyBindings = mcIt->second.proxy;
+        recordContributors(mcIt->second);
         result.scene.nodes[rnId] = std::move(rn);
         return true;
     }
@@ -1314,7 +1350,7 @@ bool TessellationJob::Impl::tessellateMergeDescendants(const ir::expanded::Node 
     glm::vec3 stackWeightedColor{0.f};
     float stackTotalWeight{0.f};
 
-    for (const auto &mergeDesc : mergeDescendants) {
+    for (auto &mergeDesc : mergeDescendants) {
         const auto descId = mergeDesc.nodeId;
         const auto descendantRead = nodeAt(descId);
         const auto &descNode = descendantRead.get();
@@ -1400,6 +1436,7 @@ bool TessellationJob::Impl::tessellateMergeDescendants(const ir::expanded::Node 
         if (srcMesh.vertices.empty()) {
             continue;
         }
+        mergeDesc.contributed = srcMesh.indices.size() >= 3;
 
         // Resolve material — use red proxy for bbox fallbacks.
         ir::render::MaterialId rmId = isBBoxProxy
@@ -1585,7 +1622,16 @@ bool TessellationJob::Impl::tessellateMergeDescendants(const ir::expanded::Node 
         rn.meshBindings.push_back({mid, rmId});
     }
 
-    mergeCache[std::move(mergeKey)] = MergeResult{rn.meshBindings, rn.lodProxyBindings};
+    MergeResult prototype{rn.meshBindings, rn.lodProxyBindings, {}};
+    if (sourceMapping) {
+        for (const auto &desc : mergeDescendants) {
+            if (!desc.contributed) {
+                prototype.emptyShapes.insert(desc.shapeKey());
+            }
+        }
+    }
+    recordContributors(prototype);
+    mergeCache[std::move(mergeKey)] = std::move(prototype);
 
     // Don't enqueue children — they've been consumed by the merge.
     result.scene.nodes[rnId] = std::move(rn);
@@ -1687,6 +1733,7 @@ bool TessellationJob::Impl::tessellateWireNode(const ir::expanded::Node &semNode
             child.name = semNode.name + "_span" + std::to_string(rn.children.size());
             child.parentId = root;
             child.semanticNodeId = semNode.id;
+            child.sourceOrdinal = rn.sourceOrdinal;
             child.extras = rn.extras;
             const auto transform = localSpan(span);
             child.localTransform = glm::mat4(transform);
@@ -1873,13 +1920,15 @@ void TessellationJob::start(const config::NHConfig &config, const ir::expanded::
 }
 
 void TessellationJob::start(const config::NHConfig &config, const ir::semantic::Scene &scene,
-                            const OccurrenceOverrides *overrides) {
+                            const OccurrenceOverrides *overrides,
+                            const OccurrenceMapping *mapping) {
     // std::atomic members make Impl non-copyable; replace the unique_ptr
     // wholesale to reset the job between runs.
     impl_ = std::make_unique<Impl>();
     impl_->config = &config;
     impl_->scene = &scene;
     impl_->cutOverrides = overrides;
+    impl_->sourceMapping = mapping;
     impl_->occurrences = std::make_unique<OccurrenceNodes>(scene, overrides);
     impl_->rootId = ir::expanded::NodeId{1};
     impl_->initialize();

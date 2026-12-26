@@ -90,6 +90,7 @@ ir::render::Scene makeScene() {
         n.id = rootId;
         n.name = "root";
         n.semanticNodeId = ir::expanded::NodeId{42};
+        n.sourceOrdinal = 0;
         scene.nodes[rootId] = n;
     }
     // Child with non-identity transforms + two mesh bindings.
@@ -111,6 +112,9 @@ ir::render::Scene makeScene() {
         // no-op in WASM (proxies cross the worker→viewer boundary as bytes).
         n.lodProxyBindings = {ir::render::MeshBinding{meshB, matBare}};
         n.semanticNodeId = ir::expanded::NodeId{43};
+        n.sourceOrdinal = 123;
+        n.mergedDescendants = true;
+        n.mergedOrdinals = {124, 9007199254740993ULL};
         scene.nodes[childId] = n;
         scene.nodes[rootId].children.push_back(childId);
     }
@@ -326,6 +330,9 @@ TEST_CASE("Render FlatBuffer roundtrip: hierarchy, transforms, bindings",
     REQUIRE(root->children.size() == 1);
     REQUIRE(root->children[0] == child->id);
     REQUIRE(root->semanticNodeId == ir::expanded::NodeId{42});
+    CHECK(root->sourceOrdinal == 0);
+    CHECK_FALSE(root->mergedDescendants);
+    CHECK(root->mergedOrdinals.empty());
     REQUIRE(restored.rootId == root->id);
 
     // Child: parent link, transforms (column-major fidelity), two bindings.
@@ -346,6 +353,9 @@ TEST_CASE("Render FlatBuffer roundtrip: hierarchy, transforms, bindings",
     // Nodes without proxies stay empty (default field absent in the buffer).
     REQUIRE(grand->lodProxyBindings.empty());
     REQUIRE(child->semanticNodeId == ir::expanded::NodeId{43});
+    CHECK(child->sourceOrdinal == 123);
+    CHECK(child->mergedDescendants);
+    CHECK(child->mergedOrdinals == original.nodes.at(child->id).mergedOrdinals);
 
     // Grandchild: identity transform, parent link, single binding.
     REQUIRE(grand->parentId.has_value());
@@ -353,6 +363,7 @@ TEST_CASE("Render FlatBuffer roundtrip: hierarchy, transforms, bindings",
     REQUIRE(grand->localTransform[0][0] == Approx(1.f));
     REQUIRE(grand->localTransform[3][0] == Approx(0.f));
     REQUIRE(grand->meshBindings.size() == 1);
+    CHECK_FALSE(grand->sourceOrdinal);
 }
 
 TEST_CASE("Render FlatBuffer: Layer 1 API composes", "[ir][render][flatbuffer]") {

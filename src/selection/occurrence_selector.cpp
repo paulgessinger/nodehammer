@@ -4,6 +4,7 @@
 #include <ir/semantic/occurrence_index.hpp>
 #include <selection/predicate.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <format>
 #include <type_traits>
@@ -321,6 +322,24 @@ struct OccurrenceIndex : SourceOccurrenceIndex {
     }
 };
 } // namespace detail
+
+uint64_t SelectionOrdinals::sourceOrdinal(uint64_t retained) const {
+    if (!mask_) {
+        return retained;
+    }
+    if (retained >= mask_->size()) {
+        throw std::out_of_range("invalid retained ordinal");
+    }
+    // Invert the prefix counts, including runs of entirely dropped words.
+    const auto &prefix = mask_->prefix;
+    const auto end = std::upper_bound(prefix.begin(), prefix.end(), retained);
+    const auto word = static_cast<std::size_t>(end - prefix.begin() - 1);
+    auto bits = mask_->words.at(word);
+    for (auto i = prefix.at(word); i < retained; ++i) {
+        bits &= bits - 1;
+    }
+    return static_cast<uint64_t>(word) * 64 + static_cast<uint64_t>(std::countr_zero(bits));
+}
 
 uint64_t OccurrenceEvaluation::keptCount() const { return mask_->size(); }
 uint64_t OccurrenceEvaluation::droppedCount() const { return inputCount_ - keptCount(); }

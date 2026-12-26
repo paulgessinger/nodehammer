@@ -6,6 +6,10 @@
 
 #include <vector>
 
+namespace nodehammer::selection {
+class SelectionOrdinals;
+}
+
 namespace nodehammer::ir::semantic {
 
 /// Select physical occurrences directly from shared geometry, without expanding
@@ -16,6 +20,6 @@ DiagnosticList select(Scene &scene, const std::vector<config::SelectionRule> &ru
 /// copying the entire source. The viewer keeps the annotated original, so a
 /// reduced working copy omits its catalog without reporting a loss on export.
 Scene selectCopy(const Scene &scene, const std::vector<config::SelectionRule> &rules, bool hoist,
-                 DiagnosticList &diags);
+                 DiagnosticList &diags, selection::SelectionOrdinals *ordinals = nullptr);
 
 } // namespace nodehammer::ir::semantic

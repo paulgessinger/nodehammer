@@ -25,6 +25,10 @@ struct Camera;
 struct IblSettings;
 struct EventView;
 class EventStep;
+class DetectorTree;
+class EventOutlines;
+enum class GeometryAction;
+enum class PickMode;
 
 namespace ui {
 
@@ -38,6 +42,9 @@ struct UiState {
     bool show_debug{true};
     bool show_events{false};
     bool focus_events{false};
+    bool show_geometry{true};
+    bool focus_geometry{};
+    char geometry_search[128]{};
     bool dockspace_built{false};
 
     // Sync-to-URL window (web): which steer to write to the address bar and
@@ -64,6 +71,9 @@ struct UiActions {
     /// Publish the current project as a self-contained web package (web only).
     std::function<void()> publish_package;
     std::function<void()> frame_scene;
+    std::function<DetectorTree *()> geometry_tree;
+    std::function<void(GeometryAction, std::size_t)> geometry_action;
+    std::function<void(std::uint64_t)> reveal_placement;
     std::function<void()> demo_events, clear_events, frame_event;
     std::function<void()> next_step, stop_step;
     std::function<void(bool)> pause_events;
@@ -73,7 +83,7 @@ struct UiActions {
     std::function<void()> clear_event_selection;
     std::function<void(std::string_view, std::string_view, std::optional<double>)> open_events;
     std::function<void(std::size_t, float)> select_event;
-    std::function<void(std::size_t, std::size_t)> select_event_row;
+    std::function<void(std::size_t, std::size_t, std::size_t)> select_event_row;
     std::function<void()> close_project;
     std::function<void()> rescan_project;
     std::function<void()> rebake_ibl;
@@ -182,6 +192,8 @@ struct ViewerUiContext {
     bool hdr_supported{false};
     IblSettings *ibl_settings{nullptr};
     EventView *events{nullptr};
+    const std::optional<EventOutlines> *outlines{};
+    PickMode *pick_mode{};
     std::shared_ptr<const EventStep> event_step;
     bool event_stopping{false};
     bool events_paused{};

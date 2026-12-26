@@ -113,7 +113,8 @@ class Definitions {
 // A disengaged result means the original topology is retained (or selection failed).
 static std::optional<Scene> projectSelection(const Scene &scene,
                                              const std::vector<config::SelectionRule> &rules,
-                                             bool hoist, DiagnosticList &diags) {
+                                             bool hoist, DiagnosticList &diags,
+                                             selection::SelectionOrdinals *ordinals = nullptr) {
     if (scene.logVols.empty() && scene.root.logVolId.value == 0) {
         return {};
     }
@@ -124,6 +125,9 @@ static std::optional<Scene> projectSelection(const Scene &scene,
     diags = selected.diagnostics();
     if (diags.hasErrors() || selected.size() == original.size())
         return std::nullopt;
+    if (ordinals) {
+        *ordinals = selected.ordinals();
+    }
 
     Scene result;
     result.sourceFile = scene.sourceFile;
@@ -257,8 +261,11 @@ DiagnosticList select(Scene &scene, const std::vector<config::SelectionRule> &ru
 }
 
 Scene selectCopy(const Scene &scene, const std::vector<config::SelectionRule> &rules, bool hoist,
-                 DiagnosticList &diags) {
-    auto result = projectSelection(scene, rules, hoist, diags);
+                 DiagnosticList &diags, selection::SelectionOrdinals *ordinals) {
+    if (ordinals) {
+        *ordinals = {};
+    }
+    auto result = projectSelection(scene, rules, hoist, diags, ordinals);
     if (result)
         return std::move(*result);
     auto copy = scene;

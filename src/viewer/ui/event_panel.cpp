@@ -1,5 +1,6 @@
 #include "event_panel.hpp"
 
+#include <viewer/event_outlines.hpp>
 #include <viewer/event_source.hpp>
 #include <viewer/event_step.hpp>
 
@@ -302,7 +303,7 @@ void trackStateDetails(EventView &view, const UiActions &actions) {
         const bool visible = eventRowVisible(view.current, *hit);
         ImGui::BeginDisabled(!visible);
         if (ImGui::SmallButton("Inspect linked hit")) {
-            actions.select_event_row(hit->layer, hit->row);
+            actions.select_event_row(hit->layer, hit->row, 0);
         }
         ImGui::EndDisabled();
         if (!visible && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -311,7 +312,7 @@ void trackStateDetails(EventView &view, const UiActions &actions) {
     }
 }
 
-void selectionDetails(EventView &view, const UiActions &actions) {
+void selectionDetails(EventView &view, const ViewerUiContext &ctx, const UiActions &actions) {
     if (!view.current.selection) {
         ImGui::TextDisabled("Select a row or click an event object.");
         return;
@@ -323,6 +324,16 @@ void selectionDetails(EventView &view, const UiActions &actions) {
     if (ImGui::SmallButton("Clear selection")) {
         actions.clear_event_selection();
         return;
+    }
+    if (ctx.outlines && *ctx.outlines && actions.reveal_placement) {
+        const auto state = view.track_state ? view.track_state->index : 0;
+        if (const auto ordinal = (*ctx.outlines)->placement(view.current, selected, state)) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Inspect geometry")) {
+                actions.reveal_placement(*ordinal);
+            }
+            ImGui::SetItemTooltip("Reveal this detector element in the Geometry tree");
+        }
     }
     if (view.reset_inspector_scroll) {
         ImGui::SetNextWindowScroll({0.f, 0.f});
@@ -364,7 +375,7 @@ void collectionRows(const EventRenderData &data, std::size_t index, int reveal,
                 const auto label = eventRowLabel(data, ref);
                 ImGui::BeginDisabled(!eventRowVisible(data, ref));
                 if (ImGui::Selectable(label.c_str(), data.selection == ref)) {
-                    actions.select_event_row(index, ref.row);
+                    actions.select_event_row(index, ref.row, 0);
                 }
                 ImGui::EndDisabled();
             }
@@ -551,7 +562,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     }
     ImGui::TextDisabled("%u draws   %u instances", ctx.event_draws, ctx.event_instances);
     hitAndTrackControls(view.current, actions);
-    selectionDetails(view, actions);
+    selectionDetails(view, ctx, actions);
     ImGui::SeparatorText("Collections");
     if (!view.current.instance_count && !view.visible_outlines) {
         ImGui::TextWrapped("No drawable positions or directions in this event.");

@@ -16,20 +16,18 @@
 #include <ir/fb/semantic/flatbuffer.hpp>
 #include <ir/fb/semantic/importer.hpp>
 #include <ir/synthetic/semantic/importer.hpp>
-#include <scene_build.hpp>
-#include <tessellation/tessellation_job.hpp>
-#include <tessellation/tessellation_pass.hpp>
+#include <tessellation/build_pipeline.hpp>
 #include <tessellation/wedge_cut.hpp>
 
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
 
 using namespace nodehammer;
 using namespace nodehammer::ir;
-using namespace nodehammer::pipeline;
 using namespace nodehammer::tessellation;
 using namespace nodehammer::config;
 
@@ -45,26 +43,17 @@ std::vector<std::byte> runComputePipeline(std::span<const std::byte> sceneBytes,
     auto loaded = ConfigLoader::loadFromString(configToml, "<worker-config>");
     REQUIRE_FALSE(loaded.diags.hasErrors());
 
-    ScenePrepResult prep = prepareSceneForTessellationFromInputs(
-        std::move(loaded.config), std::move(imported.scene), std::nullopt);
-
-    auto physical = ir::semantic::expand(prep.scene);
-    if (wedge) {
-        WedgeCutJob job;
-        job.start(physical, *wedge);
-        while (!job.advance(std::numeric_limits<std::uint64_t>::max())) {
-        }
-        (void)job.take();
+    BuildPipeline pipe;
+    pipe.start(std::make_shared<const NHConfig>(std::move(loaded.config)),
+               std::make_shared<const semantic::Scene>(std::move(imported.scene)), wedge);
+    while (!pipe.advance(std::numeric_limits<std::uint64_t>::max())) {
     }
-
-    TessellationJob tess;
-    tess.start(prep.config, physical);
-    while (!tess.advance(std::numeric_limits<std::uint64_t>::max())) {
-    }
-    TessellationPassResult result = tess.take();
+    const auto result = pipe.take();
+    REQUIRE_FALSE(result.failure);
+    REQUIRE(result.scene);
     REQUIRE_FALSE(result.diags.hasErrors());
 
-    return renderSceneToBytes(result.scene);
+    return renderSceneToBytes(*result.scene);
 }
 
 } // namespace
@@ -79,6 +68,10 @@ TEST_CASE("Compute pipeline: nested boxes -> NHR8 render bytes", "[compute][pipe
     // The bytes the worker would transfer back deserialize to a usable scene.
     auto render = renderSceneFromBytes(std::as_bytes(std::span{renderBytes}));
     REQUIRE(render.nodes.contains(render.rootId));
+    const auto &root = render.nodes.at(render.rootId);
+    CHECK(root.sourceOrdinal == 0);
+    REQUIRE(root.children.size() == 1);
+    CHECK(render.nodes.at(root.children.front()).sourceOrdinal == 1);
     REQUIRE(!render.meshAssets.empty());
     // Each mesh asset carries real geometry.
     for (const auto &[id, mesh] : render.meshAssets) {
@@ -101,4 +94,5 @@ TEST_CASE("Compute pipeline: wedge cut path runs end-to-end", "[compute][pipelin
 
     auto render = renderSceneFromBytes(std::as_bytes(std::span{renderBytes}));
     REQUIRE(render.nodes.contains(render.rootId));
+    CHECK(render.nodes.at(render.rootId).sourceOrdinal == 0);
 }

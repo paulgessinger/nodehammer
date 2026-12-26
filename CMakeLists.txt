@@ -186,7 +186,8 @@ include(cmake/Connector.cmake)
 # Monotonic; never reused.
 # Schema 2 workers understand NHS9 parametric extrusion/trap payloads.
 # Schema 3 viewers require NHE1 records with NHF2 FlatBuffers payloads.
-set(NH_WEB_RUNTIME_SCHEMA 3)
+# Schema 4 workers preserve detector placement identity through tessellation.
+set(NH_WEB_RUNTIME_SCHEMA 4)
 set(NH_WEB_RUNTIME_STAMP "nh_runtime.json")
 set(NH_WEB_RUNTIME_DIR "${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/web")
 
@@ -331,6 +332,9 @@ set(NH_CORE_SOURCES
 set(NH_APP_SOURCES
     src/viewer/app_state.cpp
     src/viewer/camera.cpp
+    src/viewer/detector_inspector.cpp
+    src/viewer/detector_pick.cpp
+    src/viewer/detector_tree.cpp
     src/viewer/event_render_data.cpp
     src/viewer/event_track_path.cpp
     src/viewer/event_source.cpp
