@@ -67,6 +67,25 @@ TEST_CASE("event picking keeps row identity across missing geometry and energy c
     CHECK((scene.pick() == EventSelection{0, 1}));
 }
 
+TEST_CASE("event picking follows the capped outward tower in detector world units",
+          "[viewer][event_pick]") {
+    nodehammer::EventBuilder event{"calo"};
+    event.caloCells("AllCalo").add({.energy = -410., .direction = {.phi = 0., .eta = 0.}});
+    PickScene scene;
+    scene.event =
+        prepareEvent(event.finish(), {.world_scale = 0.1f, .calo = {.max_length = 200.f}});
+    scene.camera.target.x = 175.f; // tower spans x = 180 to 200
+    CHECK_FALSE(scene.pick());
+    scene.camera.target.x = 195.f;
+    CHECK(scene.pick() == EventSelection{0, 0});
+    scene.event.layers.front().energy_cut = 411.f;
+    CHECK_FALSE(scene.pick());
+    scene.event.layers.front().energy_cut = 410.f;
+    CHECK(scene.pick() == EventSelection{0, 0});
+    scene.camera.target.x = 205.f;
+    CHECK_FALSE(scene.pick());
+}
+
 TEST_CASE("event picking uses camera depth and top-left viewport coordinates",
           "[viewer][event_pick]") {
     PickScene scene;

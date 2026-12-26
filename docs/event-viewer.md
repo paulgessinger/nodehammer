@@ -36,6 +36,32 @@ Native `open`, `shot` and `bench` accept `--event-xray off`, `--event-xray selec
 or `--event-xray all`. For a scripted capture without a selection, use
 `--event-xray all`.
 
+## Adjust calorimeter towers
+
+Open **Events > Calorimeter** when cells or clusters have energy-dependent
+lengths. The same scale applies across events. Changing it keeps the camera,
+selection and energy cuts. The inspector always reports the signed source
+energy, and cuts always use its absolute value.
+
+- **Quantity** uses either the magnitude of the energy or its transverse
+  component, `|E| sin(θ)`. The angle is the direction from the interaction
+  point to the deposit, independent of any shower orientation.
+- **Scaling** defaults to **Asinh**. Small deposits have nearly linear
+  lengths and large deposits are compressed. With `x = quantity / 10 GeV`,
+  choose `x`, `sqrt(x)`, `log(1 + x)` or `asinh(x)`. The viewer multiplies
+  the result by 10 GeV and **Scale** (default 30 mm/GeV).
+- **Max length** defaults to 1,800 mm. Each tower is at least as long as
+  its width unless the maximum is smaller. Drag either slider and release
+  to apply, or Ctrl-click to type a value.
+- **Direction** appears for projected towers. **Outward** starts them
+  at the projected surface. **Centered** places their midpoint there.
+  Measured centroids stay centered, planar cells start at their plane,
+  and explicit lengths and irregular cell geometry remain unchanged.
+
+For example, a 1,201 GeV cluster at η = 4.17 draws a 1.64 m tower with
+the defaults. Switching to transverse energy shortens it to about 0.61 m.
+These lengths encode energy for display and do not measure shower depth.
+
 ## Reproduce the ODD cutaway
 
 From the repository root, with the built executable on your path, run
@@ -56,7 +82,7 @@ default scale is 1 for detectors in millimetres.
 
 ## Inspect and hide detector parts
 
-Open the full ODD geometry to try the calorimeter controls.
+Open the full ODD geometry to try hiding parts of the detector.
 
 ```bash
 nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd.toml open

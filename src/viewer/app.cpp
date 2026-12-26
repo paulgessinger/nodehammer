@@ -483,7 +483,8 @@ struct App::Impl {
         return {.world_scale = scale,
                 .cell_cut = cfg.event_cut,
                 .field_z = events.current.field_z,
-                .all_states = events.current.all_states};
+                .all_states = events.current.all_states,
+                .calo = events.current.calo};
     }
     void openEvents(EventSource source, std::size_t index = 0);
     void readEvents(std::uint32_t request, std::string_view json, std::string_view format,
@@ -3689,12 +3690,9 @@ void App::Impl::onFrame() {
     ui_actions.demo_events = [this]() { openEvents(demoEvents()); };
     ui_actions.clear_events = [this]() { clearEvents(); };
     ui_actions.frame_event = [this]() { frameEvent(); };
-    ui_actions.event_paths_changed = [this](float field, bool all_states) {
+    const auto rebuild_event = [this](const EventDisplayOptions &options) {
         try {
             // Reuse the resident snapshot even during a pending seek or live step.
-            auto options = eventOptions(eventScale());
-            options.field_z = field;
-            options.all_states = all_states;
             event_session.rebuild(options,
                                   [this](const auto &data) { event_renderer.upload(data); });
             if (cfg.connection) {
@@ -3704,6 +3702,17 @@ void App::Impl::onFrame() {
         } catch (const std::exception &error) {
             notifications.error(error.what());
         }
+    };
+    ui_actions.event_paths_changed = [this, rebuild_event](float field, bool all_states) {
+        auto options = eventOptions(eventScale());
+        options.field_z = field;
+        options.all_states = all_states;
+        rebuild_event(options);
+    };
+    ui_actions.event_calo_changed = [this, rebuild_event](const CaloStyle &calo) {
+        auto options = eventOptions(eventScale());
+        options.calo = calo;
+        rebuild_event(options);
     };
     ui_actions.event_style_changed = [this]() { ++scene_revision_; };
     ui_actions.event_visibility_changed = [this]() {
