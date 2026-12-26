@@ -49,3 +49,33 @@ def test_barrel_drift_projection():
     assert hits[1]["nodehammerDriftCircle"]["radius"] == 0
     assert nh.to_phoenix_json(nh.from_event_data(payload, "phoenix").events) == payload
     assert len(result.diags) == 2
+
+
+def test_jive_endcap_and_hit_links():
+    xml = """<Event runNumber="3" eventNumber="8">
+    <Track count="2"><numPolyline>2 2</numPolyline>
+    <polylineX>1 2 3 4</polylineX><polylineY>0 0 0 0</polylineY>
+    <polylineZ>1 2 3 4</polylineZ><numHits>3 0</numHits>
+    <hits>9007199254740993 11 12</hits>
+    </Track>
+    <TRT count="2"><phi>0 1.5707963267948966</phi><rhoz>-250 210</rhoz>
+    <sub>0 3</sub><driftR>0.15 0</driftR><id>12 9007199254740993</id></TRT>
+    <S3D count="1"><x>0</x><y>0</y><z>0</z><id>11</id></S3D>
+    </Event>"""
+    result = nh.from_jive_xml(xml)
+    assert [d.code for d in result.diags] == ["NH1415"]
+    payload = nh.to_phoenix_json(result.events)
+    event = json.loads(payload)["3/8"]
+    hits = event["Hits"]["TRT (endcap projection)"]
+    assert hits[0]["pos"] == [810, 0, -2500]
+    assert hits[0]["nodehammerDriftCircle"] == {"axis": [1, 0, 0], "radius": 1.5}
+    assert hits[1]["pos"] == pytest.approx([0, 810, 2100])
+    assert hits[1]["nodehammerDriftCircle"]["axis"] == pytest.approx([0, 1, 0])
+    first, second = event["Tracks"]["Track"]
+    assert first["nodehammerHitLinks"] == [
+        "TRT (endcap projection):1",
+        "S3D:0",
+        "TRT (endcap projection):0",
+    ]
+    assert second["nodehammerHitLinks"] == []
+    assert nh.to_phoenix_json(nh.from_event_data(payload, "phoenix").events) == payload

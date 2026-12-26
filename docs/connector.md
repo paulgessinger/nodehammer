@@ -286,16 +286,28 @@ Additional scalar columns are stored as source strings under `jivexml`.
 
 | Collection | Imported data |
 | --- | --- |
-| `Track` | Sampled trajectories split by `numPolyline`, signed transverse momentum in GeV, impact parameters, fit quality |
+| `Track` | Sampled trajectories split by `numPolyline`, signed transverse momentum in GeV, impact parameters, fit quality and hit links |
 | `S3D` | Space points |
 | `STC` | Strip endpoints and channel IDs |
-| `TRT` | Barrel drift circles in a separate XY projection at z = 0 |
+| `TRT` | Barrel and endcap drift circles in separate projected collections |
 | `RVx` | Vertex positions and complete track links by collection and row |
 
-Inspect diagnostics before converting. Malformed required columns raise
-`NH1414`. Unsupported collections, projected TRT hits and omitted track-to-hit associations
-produce `NH1415`. Covariance matrices and other multi-value decorations
-are omitted. Missing or inconsistent vertex links produce `NH1403`.
+TRT omits the coordinate along each wire. Barrel circles use z = 0.
+Endcap circles use the signed z from `rhoz` and the Atlantis reference
+radius of 810 mm (700 mm for |z| above 2800 mm). Their axes point
+radially along `phi`. These projections
+do not measure the position along the straw.
+
+Track `numHits` partitions the flat `hits` list. Identifiers resolve to
+unique `id` values across imported hit collections in source order. Zero,
+negative, missing and ambiguous IDs are skipped. A zero count gives an
+empty list. A row with no resolvable targets has no list. Inconsistent
+counts suppress links for the collection to avoid shifting rows.
+
+Inspect diagnostics before converting. Malformed required columns or
+invalid numeric values raise `NH1414`. Unsupported collections and projected
+TRT hits produce `NH1415`. Covariance matrices are omitted.
+Missing or inconsistent track or vertex links produce `NH1403`.
 Tracks with fewer than two sampled positions produce `NH1402`. A single
 point displays as a marker. Tracks without samples cannot be exported to
 Phoenix unless they have Phoenix track parameters.
@@ -355,8 +367,11 @@ references, so exporting a hit or cell with an element key raises an error.
 
 Malformed input throws `nodehammer::Error` with code `NH1400`. Invalid or
 unrepresentable output raises `NH1401`, including reserved decorations,
-global track references, track states, track-to-hit links and cluster
-membership. Adding a trajectory leaves those restrictions in place.
+global track references, track states and cluster membership. Adding a
+trajectory leaves those restrictions in place.
+Independent track-to-hit associations round-trip through the Nodehammer
+extension `nodehammerHitLinks`, an ordered array of `collection:row` strings.
+Other Phoenix clients may ignore this field.
 A Phoenix track without a sampled segment produces `NH1402`. A link to an
 omitted collection or row produces `NH1403` and survives re-export.
 

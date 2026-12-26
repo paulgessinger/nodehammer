@@ -139,8 +139,76 @@ struct Columns {
 
 using TrackIndex = std::map<std::string, std::vector<TrackRef>, std::less<>>;
 
-void tracks(const Columns &c, EventBuilder &builder, DiagnosticList &diags, TrackIndex &index) {
+// A duplicate identifier cannot uniquely identify a hit, even across collections.
+struct HitIndex {
+    std::map<Text, std::optional<HitRef>> refs;
+
+    void add(const Columns &c, std::size_t row, HitRef hit) {
+        if (c.fields.contains("id")) {
+            auto id = c.column("id", c.rows).at(row);
+            if (id == "0" || id.starts_with('-')) {
+                return;
+            }
+            auto [it, unique] = refs.try_emplace(id, hit);
+            if (!unique) {
+                it->second.reset();
+            }
+        }
+    }
+};
+
+// Validate the full partition before resolving any row. A missing flat
+// column is valid when every count is zero.
+template <typename F>
+void associations(const Columns &c, Text sizes, Text links, DiagnosticList &diags, F resolve) {
+    auto counts = c.fields.find(sizes);
+    auto flat = c.fields.find(links);
+    if (counts == c.fields.end() && flat == c.fields.end()) {
+        return;
+    }
+    auto warn = [&] {
+        diags.warn(codes::kWarnMissingEventTarget,
+                   "Missing or inconsistent " + std::string(links) + " links", c.name);
+    };
+    if (counts == c.fields.end() || counts->second.size() != c.rows) {
+        warn();
+        return;
+    }
+    std::span<const Text> tokens;
+    if (flat != c.fields.end()) {
+        tokens = flat->second;
+    }
+    std::vector<std::size_t> lengths;
+    std::size_t total = 0;
+    for (auto size : counts->second) {
+        auto n = parseCount(size);
+        if (!n || *n > tokens.size() - total) {
+            warn();
+            return;
+        }
+        lengths.push_back(*n);
+        total += *n;
+    }
+    if (total != tokens.size()) {
+        warn();
+        return;
+    }
+    bool missing = false;
+    for (std::size_t i = 0; i < c.rows; ++i) {
+        if (!resolve(i, tokens.first(lengths[i]))) {
+            missing = true;
+        }
+        tokens = tokens.subspan(lengths[i]);
+    }
+    if (missing) {
+        warn();
+    }
+}
+
+void tracks(const Columns &c, EventBuilder &builder, DiagnosticList &diags, TrackIndex &index,
+            const HitIndex &hits) {
     auto &refs = index[c.name];
+    const auto first = refs.size();
     auto output = builder.tracks(c.name);
     std::vector<std::size_t> lengths;
     std::vector<Vec3> path;
@@ -199,51 +267,74 @@ void tracks(const Columns &c, EventBuilder &builder, DiagnosticList &diags, Trac
         track.setTrajectory(std::span<const Vec3>(path).subspan(offset, n));
         offset += n;
     }
-    if (c.fields.contains("hits")) {
-        diags.warn(codes::kWarnJiveCollection, "Track hit associations are unsupported", c.name);
-    }
+    associations(c, "numHits", "hits", diags, [&](std::size_t i, std::span<const Text> ids) {
+        std::vector<HitRef> targets;
+        for (auto id : ids) {
+            auto it = hits.refs.find(id);
+            if (it != hits.refs.end() && it->second) {
+                targets.push_back(*it->second);
+            }
+        }
+        if (ids.empty() || !targets.empty()) {
+            refs.at(first + i).setHits(targets);
+        }
+        return targets.size() == ids.size();
+    });
     if (shortPaths) {
         diags.info(codes::kInfoTrackWithoutSegment,
                    std::to_string(shortPaths) + " tracks without sampled segments", c.name);
     }
 }
 
-// Barrel wires are parallel to Z. JiveXML omits the coordinate along the
-// wire. Keep the transverse projection separate from measured space points.
-void barrelCircles(const Columns &c, EventBuilder &builder, DiagnosticList &diags) {
+// JiveXML omits the coordinate along the wire. Use the Atlantis
+// ATRTData reference radius for radial wires and z=0 for axial wires.
+void driftCircles(const Columns &c, EventBuilder &builder, DiagnosticList &diags, HitIndex &index) {
     auto phi = c.numbers("phi", c.rows);
-    auto rho = c.numbers("rhoz", c.rows, cm);
+    auto rhoz = c.numbers("rhoz", c.rows, cm);
     auto drift = c.numbers("driftR", c.rows, cm);
     auto sub = c.numbers("sub", c.rows);
-    std::optional<HitCollection> hits;
+    std::optional<HitCollection> barrel, endcap;
     bool skipped = false;
     for (std::size_t i = 0; i < c.rows; ++i) {
-        if (sub[i] != 1 && sub[i] != 2) {
+        const bool radial = sub[i] == 0 || sub[i] == 3;
+        if (!radial && sub[i] != 1 && sub[i] != 2) {
             skipped = true;
             continue;
         }
-        if (rho[i] < 0 || drift[i] < 0) {
+        const double endcapRadius = std::abs(rhoz[i]) > 280 * cm ? 70 * cm : 81 * cm;
+        const double r = radial ? endcapRadius : rhoz[i];
+        if (r < 0 || drift[i] < 0) {
             malformed("Negative TRT radius", c.name);
         }
+        auto &hits = radial ? endcap : barrel;
         if (!hits) {
-            hits = builder.hits(c.name + " (XY projection)");
+            hits = builder.hits(c.name + (radial ? " (endcap projection)" : " (XY projection)"));
         }
         HitInput input;
         if (c.fields.contains("id")) {
             input.channelId = c.column("id", c.rows).at(i);
         }
         input.attributes = c.extra(i, {"id", "driftR"});
-        hits->addDriftCircle({{rho[i] * std::cos(phi[i]), rho[i] * std::sin(phi[i]), 0}, drift[i]},
-                             std::move(input));
+        const double x = std::cos(phi[i]), y = std::sin(phi[i]);
+        EventDriftCircle circle{{r * x, r * y, radial ? rhoz[i] : 0}, drift[i]};
+        if (radial) {
+            circle.axis = {x, y, 0};
+        }
+        index.add(c, i, hits->addDriftCircle(circle, std::move(input)));
     }
-    if (hits) {
+    if (barrel) {
         diags.warn(codes::kWarnJiveCollection,
                    "TRT barrel drift circles projected onto z=0. Longitudinal position unavailable",
                    c.name);
     }
+    if (endcap) {
+        diags.warn(
+            codes::kWarnJiveCollection,
+            "TRT endcap drift circles projected at reference radii. Radial position unavailable",
+            c.name);
+    }
     if (skipped) {
-        diags.warn(codes::kWarnJiveCollection, "Skipped non-barrel TRT rows without straw geometry",
-                   c.name);
+        diags.warn(codes::kWarnJiveCollection, "Skipped unknown TRT subdetector", c.name);
     }
 }
 
@@ -256,68 +347,25 @@ void vertices(const Columns &c, EventBuilder &builder, const TrackIndex &index,
     auto xyz = c.points("x", "y", "z", c.rows);
     std::vector<VertexRef> refs;
     for (std::size_t i = 0; i < c.rows; ++i) {
-        refs.push_back(output.add({xyz[i], c.extra(i, {"x", "y", "z", "tracks"})}));
+        refs.push_back(output.add({xyz[i], c.extra(i, {"x", "y", "z", "tracks", "covMatrix"})}));
     }
-    if (!c.fields.contains("numTracks") && !c.fields.contains("tracks")) {
-        return;
-    }
-    auto warn = [&] {
-        diags.warn(codes::kWarnMissingEventTarget, "Missing or inconsistent vertex track links",
-                   c.name);
-    };
-    if (!c.fields.contains("tracks") || !c.fields.contains("numTracks") ||
-        !c.fields.contains("sgkey")) {
-        warn();
-        return;
-    }
-    const auto &names = c.fields.at("sgkey");
-    const auto &links = c.fields.at("tracks");
-    const auto &sizes = c.fields.at("numTracks");
-    if (names.size() != c.rows || sizes.size() != c.rows) {
-        warn();
-        return;
-    }
-    std::vector<std::size_t> lengths;
-    lengths.reserve(c.rows);
-    std::size_t total = 0;
-    for (auto size : sizes) {
-        const auto n = parseCount(size);
-        if (!n || *n > links.size() - total) {
-            warn();
-            return;
+    associations(c, "numTracks", "tracks", diags, [&](std::size_t i, std::span<const Text> links) {
+        auto names = c.fields.find("sgkey");
+        if (names == c.fields.end() || names->second.size() != c.rows) {
+            return false;
         }
-        lengths.push_back(*n);
-        total += *n;
-    }
-    if (total != links.size()) {
-        warn();
-        return;
-    }
-    std::size_t offset = 0;
-    bool missing = false;
-    for (std::size_t i = 0; i < c.rows; ++i) {
-        auto collection = index.find(names[i]);
+        auto collection = index.find(names->second[i]);
         std::vector<TrackRef> targets;
-        const auto n = lengths[i];
-        for (auto token : std::span(links).subspan(offset, n)) {
-            if (collection == index.end()) {
-                continue;
-            }
+        for (auto token : links) {
             const auto row = parseCount(token);
-            if (row && *row < collection->second.size()) {
-                targets.push_back(collection->second[*row]);
+            if (collection == index.end() || !row || *row >= collection->second.size()) {
+                return false;
             }
+            targets.push_back(collection->second[*row]);
         }
-        if (targets.size() == n) {
-            refs[i].setTracks(targets);
-        } else {
-            missing = true;
-        }
-        offset += n;
-    }
-    if (missing) {
-        warn();
-    }
+        refs[i].setTracks(targets);
+        return true;
+    });
 }
 } // namespace
 
@@ -350,16 +398,10 @@ EventReadResult fromJiveXml(std::string_view xml) {
         builder.setAttributes({{"jivexml", EventValue{std::move(metadata)}}});
     }
     EventReadResult result;
-    TrackIndex index;
-    for (auto node : root.children("Track")) {
-        Columns c(node);
-        if (c.rows) {
-            tracks(c, builder, result.diags, index);
-        }
-    }
+    HitIndex hitIndex;
     for (auto node : root.children()) {
         Text type = node.name();
-        if (type == "Track") {
+        if (type == "Track" || type == "RVx") {
             continue;
         }
         if (node.type() != pugi::node_element) {
@@ -368,11 +410,11 @@ EventReadResult fromJiveXml(std::string_view xml) {
         if (type == "TRT" && node.child("driftR")) {
             Columns c(node);
             if (c.rows) {
-                barrelCircles(c, builder, result.diags);
+                driftCircles(c, builder, result.diags, hitIndex);
             }
             continue;
         }
-        if (type != "S3D" && type != "STC" && type != "RVx") {
+        if (type != "S3D" && type != "STC") {
             result.diags.warn(codes::kWarnJiveCollection, "Skipped unsupported JiveXML collection",
                               type);
             continue;
@@ -381,30 +423,40 @@ EventReadResult fromJiveXml(std::string_view xml) {
         if (!c.rows) {
             continue;
         }
-        if (type == "RVx") {
-            vertices(c, builder, index, result.diags);
-        } else {
-            auto hits = builder.hits(c.name);
-            const bool strip = type == "STC";
-            auto xyz = strip ? c.points("x0", "y0", "z0", c.rows) : c.points("x", "y", "z", c.rows);
-            std::vector<Vec3> ends;
+
+        auto hits = builder.hits(c.name);
+        const bool strip = type == "STC";
+        auto xyz = strip ? c.points("x0", "y0", "z0", c.rows) : c.points("x", "y", "z", c.rows);
+        std::vector<Vec3> ends;
+        if (strip) {
+            ends = c.points("x1", "y1", "z1", c.rows);
+        }
+        for (std::size_t i = 0; i < c.rows; ++i) {
+            HitInput input;
             if (strip) {
-                ends = c.points("x1", "y1", "z1", c.rows);
+                input.segment = EventSegment{xyz[i], ends[i]};
+            } else {
+                input.position = xyz[i];
             }
-            for (std::size_t i = 0; i < c.rows; ++i) {
-                HitInput input;
-                if (strip) {
-                    input.segment = EventSegment{xyz[i], ends[i]};
-                } else {
-                    input.position = xyz[i];
-                }
-                if (c.fields.contains("id")) {
-                    input.channelId = c.column("id", c.rows).at(i);
-                }
-                input.attributes =
-                    c.extra(i, {"x", "y", "z", "x0", "x1", "y0", "y1", "z0", "z1", "id"});
-                hits.add(std::move(input));
+            if (c.fields.contains("id")) {
+                input.channelId = c.column("id", c.rows).at(i);
             }
+            input.attributes =
+                c.extra(i, {"x", "y", "z", "x0", "x1", "y0", "y1", "z0", "z1", "id"});
+            hitIndex.add(c, i, hits.add(std::move(input)));
+        }
+    }
+    TrackIndex index;
+    for (auto node : root.children("Track")) {
+        Columns c(node);
+        if (c.rows) {
+            tracks(c, builder, result.diags, index, hitIndex);
+        }
+    }
+    for (auto node : root.children("RVx")) {
+        Columns c(node);
+        if (c.rows) {
+            vertices(c, builder, index, result.diags);
         }
     }
     result.events.push_back(builder.finish());
