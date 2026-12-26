@@ -140,9 +140,10 @@ The first finite smoothed, filtered or predicted estimate is transformed
 with the event's reconstruction geometry context. Positions are in mm,
 momenta in GeV/c and times in ns. Perigee offsets refer to the track's
 own perigee surface. The writer stores the original estimates and links.
-The [viewer](event-viewer.md#hits-and-tracks) draws a smooth path through
-fitted states at accepted measurements when available. Choose **Curve through
-all states** to include passive material crossings, holes and outliers.
+The [viewer](event-viewer.md#hits-and-tracks) uses fitted states at accepted
+measurements for both curves and markers. Choose **Include all track states**
+to see passive material crossings, holes, outliers and reference markers.
+The inspector keeps every state at its original index.
 The fallback magnetic field has no effect on a curve between fitted states.
 
 The [sensor exporter](../examples/event_display/acts/geometry.cpp) uses
@@ -167,7 +168,7 @@ and recording together so their revisions match.
 The writer copies `pathLengthMm` from the CKF propagation. Smoothing updates
 the estimated positions and preserves that path length. A chord between two
 smoothed positions can therefore exceed the difference in path length.
-Treat a large excess as a reason to inspect the fit. **Curve through all
+Treat a large excess as a reason to inspect the fit. **Include all track
 states** shows where the estimates land, including passive discs.
 
 In a four-event ODD run with ACTS `0434a61eae` (the CKF example with

@@ -1,3 +1,4 @@
+#include <viewer/event_inspector.hpp>
 #include <viewer/event_render_data.hpp>
 
 #include <nodehammer/edm4hep_json.hpp>
@@ -150,4 +151,61 @@ TEST_CASE("Pathless tracks keep pickable positions by default") {
     CHECK(data.batchStyle(0, batch).visibility == EventVisibility::All);
     data.style.states = EventVisibility::Hidden;
     CHECK(data.batchStyle(0, batch).visibility == EventVisibility::Hidden);
+}
+
+TEST_CASE("Track markers and bounds use accepted measurements while inspection keeps every state") {
+    EventBuilder event{"fit"};
+    const auto track = event.tracks("ckf").add();
+    track.setReference({.position = {-100., 0., 0.}});
+    const auto append = [&](double x, StateFlags flags) {
+        track.addState({.parameters = TrackParameters{.position = {x, 0., 0.}}, .flags = flags});
+    };
+    append(10., {.measurement = true, .material = true});
+    append(175., {.material = true});
+    append(180., {.hole = true});
+    append(185., {.measurement = true, .outlier = true});
+    append(190., {});
+    append(20., {.measurement = true});
+    const auto source = event.finish();
+    const auto data = prepareEvent(source);
+    const auto &batches = data.layers.front().batches;
+    REQUIRE(batches.size() == 2);
+    CHECK(batches.front().instances.size() == 1);
+    const auto &markers = batches.back();
+    REQUIRE(markers.state_markers);
+    REQUIRE(markers.instances.size() == 2);
+    CHECK(markers.instances.front().transform[3].x == 10.f);
+    CHECK(markers.instances.back().transform[3].x == 20.f);
+    CHECK(data.min.x > 0.f);
+    CHECK(data.max.x < 30.f);
+    const auto passive = inspectTrackState(data, {0, 0}, 1);
+    REQUIRE(passive);
+    CHECK(passive->count == 6);
+    CHECK(passive->index == 1);
+
+    const auto all = prepareEvent(source, {.all_states = true});
+    CHECK(all.layers.front().batches.back().instances.size() == 7);
+    CHECK(all.min.x < -100.f);
+    CHECK(all.max.x > 190.f);
+}
+
+TEST_CASE("A lone measurement stays pickable without drawing through passive states") {
+    EventBuilder event{"sparse"};
+    auto tracks = event.tracks("fit");
+    const auto track = tracks.add();
+    track.addState(
+        {.parameters = TrackParameters{.position = {10., 0., 0.}}, .flags = {.measurement = true}});
+    track.addState(
+        {.parameters = TrackParameters{.position = {20., 0., 0.}}, .flags = {.material = true}});
+    tracks.add().addState(
+        {.parameters = TrackParameters{.position = {30., 0., 0.}}, .flags = {.outlier = true}});
+    const auto data = prepareEvent(event.finish());
+    const auto &layer = data.layers.front();
+    CHECK(layer.rows == 2);
+    CHECK(layer.drawable_rows == 1);
+    REQUIRE(data.instance_count == 1);
+    const auto &batch = layer.batches.front();
+    CHECK(batch.shape == EventShape::Sphere);
+    CHECK(batch.instances.front().transform[3].x == 10.f);
+    CHECK(data.batchStyle(0, batch).visibility == EventVisibility::All);
 }

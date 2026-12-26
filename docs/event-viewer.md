@@ -320,8 +320,15 @@ Clear the selection to restore the other tracks.
 - **Hits** can show all hits, only linked hits or the inspected hit, or no
   hits. Collection visibility still applies. **Sensor outlines** is separate.
 - **States** defaults to **Selected track**. Choose **All** to compare
-  estimates or **Hidden** to remove the markers. A track without a drawable
-  path retains its point markers by default so you can pick it.
+  tracks or **Hidden** to remove the markers. By default, a lone accepted
+  measurement remains pickable even when there is no curve.
+- By default, curves and markers use fitted positions at accepted measurements.
+  A measurement can also be a material crossing. **Include all track states**
+  adds passive crossings, holes and outliers to the curve and markers, and
+  shows reference markers. The inspector always lists the original states
+  in order. Tracks without flags on their global estimates keep all positions.
+  If a flagged track has no accepted position or supplied trajectory, select
+  it from the collection list and enable **Include all track states**.
 - **Size**, **Minimum** and **Opacity** control hits and tracks independently.
   Point hits start at 2.5 mm diameter with a 3 px minimum. Track lines start
   at 1 mm with a 1.5 px minimum. Set a minimum to zero for pure world sizing.
@@ -337,10 +344,8 @@ The viewer uses the following order and leaves the recording unchanged.
 1. Follow a supplied trajectory of at least two points exactly.
 2. With two or more distinct global fitted positions, interpolate in state
    order with cubic Hermite segments. Momentum or direction gives the tangent.
-   Missing tangents follow the chord. When possible, use fitted states at
-   accepted measurements. **Curve through all states** also includes material
-   crossings, outliers and holes with global estimates. You can always inspect
-   the original states, even when they lie off the displayed curve.
+   Missing tangents follow the chord. Only states included by the display
+   settings contribute to the curve.
 3. For an isolated global initial estimate, **Fallback Bz** specifies an
    approximate uniform axial field in tesla. The default is +2 T. A bend
    requires charge and vector momentum. Neutral particles and zero-field

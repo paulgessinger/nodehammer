@@ -232,6 +232,29 @@ TEST_CASE("Picking shares track isolation, state markers and linked-hit filters 
     CHECK_FALSE(scene.pick({200, 90}));
 }
 
+TEST_CASE("Picking ignores discarded state markers even on supplied paths",
+          "[viewer][event_pick]") {
+    using namespace nodehammer;
+    EventBuilder event{"test"};
+    const auto track = event.tracks("fit").add();
+    track.setTrajectory(std::array<Vec3, 2>{{{-20., 10., 0.}, {20., 10., 0.}}});
+    track.addState(
+        {.parameters = TrackParameters{.position = {0., 20., 0.}}, .flags = {.material = true}});
+    track.addState(
+        {.parameters = TrackParameters{.position = {0., 30., 0.}}, .flags = {.measurement = true}});
+    const auto source = event.finish();
+    PickScene scene;
+    scene.camera.distance = 100.f;
+    scene.camera.fov_deg = 90.f;
+    for (bool all : {false, true}) {
+        scene.event = prepareEvent(source, {.all_states = all});
+        scene.event.selection = EventSelection{0, 0};
+        CHECK(scene.pick({200, 90}) == scene.event.selection);
+        CHECK(scene.pick({200, 80}).has_value() == all);
+        CHECK(scene.pick({200, 70}) == scene.event.selection);
+    }
+}
+
 TEST_CASE("Track picking sizes each end independently in perspective", "[viewer][event_pick]") {
     nodehammer::EventBuilder event{"long"};
     const auto t = event.tracks("tracks").add();

@@ -193,12 +193,18 @@ struct Builder {
         if (track.trajectory.size() == 1) {
             mark(track.trajectory.front(), false);
         }
-        if (const auto *p = std::get_if<TrackParameters>(&track.reference)) {
-            mark(p->position, has_path);
+        const bool measurements = measurementStatesOnly(track, opt.all_states);
+        if (!measurements) {
+            if (const auto *p = std::get_if<TrackParameters>(&track.reference)) {
+                mark(p->position, has_path);
+            }
         }
         if (track.states) {
             for (const auto &state : *track.states) {
-                if (auto *p = std::get_if<TrackParameters>(&state.parameters)) {
+                if (measurements && !acceptedMeasurement(state.flags)) {
+                    continue;
+                }
+                if (const auto *p = std::get_if<TrackParameters>(&state.parameters)) {
                     mark(p->position, has_path);
                 }
             }

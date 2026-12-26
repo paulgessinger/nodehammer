@@ -164,10 +164,11 @@ template <class Mode> bool modeCombo(const char *label, Mode &mode, const char *
 void trackPaths(const EventRenderData &data, const UiActions &actions) {
     const auto applied = data.field_z;
     bool all_states = data.all_states;
-    const bool changed = ImGui::Checkbox("Curve through all states", &all_states);
+    const bool changed = ImGui::Checkbox("Include all track states", &all_states);
     ImGui::SetItemTooltip(
-        "By default, interpolate fitted states at accepted measurements when possible.\n"
-        "Enable to include material, hole and outlier states in the curve.");
+        "By default, curves and markers use accepted measurements on tracks with state flags.\n"
+        "Enable to include passive material, holes and outliers, and show reference markers.\n"
+        "Supplied trajectories stay unchanged. The inspector always lists every state.");
     // Keep the preview in the panel. Rebuilding the current event on every
     // slider tick would repeatedly resample and upload all of its tracks.
     auto *storage = ImGui::GetStateStorage();
@@ -207,7 +208,7 @@ void hitAndTrackControls(EventRenderData &data, const UiActions &actions) {
     }
     if (tracks) {
         visibility_changed |= modeCombo("States", style.states, "All\0Selected track\0Hidden\0");
-        ImGui::SetItemTooltip("Show markers at fitted state positions.");
+        ImGui::SetItemTooltip("Choose which tracks show fitted state markers.");
         visibility_changed |= ImGui::Checkbox("Isolate selected track", &style.isolate_track);
         ImGui::SetItemTooltip("Select a track in the scene or a collection.\n"
                               "Clear the selection to see all tracks again.");

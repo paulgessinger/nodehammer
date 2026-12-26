@@ -162,6 +162,10 @@ auto scene = event.finish();
   position, segment, box or just a detector element. Box dimensions are full
   extents. A hole can identify a sensor without a hit. It excludes measurement
   and outlier flags. Any of these states can also mark a material crossing.
+- If you set state flags on global estimates, set `measurement` on each
+  accepted measurement. The [viewer](event-viewer.md#hits-and-tracks) uses
+  those states for curves and markers by default and excludes outliers.
+  Leave the flags unset throughout the track if the source lacks this information.
 - `setReference` replaces the track-level estimate. Both references and states
   use global `TrackParameters`. Supply a position and optionally a momentum
   vector or a direction. The builder normalizes a finite, nonzero direction
