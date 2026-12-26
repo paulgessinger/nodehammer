@@ -9,6 +9,7 @@
 #include <limits>
 #include <locale>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <utility>
 
@@ -21,14 +22,22 @@ constexpr double cm = 10;
     throw Error(codes::kFatalJiveXml, message, context);
 }
 
-std::size_t count(Text token, Text context) {
+std::optional<std::size_t> parseCount(Text token) {
     std::size_t value{};
     const auto end = token.data() + token.size();
     auto [ptr, ec] = std::from_chars(token.data(), end, value);
     if (ec != std::errc{} || ptr != end) {
-        malformed("Invalid unsigned count", context);
+        return std::nullopt;
     }
     return value;
+}
+
+std::size_t count(Text token, Text context) {
+    auto value = parseCount(token);
+    if (!value) {
+        malformed("Invalid unsigned count", context);
+    }
+    return *value;
 }
 
 // JiveXML stores one whitespace-separated column per child. Never allocate
@@ -261,17 +270,24 @@ void vertices(const Columns &c, EventBuilder &builder, const TrackIndex &index,
         warn();
         return;
     }
-    const auto &names = c.column("sgkey", c.rows);
+    const auto &names = c.fields.at("sgkey");
     const auto &links = c.fields.at("tracks");
-    const auto &sizes = c.column("numTracks", c.rows);
+    const auto &sizes = c.fields.at("numTracks");
+    if (names.size() != c.rows || sizes.size() != c.rows) {
+        warn();
+        return;
+    }
+    std::vector<std::size_t> lengths;
+    lengths.reserve(c.rows);
     std::size_t total = 0;
     for (auto size : sizes) {
-        const auto n = count(size, c.name);
-        if (n > links.size() - total) {
+        const auto n = parseCount(size);
+        if (!n || *n > links.size() - total) {
             warn();
             return;
         }
-        total += n;
+        lengths.push_back(*n);
+        total += *n;
     }
     if (total != links.size()) {
         warn();
@@ -282,14 +298,14 @@ void vertices(const Columns &c, EventBuilder &builder, const TrackIndex &index,
     for (std::size_t i = 0; i < c.rows; ++i) {
         auto collection = index.find(names[i]);
         std::vector<TrackRef> targets;
-        const auto n = count(sizes[i], c.name);
+        const auto n = lengths[i];
         for (auto token : std::span(links).subspan(offset, n)) {
-            if (collection == index.end() || token == "-1") {
+            if (collection == index.end()) {
                 continue;
             }
-            const auto row = count(token, c.name);
-            if (row < collection->second.size()) {
-                targets.push_back(collection->second[row]);
+            const auto row = parseCount(token);
+            if (row && *row < collection->second.size()) {
+                targets.push_back(collection->second[*row]);
             }
         }
         if (targets.size() == n) {

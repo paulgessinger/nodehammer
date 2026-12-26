@@ -4,6 +4,7 @@
 #include <nodehammer/event_record.hpp>
 #include <nodehammer/phoenix_json.hpp>
 #include <stdexcept>
+#include <string>
 
 namespace {
 using namespace nodehammer;
@@ -30,6 +31,21 @@ constexpr auto sample = R"(<?xml version="1.0"?>
 <TRT count="5"/></Event>)";
 
 void test() {
+    for (auto fields : {"<sgkey>T</sgkey><numTracks>1 0</numTracks>",
+                        "<sgkey>T T</sgkey><numTracks>1</numTracks>",
+                        "<sgkey>T T</sgkey><numTracks>bad 0</numTracks>"}) {
+        auto event =
+            fromJiveXml(std::string{R"(<Event><RVx count="2">
+          <x>1 2</x><y>3 4</y><z>5 6</z><tracks>0</tracks>)"} +
+                        fields + R"(</RVx><S3D count="1"><x>0</x><y>0</y><z>1</z></S3D></Event>)");
+        const auto &kept = EventAccess::get(event.events.at(0));
+        const auto &vertices = kept.vertices.at(0).rows;
+        check(vertices.size() == 2 && !vertices.at(0).tracks && !vertices.at(1).tracks &&
+                  vertices.at(1).position.at(2) == 60 && kept.hits.at(0).rows.size() == 1,
+              "bad links must not discard vertices or hits");
+        check(event.diags.size() == 1 && event.diags.begin()->code == "NH1403",
+              "bad links diagnostic");
+    }
     auto trt = fromJiveXml(R"(<Event><TRT count="1"><phi>0</phi><rhoz>61</rhoz>
         <sub>1</sub><driftR>0.15</driftR></TRT></Event>)");
     try {

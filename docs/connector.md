@@ -299,7 +299,8 @@ Phoenix unless they have Phoenix track parameters.
 The C++20 connector, full library and WebAssembly share the same reader
 table in [event_io.cpp](../src/event/event_io.cpp). To add a reader, register
 its metadata and decoding function there and add its source to
-`NH_EVENT_SOURCES`. The CLI and project menu use that table. Conan supplies
+`NH_EVENT_SOURCES`. The native viewer CLI and project menu use that table.
+Web publishing accepts only JSON and NHE event files. Conan supplies
 pugixml in header-only mode. The standalone CMake build can also find or
 fetch pugixml privately. Installed consumers need only `nodehammer::connector`.
 
