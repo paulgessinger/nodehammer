@@ -204,10 +204,18 @@ still draw. External JSON events do not carry this demo mapping.
 Add an XML file to **Project** in the native or web viewer, right-click it
 and choose **Open JiveXML events**. The [JiveXML reader](connector.md#event-readers-and-jivexml)
 loads one event with sampled tracks, space points, strips and vertices.
-Barrel TRT measurements appear in a separate **XY projection** layer.
-View along Z to compare the fitted track against the drift circles.
-JiveXML omits the coordinate along the wire, so the layer uses z = 0.
-Hide it when interpreting depth. Endcap straws need additional geometry.
+Tracks link to hits whose channel IDs uniquely identify an imported hit.
+
+JiveXML omits the position along each TRT wire. The viewer shows drift
+circles in two projection layers.
+
+- **TRT (XY projection)** places barrel circles at z = 0. View along Z to
+  compare them with the fitted track.
+- **TRT (endcap projection)** keeps the recorded z and places circles along
+  radial wires at a reference radius of 810 mm, or 700 mm when |z| exceeds
+  2800 mm.
+
+Hide these layers when you need measured three-dimensional positions.
 
 For a native event-only session, run
 
