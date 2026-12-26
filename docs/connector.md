@@ -137,7 +137,7 @@ track.addState({
 });
 
 auto cell = event.caloCells("ECAL").add({
-    .energy = 1.2, .cellId = "0007", .element = DetectorElementKey{"ECAL", 7},
+    .energy = 1.2, .cellId = 7, .element = DetectorElementKey{"ECAL", 7},
 });
 auto cluster = event.caloClusters("Showers").add({
     .energy = 4.2, .position = Vec3{1200, 32, 140},
@@ -222,6 +222,13 @@ Hits can use just this pair. Cells also require energy. Use a separate batch
 for each readout within the same collection. Source `channelId` and `cellId`
 columns are independent. A connector can reuse the same span for both IDs
 when their meaning agrees.
+
+Single-row inputs accept a `CellId` for `cellId` and `channelId`. Numeric
+inputs and canonical unsigned decimal strings use `std::uint64_t` in the
+scene. NHE stores [lossless ID deltas](event-record.md#integer-id-columns).
+Zero is a valid ID. Omit the field for a missing ID.
+Text such as `"0007"` or `"unknown"` retains its original spelling for
+inspection and JSON export. The bulk API takes unsigned integers directly.
 
 Use `setStates`, `setHits`, `setTracks` or `setCells` to replace a whole relation
 from a span. An empty span records known empty membership. Omitting the

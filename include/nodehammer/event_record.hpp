@@ -18,12 +18,13 @@ inline constexpr std::size_t maxEventRecordSize = eventRecordHeaderSize + (128u 
 /// header. Payload integrity and schema validation happen on decode.
 [[nodiscard]] NH_API std::size_t eventRecordSize(std::span<const std::byte> header);
 
-/// Encode one immutable scene, retaining exact identities and associations.
+/// Encode one immutable scene as a size-prefixed FlatBuffer in an NHE1
+/// record. Compression uses one independent zstd frame at level 3.
 [[nodiscard]] NH_API std::vector<std::byte> encodeEventRecord(const EventScene &scene,
                                                               bool compress = true);
 
-/// Decode exactly one record. Incomplete and trailing bytes are errors.
-/// NH1411 reports invalid data, NH1412 an unsupported version or codec.
+/// Decode exactly one NHE1 record with an NHF2 payload.
+/// NH1411 reports invalid data, NH1412 an unsupported encoding or feature.
 [[nodiscard]] NH_API EventScene decodeEventRecord(std::span<const std::byte> record);
 
 } // namespace nodehammer

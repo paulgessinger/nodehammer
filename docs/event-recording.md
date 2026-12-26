@@ -42,9 +42,10 @@ range. The default 128 MiB budget applies separately to total transfer,
 decoded payloads and retained scene charges. Asynchronous clients can use
 `decodeEventIndex(indexAndFooter, fileSize)` then `decodeIndexedEvent(entry, bytes)`.
 
-`EventRecordingWriter(path)` truncates the destination. Use `append(scene)`
-for independent zstd compression or pass `false` to the constructor for raw
-records. `appendRecord(bytes)` validates and preserves existing bytes.
+`EventRecordingWriter(path)` truncates the destination. `append(scene)` writes
+one FlatBuffer per event, compressed independently with zstd level 3. Pass
+`false` to the constructor for raw records. `appendRecord(bytes)` validates
+and preserves an existing NHF2 record without recompression.
 Each append flushes the stream. Call `finish()` to write the index and footer.
 
 ## Recovery

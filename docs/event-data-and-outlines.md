@@ -96,11 +96,10 @@ Phoenix adapter preserves `dparams` privately for round trips without assuming
 a beam origin.
 
 Use the same [NHE record](event-display-design.md#4-nhe-records-and-indexed-files)
-for a live step and for a single seek into a recording. The initial design
-considered a FlatBuffer per event. The [experimental codec](event-record.md)
-uses versioned fields and dense calorimeter columns. A recording adds an
-index over these records. Test multiple producers before fixing the
-encoding. Phoenix JSON remains a separate interchange format.
+for a live step and for a single seek into a recording. The
+[experimental codec](event-record.md) uses one FlatBuffer per event with
+dense calorimeter columns and lossless integer ID deltas. A recording adds
+an index over these records. Phoenix JSON remains a separate interchange format.
 
 ## Calorimeter clusters
 
@@ -179,13 +178,11 @@ The measurements exclude all other collections.
 | Interleaved float64 triplets | 4,503,768 | 1,534,907 |
 | Separate float64 columns | 4,503,808 | 969,312 |
 
-This favors separate columns. The experimental indexed `.nhe` recording compresses
-each event independently so a reader can fetch one record by byte range.
-A verified view over the decompressed columns would let the viewer avoid
-allocating a full object per cell. Omit unused columns, use validity bits
-for partly populated fields and keep offsets for variable-length relations.
-Preserve exact IDs and test the full layout with positions, timing, links
-and decorations before freezing it.
+This comparison favors separate columns within FlatBuffers. The
+[event schema](../schemas/event.fbs) uses dense vectors for fully populated
+columns, source row indices for sparse columns and no storage for absent ones.
+Each event is compressed independently for byte-range access. The reader
+currently materializes the cells after verification.
 
 ### Single-record and range access
 
@@ -202,23 +199,38 @@ This initial experiment tested local HTTP delivery with JSON payloads.
 
 ### Full event replay with NHE1
 
-The pinned 30,603,108-byte ATLAS file above produced a 2,016,649-byte
-recording with `events pack --event-energy-scale 0.001`. These numbers
-cover **all imported collections** with energy converted to GeV. The
-earlier study measured a subset at the original energy scale.
+Packing the pinned 30,603,108-byte ATLAS file with
+`events pack --event-energy-scale 0.001` produced a 2,027,471-byte
+FlatBuffers recording. The original NHE1 payload produced 2,016,649 bytes.
+Both include **all imported collections** with energy converted to GeV,
+one zstd level 3 frame per event, a 122-byte index and a 32-byte footer.
+The table gives individual record sizes including their 28-byte headers.
 
-| Event | Raw NHE1 bytes | Compressed NHE1 bytes | Negative AllCalo energies |
-| --- | ---: | ---: | ---: |
-| 8504001/330000 | 4,617,135 | 994,032 | 90,965 |
-| 8504040/330000 | 4,660,638 | 1,022,463 | 90,945 |
+| Event | Raw FlatBuffers | Compressed FlatBuffers | Compressed legacy | Negative AllCalo energies |
+| --- | ---: | ---: | ---: | ---: |
+| 8504001/330000 | 4,680,796 | 998,675 | 994,032 | 90,965 |
+| 8504040/330000 | 4,741,812 | 1,028,642 | 1,022,463 | 90,945 |
 
-Both events retained 187,650 cells. A single native `readRange(0, 2)`
-produced scenes that re-encoded to the original records byte for byte.
-A local Chromium WASM run requested 32 footer bytes, 122 index bytes and
+Both events retained 187,650 cells. Neither AllCalo collection provides cell
+IDs. Packing the JSON directly produced the same NHF2 bytes as encoding the
+original imported scenes. A native range read recovered both events.
+
+An earlier Chromium WASM run with the legacy recording requested 32 footer
+bytes, 122 index bytes and
 994,032 event bytes to open the first key. Seeking to the second fetched
 only its record. Returning to the first fetched it again under the default
 one-event policy. The inspector reported `AllCalo[181429]` at 3.24474 GeV.
 These delivery checks leave the renderer performance study above open.
+
+### Integer ID compression
+
+A separate test used 100 MC23 events with only AllCalo cell hashes and
+signed energies. The 187,650 hashes per event were nearly consecutive in
+source order. With one level 3 zstd frame per event, the recording took
+59,582,813 bytes with absolute u64 IDs and 36,910,194 bytes with u64 deltas.
+All 18,765,000 reconstructed hashes and energies matched the local extraction.
+The extraction has not been independently checked in Athena. Savings depend
+on the order and distribution of IDs.
 
 ## Detector-element catalog in NHB
 

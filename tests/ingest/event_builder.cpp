@@ -279,8 +279,14 @@ void columns() {
     const auto &e = EventAccess::get(scene);
     const auto &t = e.tracks.front().rows.front();
     const auto *hit = resolve(e.hits, t.hits->front());
+    const auto &padded = e.caloCells.front().rows.front().cellId;
+    check(padded.text() && *padded.text() == "0012", "padded source ID");
+    check(!e.hits.front().rows.front().channelId &&
+              e.hits.front().rows.at(h).channelId.number() == 0 &&
+              e.caloCells.front().rows.at(c).cellId.number() == 0,
+          "zero and absent source IDs");
     check(t.hits->size() == 2 && hit->time == 3.4 && hit->energyDeposit == 2 &&
-              hit->channelId == "18446744073709551615" && t.states->front().hit->row == 1 &&
+              hit->channelId.number() == ids.back() && t.states->front().hit->row == 1 &&
               t.attributes.size() == 1 &&
               std::get<std::string>(t.attributes.front().second.value) == "new",
           "bulk hits");
@@ -294,7 +300,7 @@ void columns() {
     check(cl.weights.front() == 0 && cl.weights.back() == 0.75 &&
               resolve(e.caloCells, cl.hits->front())->energy == -1.5 &&
               cell->position == positions.back() && cell->direction.eta == 1.5 &&
-              cell->direction.phi == -0.5 && cell->cellId == "18446744073709551615" &&
+              cell->direction.phi == -0.5 && cell->cellId.number() == ids.back() &&
               cell->time == 3.4,
           "bulk calorimeter data");
 }
@@ -339,13 +345,14 @@ void elementBatches() {
     const auto *hit = resolve(e.hits, e.tracks.front().rows.front().hits->front());
     const auto *cell = resolve(e.caloCells, e.caloClusters.front().rows.front().hits->front());
     check(hit && hit->element->readout == "Pixel" && hit->element->id == ids[1] &&
-              hit->channelId == "17" && std::holds_alternative<std::monostate>(hit->shape) &&
+              hit->channelId.number() == source[1] &&
+              std::holds_alternative<std::monostate>(hit->shape) &&
               e.hits.front().rows.back().element->readout == "Strip",
           "stable hit keys");
     const auto &last = e.caloCells.front().rows.back();
     check(cell && cell->element->readout == "LAr" && cell->element->id == 0 && !cell->cellId &&
               !cell->direction.phi && last.element->readout == "Tile" &&
-              last.element->id == ids[1] && last.cellId == "17",
+              last.element->id == ids[1] && last.cellId.number() == source[1],
           "stable cell keys");
 }
 

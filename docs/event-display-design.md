@@ -16,9 +16,8 @@ The [viewer guide](event-viewer.md) covers local files, published datasets,
 blocking debugging and optional monitoring. Native and locally served WASM
 viewers share the [same producer protocol](#6-native-web-and-embedded-control).
 The [Geant4](framework-events.md) and [ACTS](acts-events.md) examples use real framework producers.
-The [binary format](event-record.md) remains experimental until the earlier
-NHE prototype can be compared. Its version tag describes this implementation
-only.
+Native and WASM readers share the [NHE1 record](event-record.md) codec.
+Its NHF2 FlatBuffers payload stores integer ID deltas in source order.
 
 ### Phase 1 event formats
 
@@ -181,12 +180,12 @@ Recorded file      [record A][record B][record C] ... [index][fixed footer]
 Record             [framing and lengths][one raw or zstd-compressed event]
 ```
 
-- **Record.** Use a versioned, length-delimited envelope with a codec,
-  stored size and decoded size. Keep each event independently decodable,
-  including its key and optional detector revision. The version fixes units. Mark
-  record and index boundaries so a sequential reader can distinguish them.
-  The prototype uses a typed payload with dense calorimeter columns.
-  Keep exact IDs, source row order, missing values, track states and links.
+- **Record.** The NHE1 header identifies compression and payload format
+  separately and gives the stored and decoded sizes. Each
+  [event FlatBuffer](../schemas/event.fbs) stands alone, including its key
+  and optional detector revision. The schema preserves exact IDs, source
+  row order, missing values, track states and links. Calorimeter cells use
+  dense or sparse columns.
   A producer can send this record unchanged or append it to a recording.
 - **Compression.** Give each compressed event its own [zstd frame](https://www.rfc-editor.org/rfc/rfc8878.html#section-3).
   Avoid dependencies on earlier events or an outer compression pass over

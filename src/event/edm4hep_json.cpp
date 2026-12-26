@@ -253,6 +253,21 @@ class Reader : public event_json::ReadContext {
         return value.is_string() ? value.get<std::string>() : std::to_string(numeric);
     }
 
+    CellId cellId(Json &j) const {
+        if (!j.contains("cellID")) {
+            return {};
+        }
+        auto value = take(j, "cellID");
+        const auto numeric = integer<std::uint64_t>(value);
+        if (value.is_string()) {
+            const auto &text = value.get_ref<const std::string &>();
+            if (text.size() > 1 && text.front() == '0') {
+                return text;
+            }
+        }
+        return numeric;
+    }
+
     std::optional<std::int32_t> optionalInt(Json &j, const char *key) const {
         if (!hasValue(j, key)) {
             return {};
@@ -367,7 +382,7 @@ class Reader : public event_json::ReadContext {
     }
 
     void read(Json &j, EventHit &hit) {
-        hit.channelId = identifier(j, "cellID");
+        hit.channelId = cellId(j);
         hit.shape = point(take(j, "position"));
         hit.time = optional(j, "time");
         hit.energyDeposit = optional(j, "eDep");
@@ -428,7 +443,7 @@ class Reader : public event_json::ReadContext {
 
     void read(Json &j, EventCaloDeposit &cell) {
         cell.energy = number(take(j, "energy"));
-        cell.cellId = identifier(j, "cellID");
+        cell.cellId = cellId(j);
         cell.time = optional(j, "time");
         cell.position = optionalPoint(j, "position");
         links(j, "contributions", Kind::Contribution, cell.contributions);

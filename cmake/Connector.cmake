@@ -38,8 +38,11 @@ set(NH_GEOMETRY_SOURCES
 set(NH_EVENT_SOURCES
     src/event/edm4hep_json.cpp
     src/event/event_builder.cpp
+    src/event/event_flatbuffer_reader.cpp
+    src/event/event_flatbuffer_writer.cpp
     src/event/event_json.cpp
     src/event/event_record.cpp
+    src/event/event_record_validation.cpp
     src/event/event_recording.cpp
     src/event/phoenix_json.cpp)
 set(NH_CONNECTOR_SOURCES
@@ -90,21 +93,18 @@ else()
     find_program(NH_CONNECTOR_FLATC_EXE flatc REQUIRED)
     set(NH_CONNECTOR_FLATC "${NH_CONNECTOR_FLATC_EXE}")
 endif()
-set(NH_SEMANTIC_GENERATED ${NH_FBS_GENERATED_DIR}/semantic_generated.h)
-add_custom_command(OUTPUT ${NH_SEMANTIC_GENERATED}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${NH_FBS_GENERATED_DIR}
-    COMMAND ${NH_CONNECTOR_FLATC} --cpp -o ${NH_FBS_GENERATED_DIR}
-            ${CMAKE_CURRENT_SOURCE_DIR}/schemas/semantic.fbs
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/schemas/semantic.fbs ${NH_CONNECTOR_FLATC}
-    VERBATIM)
-set(NH_SHARED_GENERATED ${NH_FBS_GENERATED_DIR}/shared_generated.h)
-add_custom_command(OUTPUT ${NH_SHARED_GENERATED}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${NH_FBS_GENERATED_DIR}
-    COMMAND ${NH_CONNECTOR_FLATC} --cpp -o ${NH_FBS_GENERATED_DIR}
-            ${CMAKE_CURRENT_SOURCE_DIR}/schemas/shared.fbs
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/schemas/shared.fbs ${NH_CONNECTOR_FLATC}
-    VERBATIM)
-add_custom_target(nodehammer_semantic_generate DEPENDS ${NH_SEMANTIC_GENERATED} ${NH_SHARED_GENERATED})
+set(NH_CONNECTOR_GENERATED "")
+foreach(_nh_schema IN ITEMS semantic shared event)
+    set(_nh_input ${CMAKE_CURRENT_SOURCE_DIR}/schemas/${_nh_schema}.fbs)
+    set(_nh_output ${NH_FBS_GENERATED_DIR}/${_nh_schema}_generated.h)
+    add_custom_command(OUTPUT ${_nh_output}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${NH_FBS_GENERATED_DIR}
+        COMMAND ${NH_CONNECTOR_FLATC} --cpp -o ${NH_FBS_GENERATED_DIR} ${_nh_input}
+        DEPENDS ${_nh_input} ${NH_CONNECTOR_FLATC}
+        VERBATIM)
+    list(APPEND NH_CONNECTOR_GENERATED ${_nh_output})
+endforeach()
+add_custom_target(nodehammer_semantic_generate DEPENDS ${NH_CONNECTOR_GENERATED})
 
 # ROOT-facing adapters and tests share the connector language boundary. Do not
 # link nodehammer_lib here: its C++23 interface requirement would raise the floor.

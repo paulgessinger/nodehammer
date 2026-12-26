@@ -225,7 +225,7 @@ struct Inspector {
         }
         element(hit.element);
         if (hit.channelId) {
-            fields.emplace_back("Channel ID", *hit.channelId);
+            fields.emplace_back("Channel ID", hit.channelId.toString());
         }
         if (hit.sourceId) {
             fields.emplace_back("Source ID", *hit.sourceId);
@@ -351,7 +351,7 @@ struct Inspector {
     template <class T> void read(const T &cell) {
         number("Energy", cell.energy, " GeV");
         if (cell.cellId) {
-            fields.emplace_back("Cell ID", *cell.cellId);
+            fields.emplace_back("Cell ID", cell.cellId.toString());
         }
         if constexpr (std::is_same_v<T, EventPlanarCell>) {
             fields.emplace_back("Local position", std::format("({:.6g}, {:.6g}) mm",

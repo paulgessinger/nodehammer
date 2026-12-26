@@ -50,6 +50,23 @@ struct Reader : event_json::ReadContext {
         return d;
     }
 
+    CellId cellId(Json &j, const char *key) const {
+        if (!j.contains(key)) {
+            return {};
+        }
+        auto value = take(j, key);
+        if (value.is_number_unsigned()) {
+            return value.get<std::uint64_t>();
+        }
+        if (value.is_string()) {
+            return value.get_ref<const std::string &>();
+        }
+        if (value.is_number_integer()) {
+            return value.dump();
+        }
+        fail(std::string("Expected an integer or string for '") + key + "'");
+    }
+
     void read(Json &j, EventHit &hit, std::string_view type) const {
         auto pos = j.is_array() ? std::exchange(j, Json::object()) : take(j, "pos");
         if (j.contains("type") && take(j, "type").get<std::string>() != type) {
@@ -69,7 +86,7 @@ struct Reader : event_json::ReadContext {
         } else {
             fail("Unknown Phoenix hit type");
         }
-        hit.channelId = id(j, "channelID");
+        hit.channelId = cellId(j, "channelID");
         hit.sourceId = id(j, "id");
         hit.time = optional(j, "time", units.timeToNs);
     }
@@ -154,14 +171,14 @@ struct Reader : event_json::ReadContext {
         const auto mm = units.lengthToMm;
         d.display = {optional(j, "radius", mm), optional(j, "z", mm), optional(j, "side", mm),
                      optional(j, "length", mm)};
-        d.cellId = id(j, "cellID");
+        d.cellId = cellId(j, "cellID");
     }
 
     void read(Json &j, EventPlanarCell &c) const {
         c.position = coordinates<2>(take(j, "pos"), units.lengthToMm);
         c.cellSize = number(take(j, "cellSize"), units.lengthToMm);
         c.energy = number(take(j, "energy"), units.energyToGeV);
-        c.cellId = id(j, "cellID");
+        c.cellId = cellId(j, "cellID");
     }
 
     void read(Json &j, EventIrregularCell &c) const {
@@ -170,7 +187,7 @@ struct Reader : event_json::ReadContext {
             c.corners[i] = {p[3 * i], p[3 * i + 1], p[3 * i + 2]};
         }
         c.energy = optional(j, "energy", units.energyToGeV);
-        c.cellId = id(j, "cellID");
+        c.cellId = cellId(j, "cellID");
     }
 
     void read(Json &j, EventJet &jet) const {
@@ -362,6 +379,12 @@ struct Writer : event_json::Context {
     void put(Json &j, const char *key, const std::optional<std::string> &value) const {
         if (value) {
             j[key] = *value;
+        }
+    }
+
+    void put(Json &j, const char *key, const CellId &id) const {
+        if (id) {
+            j[key] = id.toString();
         }
     }
 

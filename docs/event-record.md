@@ -2,8 +2,9 @@
 
 One record holds one immutable [EventScene](../include/nodehammer/event_scene.hpp).
 It has the same bytes in a live message and in an
-[indexed recording](../include/nodehammer/event_recording.hpp). The format is
-provisional pending comparison with the earlier NHE work.
+[indexed recording](event-recording.md). Each record contains a size-prefixed
+[`NHF2` FlatBuffer](../schemas/event.fbs). Readers reject earlier experimental
+payloads. Repack those recordings from their source data.
 
 ## Using the C++20 connector
 
@@ -17,6 +18,7 @@ auto bytes = nodehammer::encodeEventRecord(event.finish());
 auto scene = nodehammer::decodeEventRecord(bytes);
 ```
 
+By default the encoder compresses each event independently with zstd level 3.
 Pass `false` as the second encoding argument for an uncompressed payload.
 If a hit or state refers to a detector element, use
 `event.setDetectorRevision(nodehammer::detectorRevision(nhbBytes))` before
@@ -34,7 +36,8 @@ Pass exactly that span to `decodeEventRecord`.
 | ---: | --- | --- |
 | 0 | 4 bytes | ASCII `NHE1` |
 | 4 | u8 | 0 for raw bytes, 1 for a single zstd frame with a declared content size |
-| 5 | 3 bytes | Reserved, all zero |
+| 5 | u8 | Payload format, always 2 for a size-prefixed `NHF2` FlatBuffer |
+| 6 | 2 bytes | Reserved, both zero |
 | 8 | u64 | Stored payload length |
 | 16 | u64 | Decoded payload length |
 | 24 | u32 | IEEE CRC-32 of the stored payload |
@@ -50,44 +53,66 @@ and render data. The CRC detects accidental damage. Reject
 invalid data (`NH1411`) and unsupported encodings (`NH1412`) before
 installing a replacement event.
 
-## Payload
+## FlatBuffers payload
+
+The decoded payload contains one [`Event`](../schemas/event.fbs) with file
+identifier `NHF2`. Its u32 size prefix counts the bytes after the prefix.
+The NHE1 decoded length includes the prefix. The 28-byte record header does
+not guarantee eight-byte alignment. Readers must ensure alignment and verify
+the buffer before accessing event rows.
+
+For schema extensions, append fields to tables.
+If ignoring a field would change the event, assign a bit in
+`Event.required_features`. The current mask is zero. Readers reject unknown bits.
 
 Coordinates are in world mm, energy in GeV, momentum in GeV/c, times in
 ns and angles in radians. A source header timestamp remains an opaque u64.
-The [codec](../src/event/event_record.cpp) uses one field order for both
-directions. The [tests](../tests/event/test_event_record.cpp) include a fixed
-byte fixture shared by native and WASM builds.
+Measurements use IEEE binary64, including signed energies.
 
-- The header contains the nonempty event key, optional run and event strings,
+- The root contains the nonempty event key, optional run and event strings,
   optional timestamp and detector revision, header attributes and event
   attributes. The key, run and event strings use UTF-8 and exclude NUL.
-  Source collections precede the typed collections in the order
-  defined by `Payload::event`.
-- Strings have u32 byte lengths. Variable arrays have u32 element counts.
-  Fixed arrays use their schema length. Measurements are IEEE binary64.
-  Booleans and optional flags use one byte, 0 or 1. Variants start with a
-  fixed u8 tag. The table below lists their meanings.
-- A named collection stores its name followed by rows in source order.
+- A metadata `Value` has one field set, or none for null. Signed and unsigned
+  64-bit integers are distinct. Object members retain their order.
+- Named collections preserve source row order.
   A typed reference stores the target collection name, u64 row and optional
   unresolved source collection ID (u32). A row index beyond the reader's
   addressable range fails decoding. Missing and known-empty relations
   have separate representations. A readout name and u64 element ID identify
   a sensor independently of an electronics channel ID.
-- Calorimeter cell rows use one dense energy column followed by optional
-  columns for eta, phi, theta, radius, z, side, length, cell ID, position,
-  time, element, attributes and contributions. Each optional column starts
-  with a u8 mode. Mode 0 omits it, mode 1 stores all values and mode 2
-  stores one bitmap per eight rows followed by the present values for that
-  block, low bit first. Unused bits in the last bitmap must be zero.
-
-| Field | Tags in order, starting at zero |
-| --- | --- |
-| Metadata | Null, boolean, i64, u64, binary64, string, array, ordered object |
-| Hit shape | Element only, point, segment, axis-aligned box |
-| Track reference | Absent, global parameters, Phoenix parameters |
-| Track state parameters | Absent, global parameters, EDM4hep helix |
-| State location | Unspecified, perigee, interaction point, first hit, last hit, calorimeter, vertex |
+- In `CaloCells`, the dense energy vector sets the row count. The writer
+  omits absent columns. Dense columns store one value per cell. Sparse
+  columns pair each value with a strictly increasing u32 row index.
+  `cell_id_delta` stores u64 differences. The separate `cell_id`
+  column keeps exceptional source strings such as `"0007"` using one u32
+  length per string and concatenated bytes. A row can use at most one column.
+  `CellExtra` holds attributes and contribution links by row.
+- Clusters, planar cells, irregular cells and hits use optional u64 deltas
+  for numeric IDs. An ID may instead have a source string. Supplying both
+  representations for the same ID is invalid.
 
 An event containing just the [AllCalo study](event-data-and-outlines.md#calorimeter-storage-experiment)
-triples uses 24 bytes per cell plus fixed framing, names and column modes
-before compression. Decoding currently materializes the typed event rows.
+triples uses 24 bytes per cell for dense energy, eta and phi values before
+compression, plus fixed framing, names and FlatBuffers overhead.
+
+## Integer ID columns
+
+Each integer ID field has its own running value within its containing vector.
+Start at zero, preserve source order and write `current - previous` for each
+present number. Reconstruct by adding each delta to the previous value.
+Both operations wrap at the field's unsigned width. For example, the u64
+IDs `[9, 9, 8]` produce `[9, 0, 18446744073709551615]`. Missing entries and
+text labels leave the running value unchanged. An ID of zero is present.
+
+- Use u64 for cell, channel and detector element IDs, reference rows and
+  vertex track group rows. Check a reference row against the platform's
+  addressable range after reconstruction.
+- Use u32 for source collection IDs, unresolved collection IDs and both
+  components of a subset object ID. Interpret a reconstructed subset index
+  as signed int32 to recover the source markers `-1` and `-2`.
+- Reset at every collection and nested vector, including each track's states
+  and each relation list. A row's independent fields, such as start and
+  decay vertex references, never share a running value.
+
+Sparse row positions, lengths, measurement values and metadata stay absolute.
+The same encoding applies to raw and zstd-compressed events.

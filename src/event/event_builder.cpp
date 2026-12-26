@@ -4,9 +4,23 @@
 #include "event_data.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 
 namespace nodehammer {
+
+CellId::CellId(std::string_view text) {
+    if (!text.empty() && (text.size() == 1 || text.front() != '0')) {
+        std::uint64_t number{};
+        const auto *end = text.data() + text.size();
+        const auto [ptr, error] = std::from_chars(text.data(), end, number);
+        if (error == std::errc{} && ptr == end) {
+            value_ = number;
+            return;
+        }
+    }
+    value_.emplace<std::string>(text);
+}
 
 namespace detail {
 
@@ -289,7 +303,7 @@ std::size_t HitCollection::extend(HitColumns columns) const {
             hit.element.emplace(std::string(columns.readout), columns.elementId[i]);
         }
         if (!columns.channelId.empty()) {
-            hit.channelId = std::to_string(columns.channelId[i]);
+            hit.channelId = columns.channelId[i];
         }
         if (!columns.time.empty()) {
             hit.time = columns.time[i];
@@ -364,7 +378,7 @@ std::size_t CaloCellCollection::extend(CaloCellColumns columns) const {
             cell.direction = {.phi = columns.phi[i], .eta = columns.eta[i]};
         }
         if (!columns.cellId.empty()) {
-            cell.cellId = std::to_string(columns.cellId[i]);
+            cell.cellId = columns.cellId[i];
         }
         if (!columns.position.empty()) {
             cell.position = columns.position[i];
