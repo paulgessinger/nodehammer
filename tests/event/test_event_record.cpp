@@ -224,7 +224,7 @@ TEST_CASE("NHE1 preserves full builder events including sparse columns and links
         CHECK(std::signbit(cells.at(0).energy));
         CHECK(cells.at(0).element->readout == "pixel");
         CHECK(cells.at(0).contributions->at(0).row == 0);
-        CHECK(cells.at(8).cellId.number() == 7);
+        CHECK(cells.at(8).cellId.number() == 7u);
         CHECK(cells.at(9).direction.eta == -1.);
         CHECK(cells.at(9).attributes.at(0).first == "flags");
         CHECK(cells.at(9).energy == -7.);
@@ -343,11 +343,11 @@ TEST_CASE("NHE1 stores uint64 ID deltas and preserves sparse positions and sourc
     CHECK(sparse->cell_id()->rows()->size() == 2);
     REQUIRE(sparse->element());
     CHECK(sparse->element()->values()->Get(1)->id_delta() == largest);
-    CHECK(event->calo_clusters()->Get(0)->rows()->Get(1)->cell_id_delta() == 1);
+    CHECK(event->calo_clusters()->Get(0)->rows()->Get(1)->cell_id_delta() == 1u);
     CHECK(event->planar_calo_cells()->Get(0)->cells()->Get(1)->cell_id_delta() == largest - 8);
-    CHECK(event->irregular_calo_cells()->Get(0)->rows()->Get(1)->cell_id_delta() == 0);
+    CHECK(event->irregular_calo_cells()->Get(0)->rows()->Get(1)->cell_id_delta() == 0u);
     const auto *lastHit = event->hits()->Get(0)->rows()->Get(2);
-    CHECK(lastHit->channel_id_delta() == 1);
+    CHECK(lastHit->channel_id_delta() == 1u);
     CHECK(lastHit->element()->id_delta() == 3);
 
     const auto scene = decodeEventRecord(encodeEventRecord(original));
@@ -358,15 +358,15 @@ TEST_CASE("NHE1 stores uint64 ID deltas and preserves sparse positions and sourc
     }
     const auto &rows = data.caloCells.at(1).rows;
     CHECK(rows.at(0).cellId.toString() == "0001");
-    CHECK(rows.at(1).cellId.number() == 1);
+    CHECK(rows.at(1).cellId.number() == 1u);
     CHECK_FALSE(rows.at(2).cellId);
     CHECK(rows.at(3).cellId.toString() == "unknown");
-    CHECK(rows.at(4).cellId.number() == 7);
+    CHECK(rows.at(4).cellId.number() == 7u);
     CHECK(rows.at(4).element->id == 11);
-    CHECK(data.caloClusters.at(0).rows.at(1).cellId.number() == 0);
-    CHECK(data.planarCaloCells.at(0).cells.at(1).cellId.number() == 0);
+    CHECK(data.caloClusters.at(0).rows.at(1).cellId.number() == 0u);
+    CHECK(data.planarCaloCells.at(0).cells.at(1).cellId.number() == 0u);
     CHECK(data.irregularCaloCells.at(0).rows.at(1).cellId.number() == largeId);
-    CHECK(data.hits.at(0).rows.at(2).channelId.number() == 0);
+    CHECK(data.hits.at(0).rows.at(2).channelId.number() == 0u);
     CHECK(data.hits.at(0).rows.at(2).element->id == 8);
 }
 
@@ -444,19 +444,19 @@ TEST_CASE("NHE1 retains Phoenix interchange data and EDM4hep-specific source row
     CHECK(source->subset()->Get(1)->index_delta() == 2);
     const auto *ref = event->tracks()->Get(0)->rows()->Get(0)->hits()->Get(1);
     CHECK(ref->row_delta() == largest - 2);
-    CHECK(ref->unresolved_collection_id_delta() == 1);
+    CHECK(ref->unresolved_collection_id_delta() == 1u);
     const auto restored = decodeEventRecord(raw);
     const auto &data = EventAccess::get(restored);
     CHECK(data.sourceCollections.at(1).id == 4);
     CHECK(data.sourceCollections.at(1).subset->at(0).index == -2);
     CHECK(data.sourceCollections.at(1).subset->at(1).index == 0);
     CHECK(data.sourceCollections.at(1).subset->at(1).collectionId == 3);
-    CHECK(data.sourceCollections.at(2).schemaVersion == 3);
+    CHECK(data.sourceCollections.at(2).schemaVersion == 3u);
     CHECK(data.sourceCollections.at(2).untypedRows->size() == 1);
     const auto &t = data.tracks.at(0).rows.at(0);
     CHECK(t.hits->at(0).unresolvedCollectionId == 4294967295u);
     CHECK(t.hits->at(0).row == 4);
-    CHECK(t.hits->at(1).unresolvedCollectionId == 0);
+    CHECK(t.hits->at(1).unresolvedCollectionId == 0u);
     CHECK(t.hits->at(1).row == 1);
     const auto &state = t.states->at(0);
     CHECK(state.location == StateLocation::Calorimeter);

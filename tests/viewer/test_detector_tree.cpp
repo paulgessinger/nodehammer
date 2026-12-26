@@ -165,9 +165,9 @@ TEST_CASE("A detector rebuild retains view state by source ordinal across merge 
     // Rebuild with the first stave filtered out, and split the second.
     auto next = std::make_shared<render::Scene>(*f.scene);
     next->nodes.erase(std::ranges::find_if(
-        next->nodes, [](const auto &item) { return item.second.sourceOrdinal == 3; }));
+        next->nodes, [](const auto &item) { return item.second.sourceOrdinal == 3u; }));
     for (auto &[id, n] : next->nodes) {
-        if (n.sourceOrdinal == 6) {
+        if (n.sourceOrdinal == 6u) {
             n.sourceOrdinal = 7;
             n.mergedDescendants = false;
             n.mergedOrdinals.clear();
@@ -191,12 +191,12 @@ TEST_CASE("A detector rebuild retains view state by source ordinal across merge 
 TEST_CASE("Intermediate rows in a merged branch frame the merged parent", "[detector_tree]") {
     Detector f;
     for (auto &[id, n] : f.scene->nodes) {
-        if (n.sourceOrdinal == 3) {
+        if (n.sourceOrdinal == 3u) {
             n.sourceOrdinal = 2;
         }
     }
     f.scene->nodes.erase(std::ranges::find_if(
-        f.scene->nodes, [](const auto &item) { return item.second.sourceOrdinal == 6; }));
+        f.scene->nodes, [](const auto &item) { return item.second.sourceOrdinal == 6u; }));
     DetectorTree tree(f.scene, f.source);
     tree.select(tree.find(3));
     CHECK_FALSE(tree.hasOutline());

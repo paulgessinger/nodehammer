@@ -244,7 +244,7 @@ void columns() {
     rejects([&] { hits.add({.position = Vec3{}, .channelId = -1}); });
     rejects(
         [&] { cells.add({.energy = 1.2, .cellId = std::numeric_limits<std::int64_t>::min()}); });
-    check(CellId{0}.number() == 0 && CellId{ids.back()}.number() == ids.back() &&
+    check(CellId{0}.number() == 0u && CellId{ids.back()}.number() == ids.back() &&
               CellId{"-1"}.toString() == "-1",
           "numeric ID boundaries and text labels");
     hits.add({.position = Vec3{}});
@@ -291,8 +291,8 @@ void columns() {
     const auto &padded = e.caloCells.front().rows.front().cellId;
     check(padded.text() && *padded.text() == "0012", "padded source ID");
     check(!e.hits.front().rows.front().channelId &&
-              e.hits.front().rows.at(h).channelId.number() == 0 &&
-              e.caloCells.front().rows.at(c).cellId.number() == 0,
+              e.hits.front().rows.at(h).channelId.number() == 0u &&
+              e.caloCells.front().rows.at(c).cellId.number() == 0u,
           "zero and absent source IDs");
     check(t.hits->size() == 2 && hit->time == 3.4 && hit->energyDeposit == 2 &&
               hit->channelId.number() == ids.back() && t.states->front().hit->row == 1 &&

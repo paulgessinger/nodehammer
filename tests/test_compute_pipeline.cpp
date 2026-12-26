@@ -69,9 +69,9 @@ TEST_CASE("Compute pipeline: nested boxes -> NHR8 render bytes", "[compute][pipe
     auto render = renderSceneFromBytes(std::as_bytes(std::span{renderBytes}));
     REQUIRE(render.nodes.contains(render.rootId));
     const auto &root = render.nodes.at(render.rootId);
-    CHECK(root.sourceOrdinal == 0);
+    CHECK(root.sourceOrdinal == 0u);
     REQUIRE(root.children.size() == 1);
-    CHECK(render.nodes.at(root.children.front()).sourceOrdinal == 1);
+    CHECK(render.nodes.at(root.children.front()).sourceOrdinal == 1u);
     REQUIRE(!render.meshAssets.empty());
     // Each mesh asset carries real geometry.
     for (const auto &[id, mesh] : render.meshAssets) {
@@ -94,5 +94,5 @@ TEST_CASE("Compute pipeline: wedge cut path runs end-to-end", "[compute][pipelin
 
     auto render = renderSceneFromBytes(std::as_bytes(std::span{renderBytes}));
     REQUIRE(render.nodes.contains(render.rootId));
-    CHECK(render.nodes.at(render.rootId).sourceOrdinal == 0);
+    CHECK(render.nodes.at(render.rootId).sourceOrdinal == 0u);
 }

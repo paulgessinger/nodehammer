@@ -123,7 +123,7 @@ TEST_CASE("Event outlines honor signed cuts on ID-only cells linked to a cluster
     CHECK(data.instance_count == 0);
     EventOutlines outlines{ElementCatalog{sensor(), {{{"E", 1}, 0}}}};
     outlines.prepare(data);
-    CHECK(outlines.placement(data, {0, 0}) == 0);
+    CHECK(outlines.placement(data, {0, 0}) == 0u);
     CHECK_FALSE(outlines.placement(data, {1, 0}));
     CHECK_FALSE(outlines.stateAt(data, {0, 0}, 0));
     data.layers.at(0).energy_cut = 2.f;
@@ -149,13 +149,13 @@ TEST_CASE("Event outlines navigate to the first matching track state in the prep
     EventOutlines outlines{ElementCatalog{sensor(), {{{"P", 7}, 0}, {{"Alias", 7}, 0}}}};
     outlines.prepare(data);
     const EventSelection hit{0, 0}, fitted{1, 0};
-    CHECK(outlines.placement(data, hit) == 0);
+    CHECK(outlines.placement(data, hit) == 0u);
     CHECK_FALSE(outlines.stateAt(data, hit, 0));
     CHECK_FALSE(outlines.placement(data, fitted));
-    CHECK(outlines.placement(data, fitted, 1) == 0);
-    CHECK(outlines.placement(data, fitted, 2) == 0);
+    CHECK(outlines.placement(data, fitted, 1) == 0u);
+    CHECK(outlines.placement(data, fitted, 2) == 0u);
     CHECK_FALSE(outlines.placement(data, fitted, 3));
-    CHECK(outlines.stateAt(data, fitted, 0) == 1);
+    CHECK(outlines.stateAt(data, fitted, 0) == 1u);
     CHECK_FALSE(outlines.stateAt(data, fitted, 1));
     CHECK(outlines.contributors(0).size() == 2);
     for (const EventSelection row :

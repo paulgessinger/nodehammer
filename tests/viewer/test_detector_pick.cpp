@@ -215,14 +215,14 @@ TEST_CASE("Sensitive picking resolves original placements inside visible merged 
             [&](const auto &n) { return !hideOwner || n.id != owner; },
             [](std::uint64_t ordinal) { return ordinal != 0; }, source, nodes);
     };
-    CHECK(pick() == 2);
+    CHECK(pick() == 2u);
     CHECK_FALSE(pick(true));
     node.mergedOrdinals = {1};
-    CHECK(pick() == 1);
+    CHECK(pick() == 1u);
     node.mergedOrdinals.clear();
     CHECK_FALSE(pick()); // no fabricated children for a replacement hull
     node.sourceOrdinal = 2;
-    CHECK(pick() == 2); // a sensitive replacement hull picks its own mesh
+    CHECK(pick() == 2u); // a sensitive replacement hull picks its own mesh
     node.sourceOrdinal = 0;
     node.mergedOrdinals = {1, 2};
     f.cfg.boolean_cut = true;
@@ -231,7 +231,7 @@ TEST_CASE("Sensitive picking resolves original placements inside visible merged 
     CHECK_FALSE(pick(false, true)); // the original sensors still need clipping
     f.cfg.boolean_cut = false;
     f.scene.nodes.at(passive).sourceOrdinal = 1;
-    CHECK(pick() == 1); // ordinary rendered surface beats the more distant merge
+    CHECK(pick() == 1u); // ordinary rendered surface beats the more distant merge
 }
 
 TEST_CASE("A baked wedge exposes a pickable cap on a merged sensor", "[viewer][detector_pick]") {
@@ -265,7 +265,7 @@ TEST_CASE("A baked wedge exposes a pickable cap on a merged sensor", "[viewer][d
     // The front face is gone and the original back face is past the far plane.
     // Only the Boolean bake creates a visible cap on X=0.
     CHECK_FALSE(pick(false));
-    CHECK(pick(true) == 1);
+    CHECK(pick(true) == 1u);
     f.camera.target.z = 0.4f;
     CHECK_FALSE(pick(true)); // inside the merge bounds but outside this sensor
     f.camera.target.z = 0.f;
@@ -273,10 +273,10 @@ TEST_CASE("A baked wedge exposes a pickable cap on a merged sensor", "[viewer][d
     f.camera.near_plane = 9.5f;
     CHECK_FALSE(pick(true)); // looking at the back of the cap
     f.scene.materials.at(f.material).doubleSided = true;
-    CHECK(pick(true) == 1);
+    CHECK(pick(true) == 1u);
     f.cfg.cull = CullOverride::ForceCull;
     CHECK_FALSE(pick(true));
     f.cfg.cull = CullOverride::ForceNoCull;
-    CHECK(pick(true) == 1);
+    CHECK(pick(true) == 1u);
     CHECK_FALSE(pick(false));
 }

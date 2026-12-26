@@ -116,7 +116,7 @@ void verify(const EventScene &scene) {
               cells.back().cellId.number() == 9007199254740993ULL && cells.back().time == 0,
           "calorimeter measurements");
     const auto &sim = e.caloCells.back().rows.front();
-    check(sim.cellId.number() == 0, "simulated cell");
+    check(sim.cellId.number() == 0u, "simulated cell");
     const auto *step = resolve(e.caloContributions, sim.contributions->front());
     check(step && step->pdg == 22 && step->stepLength == 0.4 && step->energy == 0.1 &&
               resolve(e.mcParticles, *step->particle) == &e.mcParticles.front().rows.back(),

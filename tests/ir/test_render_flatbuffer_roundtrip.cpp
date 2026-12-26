@@ -330,7 +330,7 @@ TEST_CASE("Render FlatBuffer roundtrip: hierarchy, transforms, bindings",
     REQUIRE(root->children.size() == 1);
     REQUIRE(root->children[0] == child->id);
     REQUIRE(root->semanticNodeId == ir::expanded::NodeId{42});
-    CHECK(root->sourceOrdinal == 0);
+    CHECK(root->sourceOrdinal == 0u);
     CHECK_FALSE(root->mergedDescendants);
     CHECK(root->mergedOrdinals.empty());
     REQUIRE(restored.rootId == root->id);
@@ -353,7 +353,7 @@ TEST_CASE("Render FlatBuffer roundtrip: hierarchy, transforms, bindings",
     // Nodes without proxies stay empty (default field absent in the buffer).
     REQUIRE(grand->lodProxyBindings.empty());
     REQUIRE(child->semanticNodeId == ir::expanded::NodeId{43});
-    CHECK(child->sourceOrdinal == 123);
+    CHECK(child->sourceOrdinal == 123u);
     CHECK(child->mergedDescendants);
     CHECK(child->mergedOrdinals == original.nodes.at(child->id).mergedOrdinals);
 
