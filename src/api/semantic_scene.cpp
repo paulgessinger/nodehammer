@@ -42,8 +42,9 @@ SemanticScene withDetectorCatalog(const SemanticScene &handle, DetectorCatalog c
     const auto &source = api::sceneOrThrow(handle, "withDetectorCatalog");
     try {
         auto scene = source;
-        scene.detector.reset();
-        if (!catalog.elements.empty()) {
+        if (catalog.elements.empty()) {
+            scene.detector.reset();
+        } else {
             auto &detector = scene.detector.emplace();
             detector.worldUnitsPerMillimeter = catalog.worldUnitsPerMillimeter;
             detector.alignment = std::move(catalog.alignment);
