@@ -1,0 +1,94 @@
+#include "event/event_data.hpp"
+#include <iostream>
+#include <nodehammer/event_io.hpp>
+#include <nodehammer/event_record.hpp>
+#include <nodehammer/phoenix_json.hpp>
+#include <stdexcept>
+
+namespace {
+using namespace nodehammer;
+using namespace nodehammer::detail;
+void check(bool valid, const char *reason) {
+    if (!valid) {
+        throw std::runtime_error(reason);
+    }
+}
+
+constexpr auto sample = R"(<?xml version="1.0"?>
+<!DOCTYPE Event SYSTEM "missing.dtd">
+<Event runNumber="003" eventNumber="18446744073709551615" version="test">
+<RVx count="1"><x>0</x><y>0</y><z>2</z><numTracks>1</numTracks>
+<sgkey>Cosmics</sgkey><tracks>1</tracks></RVx>
+<Track count="2" storeGateKey="Cosmics">
+<numPolyline>2 1</numPolyline><polylineX multiple="1.5">1 2 3</polylineX>
+<polylineY>0 0 0</polylineY><polylineZ>1e1 0 -3</polylineZ>
+<pt>-8 9999</pt><d0>0.1 0</d0></Track>
+<S3D count="1"><x>1</x><y>2</y><z>3</z></S3D>
+<STC count="1"><x0>1</x0><y0>2</y0><z0>3</z0>
+<x1>4</x1><y1>5</y1><z1>6</z1><id>9007199254740993</id></STC>
+<RVx count="1"><x>0</x><y>0</y><z>2</z><numTracks>1</numTracks></RVx>
+<TRT count="5"/></Event>)";
+
+void test() {
+    auto trt = fromJiveXml(R"(<Event><TRT count="1"><phi>0</phi><rhoz>61</rhoz>
+        <sub>1</sub><driftR>0.15</driftR></TRT></Event>)");
+    try {
+        (void)encodeEventRecord(trt.events.front());
+        check(false, "NHE silently lost drift circle");
+    } catch (const Error &e) {
+        check(e.code() == "NH1412", "unsupported NHE shape diagnostic");
+    }
+    auto result = fromEventData(sample, "jivexml");
+    check(result.events.size() == 1, "one event");
+    auto &scene = result.events.front();
+    check(scene.key() == "003/18446744073709551615", "identity");
+    auto &data = EventAccess::get(scene);
+    auto &rows = data.tracks.at(0).rows;
+    check(rows.size() == 2 && rows.front().trajectory.size() == 2 &&
+              rows.back().trajectory.size() == 1,
+          "ragged paths");
+    check(rows.front().trajectory.front().at(2) == 100 &&
+              rows.back().trajectory.front().at(0) == 30,
+          "units");
+    check(rows.front().pt == 8 && rows.front().charge == -1 && rows.front().d0 == 1 &&
+              !rows.back().pt,
+          "parameters");
+    check(std::get<EventPoint>(data.hits.at(0).rows.at(0).shape).at(1) == 20, "point");
+    auto &strip = data.hits.at(1).rows.at(0);
+    check(std::get<EventSegment>(strip.shape).end.at(2) == 60 &&
+              strip.channelId == "9007199254740993",
+          "strip");
+    check(data.vertices.at(0).rows.at(0).tracks.value().at(0).rows.at(0) == 1,
+          "forward track link");
+    check(data.vertices.at(0).rows.at(0).position.at(2) == 20, "vertex");
+    bool skipped = false;
+    for (const auto &d : result.diags) {
+        skipped |= d.code == "NH1415";
+    }
+    check(skipped, "unsupported collection");
+    check(fromEventData(toPhoenixJson(scene), "phoenix").events.front().key() == scene.key(),
+          "conversion");
+    for (
+        auto invalid :
+        {"<Event>", "<xml/>", "<Event/><Event/>",
+         R"(<Event><S3D count="1"><x>nan</x><y>1</y><z>1</z></S3D></Event>)",
+         R"(<Event><Track count="1"><numPolyline>2</numPolyline><polylineX>1</polylineX></Track></Event>)",
+         R"(<Event><S3D count="0"><x>1</x></S3D></Event>)",
+         R"(<Event><Track count="-1"/></Event>)"}) {
+        try {
+            (void)fromJiveXml(invalid);
+            check(false, "accepted invalid data");
+        } catch (const Error &e) {
+            check(e.code() == "NH1414", "diagnostic");
+        }
+    }
+}
+} // namespace
+int main() {
+    try {
+        test();
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

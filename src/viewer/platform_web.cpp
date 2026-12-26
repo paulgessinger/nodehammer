@@ -437,7 +437,7 @@ EM_JS(void, nh_release_events, (uint32_t token), { Module['releaseEvents'](token
 EM_JS(void, nh_viewer_open_event_picker, (uint32_t request_id), {
     var input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.json,.nhe';
+    input.accept = '.json,.nhe,.xml';
     input.hidden = true;
     input.addEventListener('cancel', function() { input.remove(); });
     input.addEventListener('change', async function() {

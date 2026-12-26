@@ -1,4 +1,5 @@
 #include "cli_common.hpp"
+#include <nodehammer/event_io.hpp>
 
 #include <CLI/CLI.hpp>
 #include <detail/file_io.hpp>
@@ -22,6 +23,7 @@
 #include <print>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -119,13 +121,17 @@ WindowOptions addWindowOptions(CLI::App &sub,
                                const std::shared_ptr<std::string> &cullModeStr,
                                const std::shared_ptr<std::string> &backgroundStr) {
     WindowOptions win;
-    win.eventFileOpt = sub.add_option("--event-file", cfg->event_file,
-                                      "Path to an NHE recording or JSON event file")
-                           ->type_name("PATH");
+    win.eventFileOpt =
+        sub.add_option("--event-file", cfg->event_file, "Native path to an event file")
+            ->type_name("PATH");
     sub.add_flag("--event-demo", cfg->event_demo, "Show synthetic ODD collisions and sensor hits")
         ->excludes(win.eventFileOpt);
+    std::vector<std::string> eventFormats{"auto", "nhe"};
+    for (const auto &format : nodehammer::eventReadFormats()) {
+        eventFormats.emplace_back(format.name);
+    }
     sub.add_option("--event-format", cfg->event_format, "Input event format")
-        ->check(CLI::IsMember({"auto", "phoenix", "edm4hep", "nhe"}))
+        ->check(CLI::IsMember(eventFormats))
         ->capture_default_str()
         ->needs(win.eventFileOpt);
     sub.add_option("--event-index", cfg->event_index, "Zero-based event ordinal")
@@ -371,7 +377,10 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
                 throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
                                         "--event-key requires --event-file or --event-demo"};
             }
-            if (*win.eventEnergyScaleOpt && cfg->event_format == "edm4hep") {
+            if (*win.eventEnergyScaleOpt && cfg->event_format != "auto" &&
+                !std::ranges::any_of(nodehammer::eventReadFormats(), [&](const auto &format) {
+                    return format.name == cfg->event_format && format.configurableEnergy;
+                })) {
                 throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
                                         "--event-energy-scale applies only to Phoenix JSON"};
             }

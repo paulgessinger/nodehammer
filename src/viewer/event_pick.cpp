@@ -100,6 +100,7 @@ void intersect(EventShape shape, const PickRay &ray, glm::dvec2 radii, Hit hit) 
         return;
     }
 
+    const double inner = shape == EventShape::Ring ? kRingInnerRadius : 0.;
     const double taper = radii.y - radii.x;
     const double radius = radii.x + taper * (o.z + 0.5);
     const double slope = taper * d.z;
@@ -110,11 +111,18 @@ void intersect(EventShape shape, const PickRay &ray, glm::dvec2 radii, Hit hit) 
                       hit(t);
                   }
               });
+    if (inner > 0.) {
+        quadratic(glm::dot(v, v), glm::dot(p, v), glm::dot(p, p) - inner * inner, [&](double t) {
+            if (std::abs(o.z + t * d.z) <= 0.5) {
+                hit(t);
+            }
+        });
+    }
     if (d.z != 0.0) {
         const auto cap = [&](double z, double r) {
             const double t = (z - o.z) / d.z;
             const auto xy = p + t * v;
-            if (glm::dot(xy, xy) <= r * r) {
+            if (glm::dot(xy, xy) <= r * r && glm::dot(xy, xy) >= inner * inner) {
                 hit(t);
             }
         };

@@ -1,4 +1,5 @@
 #include "project_panel.hpp"
+#include <nodehammer/event_io.hpp>
 
 #include <viewer/project_fs.hpp>
 
@@ -198,20 +199,32 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
                     ImGui::MenuItem("Open events")) {
                     actions.open_events(node.key, "nhe", std::nullopt);
                 }
-                if (actions.open_events && lowerExtension(node.name) == ".json") {
-                    if (ImGui::MenuItem("Open events")) {
+                if (actions.open_events) {
+                    const auto extension = lowerExtension(node.name);
+                    bool matched = false;
+                    if (extension == ".json" && ImGui::MenuItem("Open events")) {
                         actions.open_events(node.key, "auto", std::nullopt);
                     }
-                    if (ImGui::MenuItem("Open Phoenix events (GeV)")) {
-                        actions.open_events(node.key, "phoenix", 1.);
+                    for (const auto &format : eventReadFormats()) {
+                        if (extension != format.extension) {
+                            continue;
+                        }
+                        matched = true;
+                        const auto label = "Open " + std::string(format.label) + " events";
+                        if (ImGui::MenuItem(
+                                (label + (format.configurableEnergy ? " (GeV)" : "")).c_str())) {
+                            actions.open_events(node.key, format.name,
+                                                format.configurableEnergy ? std::optional{1.}
+                                                                          : std::nullopt);
+                        }
+                        if (format.configurableEnergy &&
+                            ImGui::MenuItem((label + " (MeV)").c_str())) {
+                            actions.open_events(node.key, format.name, 0.001);
+                        }
                     }
-                    if (ImGui::MenuItem("Open Phoenix events (MeV)")) {
-                        actions.open_events(node.key, "phoenix", 0.001);
+                    if (matched) {
+                        ImGui::Separator();
                     }
-                    if (ImGui::MenuItem("Open EDM4hep events")) {
-                        actions.open_events(node.key, "edm4hep", std::nullopt);
-                    }
-                    ImGui::Separator();
                 }
                 if (ImGui::MenuItem("Remove…")) {
                     actions.remove_key(node.key);

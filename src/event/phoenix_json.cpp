@@ -75,6 +75,17 @@ struct Reader : event_json::ReadContext {
         if (type == "Point" || type == "CircularPoint") {
             hit.shape = coordinates<3>(pos, units.lengthToMm);
             hit.circular = type == "CircularPoint";
+            if (hit.circular && j.contains("nodehammerDriftCircle")) {
+                auto drift = take(j, "nodehammerDriftCircle");
+                object(drift);
+                auto radius = number(take(drift, "radius"), units.lengthToMm);
+                auto axis = coordinates<3>(take(drift, "axis"), 1.);
+                if (radius < 0 || axis == Vec3{}) {
+                    fail("Invalid drift circle");
+                }
+                hit.shape = EventDriftCircle{std::get<EventPoint>(hit.shape), radius, axis};
+                hit.circular = false;
+            }
         } else if (type == "Line" || type == "Box") {
             const auto p = coordinates<6>(pos, units.lengthToMm);
             const EventPoint a{p[0], p[1], p[2]}, b{p[3], p[4], p[5]};
@@ -407,7 +418,12 @@ struct Writer : event_json::Context {
         if (hit.element) {
             fail("Phoenix hits cannot encode detector element references");
         }
-        if (const auto *p = std::get_if<EventPoint>(&hit.shape)) {
+        if (const auto *circle = std::get_if<EventDriftCircle>(&hit.shape)) {
+            j["pos"] = coordinates(circle->center, mm);
+            j["type"] = "CircularPoint";
+            j["nodehammerDriftCircle"] = {{"radius", finite(circle->radius / mm)},
+                                          {"axis", coordinates(circle->axis, 1.)}};
+        } else if (const auto *p = std::get_if<EventPoint>(&hit.shape)) {
             j["pos"] = coordinates(*p, mm);
             if (hit.circular) {
                 j["type"] = "CircularPoint";
@@ -432,7 +448,8 @@ struct Writer : event_json::Context {
         put(j, "channelID", hit.channelId);
         put(j, "id", hit.sourceId);
         put(j, "time", hit.time, units.timeToNs);
-        return decorated(std::move(j), hit.attributes, {"type", "channelID", "id", "time"});
+        return decorated(std::move(j), hit.attributes,
+                         {"type", "channelID", "id", "time", "nodehammerDriftCircle"});
     }
 
     Json write(const EventTrack &t) const {

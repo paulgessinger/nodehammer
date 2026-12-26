@@ -213,4 +213,7 @@ inline constexpr std::string_view kFatalEventRecord = "NH1411";
 inline constexpr std::string_view kFatalEventRecordVersion = "NH1412";
 inline constexpr std::string_view kFatalEventRecording = "NH1413";
 
+inline constexpr std::string_view kFatalJiveXml = "NH1414";
+inline constexpr std::string_view kWarnJiveCollection = "NH1415";
+
 } // namespace nodehammer::codes

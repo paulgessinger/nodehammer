@@ -21,7 +21,7 @@ endif()
 
 set_tests_properties(ingestion_core PROPERTIES FIXTURES_SETUP ingestion_sample)
 
-foreach(format IN ITEMS phoenix edm4hep event_builder)
+foreach(format IN ITEMS phoenix edm4hep event_builder jivexml)
     set(target nodehammer_${format}_test)
     add_executable(${target} ${format}.cpp)
     # Inspect private event data without exposing a public reader API.

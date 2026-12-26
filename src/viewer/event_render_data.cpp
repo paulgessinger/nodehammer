@@ -161,6 +161,15 @@ struct Builder {
         data.has_elements |= hit.element.has_value();
         if (const auto *p = std::get_if<Vec3>(&hit.shape)) {
             add(EventShape::Sphere, point(*p), Point{opt.hit_diameter});
+        } else if (const auto *circle = std::get_if<EventDriftCircle>(&hit.shape)) {
+            const auto center = point(circle->center);
+            const auto diameter = 2 * circle->radius;
+            if (diameter == 0.) {
+                add(EventShape::Sphere, center, Point{0.25});
+            } else {
+                add(EventShape::Ring, center, {diameter, diameter, diameter * 0.08},
+                    basis(unit(point(circle->axis))));
+            }
         } else if (const auto *line = std::get_if<EventSegment>(&hit.shape)) {
             segment(point(line->start), point(line->end), opt.hit_diameter * 0.5);
         } else if (const auto *box = std::get_if<EventBox>(&hit.shape)) {
@@ -328,7 +337,7 @@ EventBatchStyle EventRenderData::batchStyle(std::size_t index, const EventBatch 
     if (kind == EventKind::Hit) {
         result.opacity = style.hit_opacity;
         // A hit box carries physical dimensions, unlike point and strip markers.
-        if (batch.shape != EventShape::Box) {
+        if (batch.shape != EventShape::Box && batch.shape != EventShape::Ring) {
             result.scale = style.hit_scale;
             result.min_pixels = style.min_hit_pixels;
         }

@@ -105,7 +105,7 @@ void NativePickerState::runEventPickerModal(App &app, std::uint32_t request_id) 
     try {
         NFD::Guard nfd;
         NFD::UniquePathU8 picked;
-        const nfdu8filteritem_t filter{"Event recordings and JSON", "nhe,json"};
+        const nfdu8filteritem_t filter{"Event files", "nhe,json,xml"};
         const auto result = NFD::OpenDialog(picked, &filter, 1);
         if (result == NFD_ERROR) {
             const auto *error = NFD::GetError();

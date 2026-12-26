@@ -216,6 +216,20 @@ TEST_CASE("Event source reads EDM4hep positions without applying Phoenix scales"
     CHECK(cell.transform[3].z == Approx(3.));
 }
 
+TEST_CASE("Event source displays JiveXML points in detector units") {
+    const auto source = loadEvents(R"(<Event runNumber="3" eventNumber="7">
+        <S3D count="1"><x>1</x><y>2</y><z>3</z></S3D><TRT count="1"/>
+    </Event>)",
+                                   "jivexml");
+    REQUIRE(source.events.size() == 1);
+    CHECK(source.events.front().key() == "3/7");
+    CHECK(loadEvents("  <Event runNumber='3' eventNumber='7'/>").events.at(0).key() == "3/7");
+    CHECK(source.diags.items().at(0).code == "NH1415");
+    const auto data = prepareEvent(source.events.front(), {.world_scale = 0.1f});
+    const auto &point = data.layers.at(0).batches.at(0).instances.at(0);
+    CHECK(point.transform[3].z == Approx(3.));
+}
+
 TEST_CASE("Event source rejects unusable maps and incompatible options") {
     CHECK_THROWS_AS((void)loadEvents("{}", "phoenix"), Error);
     CHECK_THROWS_AS((void)loadEvents("{}", "edm4hep"), Error);

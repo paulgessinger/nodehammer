@@ -17,15 +17,15 @@ can highlight a calorimeter cell or list the hits on a picked sensor.
 
 ## Phase 1 implementation
 
-Both [Phase 1 readers](event-display-design.md#phase-1-event-formats) share
-an ordered event parser. The [connector SDK](connector.md), full native library
-and WebAssembly use the same C++20 implementation with a private JSON parser.
+The two JSON readers share an ordered event parser.
+[ATLAS JiveXML](connector.md#event-readers-and-jivexml) uses pugixml. The [connector SDK](connector.md), full native library
+and WebAssembly use the same C++20 implementation.
 The [builder](../tests/ingest/event_builder.cpp), [Phoenix](../tests/ingest/phoenix.cpp)
 and [EDM4hep](../tests/ingest/edm4hep.cpp) fixtures exercise both native and WASM builds.
 A world-space event needs no detector catalog, native event encoding or live
 transport.
 
-Defer TrackML CSV, ATLAS JiveXML, CMS `.ig` and EDM4hep ROOT input.
+Defer TrackML CSV, CMS `.ig` and EDM4hep ROOT input.
 A later connector adapter could use the experiment's installed libraries
 to read a `podio::Frame` or ROOT file.
 

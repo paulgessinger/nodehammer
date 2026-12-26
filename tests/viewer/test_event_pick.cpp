@@ -247,3 +247,11 @@ TEST_CASE("Track picking sizes each end independently in perspective", "[viewer]
         CHECK_FALSE(scene.pick({x, 103.f}));
     }
 }
+
+TEST_CASE("Drift circle picking respects the open center", "[viewer][event_pick]") {
+    PickScene scene;
+    scene.add(EventShape::Ring, {0, 0, 0}, 9);
+    CHECK_FALSE(scene.pick());
+    scene.add(EventShape::Ring, {0.46f, 0, 0}, 10);
+    CHECK((scene.pick() == EventSelection{1, 10}));
+}

@@ -43,7 +43,7 @@ struct EventMCParticle;
 
 struct EventHit {
     // An element-only hit has no synthetic position.
-    std::variant<std::monostate, EventPoint, EventSegment, EventBox> shape;
+    std::variant<std::monostate, EventPoint, EventSegment, EventBox, EventDriftCircle> shape;
     CellId channelId;
     std::optional<DetectorElementKey> element;
     std::optional<std::string> sourceId;

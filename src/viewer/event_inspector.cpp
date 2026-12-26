@@ -106,6 +106,9 @@ std::string summary(const EventHit &hit) {
     if (const auto *box = std::get_if<EventBox>(&hit.shape)) {
         return xyz(box->center);
     }
+    if (const auto *circle = std::get_if<EventDriftCircle>(&hit.shape)) {
+        return std::format("Drift radius {:.4g} mm", circle->radius);
+    }
     return "Segment";
 }
 
@@ -222,6 +225,11 @@ struct Inspector {
         } else if (const auto *box = std::get_if<EventBox>(&hit.shape)) {
             fields.emplace_back("Center", xyz(box->center));
             fields.emplace_back("Dimensions", xyz(box->dimensions));
+        }
+        if (const auto *circle = std::get_if<EventDriftCircle>(&hit.shape)) {
+            fields.emplace_back("Center", xyz(circle->center));
+            fields.emplace_back("Wire axis", xyz(circle->axis, ""));
+            number("Drift radius", circle->radius, " mm");
         }
         element(hit.element);
         if (hit.channelId) {

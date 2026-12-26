@@ -6,6 +6,7 @@
 
 #include <glm/gtc/type_ptr.hpp>
 #include <imgui.h>
+#include <nodehammer/event_io.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -16,14 +17,14 @@ namespace nodehammer::viewer::ui {
 namespace {
 
 void formatChoices(const std::function<void(std::string_view, std::optional<double>)> &choose) {
-    if (ImGui::Selectable("Phoenix (GeV)")) {
-        choose("phoenix", 1.);
-    }
-    if (ImGui::Selectable("Phoenix (MeV)")) {
-        choose("phoenix", 0.001);
-    }
-    if (ImGui::Selectable("EDM4hep")) {
-        choose("edm4hep", std::nullopt);
+    for (const auto &format : eventReadFormats()) {
+        const std::string label(format.label);
+        if (ImGui::Selectable((label + (format.configurableEnergy ? " (GeV)" : "")).c_str())) {
+            choose(format.name, format.configurableEnergy ? std::optional{1.} : std::nullopt);
+        }
+        if (format.configurableEnergy && ImGui::Selectable((label + " (MeV)").c_str())) {
+            choose(format.name, 0.001);
+        }
     }
 }
 

@@ -12,7 +12,8 @@ namespace nodehammer::viewer {
 
 // Canonical solids occupy [-0.5, 0.5] along each local axis. The cylinder
 // and cone run along +Z, with the cone tip at the negative end.
-enum class EventShape { Box, Sphere, Cylinder, Cone };
+enum class EventShape { Box, Sphere, Cylinder, Cone, Ring, Count };
+inline constexpr double kRingInnerRadius = 0.42;
 enum class EventVisibility { All, Selected, Hidden };
 enum class TrackColor { Collection, Charge, Momentum };
 enum class TrackPathKind;

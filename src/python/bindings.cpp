@@ -1,6 +1,8 @@
+#include <nodehammer/event_io.hpp>
 #include <nodehammer/io.hpp>
 #include <nodehammer/nhb.hpp>
 #include <nodehammer/nhr.hpp>
+#include <nodehammer/phoenix_json.hpp>
 // The Python mirror of the public API.
 //
 // Every declaration here comes from include/nodehammer/. Nothing from src/
@@ -325,6 +327,50 @@ NB_MODULE(_nodehammer, m) {
             return toPyBytes(bytes);
         },
         "scene"_a, "compression_level"_a = 3);
+
+    nb::class_<nh::EventScene>(m, "EventScene")
+        .def(nb::init<>())
+        .def_prop_ro("valid", &nh::EventScene::valid)
+        .def_prop_ro("key", &nh::EventScene::key)
+        .def_prop_ro("run_number", &nh::EventScene::runNumber)
+        .def_prop_ro("event_number", &nh::EventScene::eventNumber);
+    nb::class_<nh::EventFormat>(m, "EventFormat")
+        .def_ro("name", &nh::EventFormat::name)
+        .def_ro("extension", &nh::EventFormat::extension)
+        .def_ro("label", &nh::EventFormat::label)
+        .def_ro("configurable_energy", &nh::EventFormat::configurableEnergy);
+    nb::class_<nh::EventReadResult>(m, "EventReadResult")
+        .def_ro("events", &nh::EventReadResult::events)
+        .def_ro("diags", &nh::EventReadResult::diags)
+        .def("__iter__", [](const nh::EventReadResult &r) {
+            return nb::iter(nb::make_tuple(r.events, r.diags));
+        });
+    m.def("event_read_formats", [] {
+        auto formats = nh::eventReadFormats();
+        return std::vector<nh::EventFormat>(formats.begin(), formats.end());
+    });
+    m.def(
+        "from_event_data",
+        [](std::string_view input, std::string_view format, double energyToGeV) {
+            nb::gil_scoped_release unlocked;
+            return nh::fromEventData(input, format, {.energyToGeV = energyToGeV});
+        },
+        "input"_a, "format"_a, nb::kw_only(), "energy_to_gev"_a = 1.);
+    m.def("from_jive_xml", &nh::fromJiveXml, "xml"_a, nb::call_guard<nb::gil_scoped_release>());
+    m.def(
+        "to_phoenix_json",
+        [](const std::vector<nh::EventScene> &events) {
+            nb::gil_scoped_release unlocked;
+            return nh::toPhoenixJson(events);
+        },
+        "events"_a);
+    m.def(
+        "to_phoenix_json",
+        [](const nh::EventScene &event) {
+            nb::gil_scoped_release unlocked;
+            return nh::toPhoenixJson(event);
+        },
+        "event"_a);
 
     nb::class_<nh::SemanticResult>(m, "SemanticResult")
         .def_ro("scene", &nh::SemanticResult::scene)

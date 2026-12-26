@@ -9,6 +9,7 @@ configure_file(
 set(NH_CONNECTOR_HEADERS
     include/nodehammer/diagnostics.hpp
     include/nodehammer/edm4hep_json.hpp
+    include/nodehammer/event_io.hpp
     include/nodehammer/event_builder.hpp
     include/nodehammer/event_scene.hpp
     include/nodehammer/event_record.hpp
@@ -38,6 +39,8 @@ set(NH_GEOMETRY_SOURCES
 )
 set(NH_EVENT_SOURCES
     src/event/edm4hep_json.cpp
+    src/event/event_io.cpp
+    src/event/jivexml.cpp
     src/event/event_builder.cpp
     src/event/event_flatbuffer_reader.cpp
     src/event/event_flatbuffer_writer.cpp
@@ -139,7 +142,7 @@ endfunction()
 
 function(nh_connector_objects target)
     nh_backend_objects(${target} ${NH_CONNECTOR_SOURCES})
-    target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json)
+    target_link_libraries(${target} PRIVATE pugixml::pugixml nlohmann_json::nlohmann_json)
 endfunction()
 
 nh_connector_objects(nodehammer_connector_objs)
@@ -172,7 +175,7 @@ if(NOT EMSCRIPTEN)
         $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     # Absorb static zstd; experiment backends remain shared runtime dependencies.
-    target_link_libraries(nodehammer_connector PRIVATE zstd::libzstd_static ${NH_CONNECTOR_BACKEND_DEPS})
+    target_link_libraries(nodehammer_connector PRIVATE pugixml::pugixml zstd::libzstd_static ${NH_CONNECTOR_BACKEND_DEPS})
     if(UNIX AND NOT APPLE)
         target_link_options(nodehammer_connector PRIVATE
             "LINKER:--exclude-libs,ALL" "LINKER:--no-undefined" "LINKER:--enable-new-dtags")

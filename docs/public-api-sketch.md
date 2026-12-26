@@ -20,6 +20,7 @@ The connector and full SDK share the following codecs.
 
 | Header | Functions |
 | --- | --- |
+| `event_io.hpp` | [`eventReadFormats()`, `fromEventData(input, format, options)`, `fromJiveXml(xml)`](connector.md#event-readers-and-jivexml) |
 | `phoenix_json.hpp` | `fromPhoenixJson(json, units)`, `toPhoenixJson(event, units)`, `toPhoenixJson(events, units)` |
 | `edm4hep_json.hpp` | `fromEdm4hepJson(json)` |
 

@@ -110,6 +110,14 @@ struct EventSegment {
     Vec3 start, end;
 };
 
+/// Drift radius in mm, measured in the plane normal to the wire.
+/// The axis need not be normalized. A zero radius represents a wire hit.
+struct EventDriftCircle {
+    Vec3 center;
+    double radius;
+    Vec3 axis{0, 0, 1};
+};
+
 struct EventBox {
     Vec3 center, dimensions; ///< Full extents along the global axes.
 };
@@ -367,6 +375,8 @@ class MCParticleRef final : public detail::BuilderHandle {
 class HitCollection final : public detail::BuilderHandle {
   public:
     NH_API HitRef add(HitInput input) const;
+    /// Supply metadata only in input. The circle provides the shape.
+    NH_API HitRef addDriftCircle(EventDriftCircle circle, HitInput input = {}) const;
     /// Copy columns, returning the first appended index. Obtain only the
     /// references you need with ref(first + offset).
     NH_API std::size_t extend(HitColumns columns) const;
