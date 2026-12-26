@@ -290,6 +290,18 @@ HitRef HitCollection::add(HitInput input) const {
     return BuilderAccess::add<HitRef>(*this, &EventData::hits, std::move(hit));
 }
 
+HitRef HitCollection::addDriftCircle(EventDriftCircle circle, HitInput input) const {
+    checkNumbers(circle.center, circle.radius, circle.axis);
+    if (circle.radius < 0 || circle.axis == Vec3{} || input.position || input.segment ||
+        input.box || input.circular) {
+        invalid("Expected a nonnegative drift radius, nonzero wire axis and no other shape");
+    }
+    input.position = circle.center;
+    auto ref = add(std::move(input));
+    BuilderAccess::row(ref, &EventData::hits).shape = circle;
+    return ref;
+}
+
 std::size_t HitCollection::extend(HitColumns columns) const {
     auto &rows = BuilderAccess::collection(*this, &EventData::hits).rows;
     const auto count =

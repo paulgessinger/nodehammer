@@ -109,6 +109,7 @@ class EventValidator {
     }
 
     void visit(const EventSegment &s) { fields(s.start, s.end); }
+    void visit(const EventDriftCircle &) { unsupported("NHE cannot represent drift circles"); }
     void visit(const EventBox &b) { fields(b.center, b.dimensions); }
 
     void visit(const EventHit &h) {

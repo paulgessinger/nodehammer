@@ -65,7 +65,7 @@ void EventRenderer::ensureMeshes() {
         return;
     }
 
-    // One vertex and index buffer across all four unit meshes. A layer only
+    // One vertex and index buffer across all unit meshes. A layer only
     // needs to bind its slice of the instance buffer, even for AllCalo.
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
@@ -88,6 +88,8 @@ void EventRenderer::ensureMeshes() {
     };
     append(EventShape::Box, ir::semantic::BoxShape{0.5, 0.5, 0.5}, 0);
     append(EventShape::Cylinder, ir::semantic::TubeShape{.rMax = 0.5, .dz = 0.5}, 12);
+    append(EventShape::Ring,
+           ir::semantic::TubeShape{.rMin = kRingInnerRadius, .rMax = 0.5, .dz = 0.5}, 48);
     append(EventShape::Cone, ir::semantic::ConeShape{.rMax2 = 0.5, .dz = 0.5}, 32);
     ir::semantic::PconShape sphere;
     for (int i = -4; i <= 4; ++i) {

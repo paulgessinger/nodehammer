@@ -6,6 +6,7 @@
 #include <fstream>
 
 #include <nodehammer/event_builder.hpp>
+#include <nodehammer/event_io.hpp>
 
 #include <algorithm>
 #include <array>
@@ -186,8 +187,24 @@ EventSource loadEvents(std::string_view json, std::string_view format,
         }
         return source;
     }
-    event_json::readEventFile(json, format, energy_scale, source.events, source.diags,
-                              event_json::EventCount::Map);
+    if (format == "auto") {
+        const auto start =
+            json.find_first_not_of(" \r\n\t", json.starts_with("\xef\xbb\xbf") ? 3 : 0);
+        if (start != std::string_view::npos && json[start] == '<') {
+            format = "jivexml";
+        }
+    }
+    if (format == "auto") {
+        event_json::readEventFile(json, format, energy_scale, source.events, source.diags,
+                                  event_json::EventCount::Map);
+    } else {
+        if (energy_scale && format != "phoenix") {
+            throw Error(codes::kFatalCliUsage, "Only Phoenix accepts an energy scale");
+        }
+        auto decoded = fromEventData(json, format, {.energyToGeV = energy_scale.value_or(1.)});
+        source.events = std::move(decoded.events);
+        source.diags = std::move(decoded.diags);
+    }
     return source;
 }
 

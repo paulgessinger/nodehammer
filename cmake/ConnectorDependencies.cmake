@@ -43,6 +43,25 @@ function(nh_connector_dependencies)
         endif()
     endif()
 
+    if(NOT TARGET pugixml::pugixml)
+        set(PUGIXML_INSTALL OFF)
+        set(PUGIXML_NO_XPATH ON)
+        set(BUILD_SHARED_LIBS OFF)
+        FetchContent_Declare(pugixml
+            SYSTEM
+            GIT_REPOSITORY https://github.com/zeux/pugixml.git
+            GIT_TAG v1.16
+            FIND_PACKAGE_ARGS 1.16 CONFIG)
+        FetchContent_MakeAvailable(pugixml)
+        if(TARGET pugixml-static)
+            set_target_properties(pugixml-static PROPERTIES CXX_SCAN_FOR_MODULES OFF
+                CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+            install(FILES "${pugixml_SOURCE_DIR}/LICENSE.md"
+                DESTINATION ${CMAKE_INSTALL_DATADIR}/nodehammer/licenses/pugixml
+                COMPONENT Runtime)
+        endif()
+    endif()
+
     # ── zstd ──────────────────────────────────────────────────────────────────────
     FetchContent_Declare(zstd
         SYSTEM

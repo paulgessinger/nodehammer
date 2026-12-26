@@ -199,6 +199,22 @@ compressed fixture bytes and the unit scale. A different file, even a
 recompressed copy, disables the outlines. Independently positioned objects
 still draw. External JSON events do not carry this demo mapping.
 
+## Load JiveXML
+
+Add an XML file to **Project** in the native or web viewer, right-click it
+and choose **Open JiveXML events**. The [JiveXML reader](connector.md#event-readers-and-jivexml)
+loads one event with sampled tracks, space points, strips and vertices.
+Barrel TRT measurements appear in a separate **XY projection** layer.
+View along Z to compare the fitted track against the drift circles.
+JiveXML omits the coordinate along the wire, so the layer uses z = 0.
+Hide it when interpreting depth. Endcap straws need additional geometry.
+
+For a native event-only session, run
+
+```bash
+nodehammer viewer open --event-file event.xml --event-format jivexml
+```
+
 ## Load JSON
 
 Open **View > Events** and choose **Open events…**. In the native and web

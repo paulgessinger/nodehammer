@@ -5,6 +5,7 @@ native C++20 application. The connector reads and writes raw or zstd-compressed
 [NHB geometry](#saving-and-loading-geometry) in files and memory. It can use
 the application's existing ROOT, DD4hep and GeoModel installations.
 For events it supports [building an event](#events-in-memory),
+[JiveXML import](#event-readers-and-jivexml),
 [Phoenix JSON import and export](#phoenix-json),
 [EDM4hep JSON import](#reading-edm4hep-json) and experimental
 [NHE records](event-record.md) with [indexed replay](event-recording.md).
@@ -159,9 +160,16 @@ auto scene = event.finish();
   insertion time.
 - A fitted position and its measurement can differ. Use `addState` for
   ordered states and `addHit` for independent associations. A hit can have a
-  position, segment, box or just a detector element. Box dimensions are full
+  position, segment, box, drift circle or just a detector element. Box dimensions are full
   extents. A hole can identify a sensor without a hit. It excludes measurement
   and outlier flags. Any of these states can also mark a material crossing.
+- `hits.addDriftCircle({center, radius, axis}, metadata)` records a measurement
+  in the plane perpendicular to the wire. The axis defaults to +Z. Supply
+  a nonnegative radius in mm. Zero draws a small wire marker. The optional
+  `HitInput` carries IDs and other metadata. Phoenix export uses a
+  `CircularPoint` at the center with a `nodehammerDriftCircle` decoration
+  containing `radius` and `axis`. Other readers may only display the center.
+  NHE1 has no drift-circle shape. Encoding these hits raises `NH1412`.
 - If you set state flags on global estimates, set `measurement` on each
   accepted measurement. The [viewer](event-viewer.md#hits-and-tracks) uses
   those states for curves and markers by default and excludes outliers.
@@ -238,6 +246,67 @@ inspection and JSON export. The bulk API takes unsigned integers directly.
 Use `setStates`, `setHits`, `setTracks` or `setCells` to replace a whole relation
 from a span. An empty span records known empty membership. Omitting the
 relation leaves it unknown.
+
+### Event readers and JiveXML
+
+Include `<nodehammer/event_io.hpp>` to list built-in readers with
+`eventReadFormats()` and decode an in-memory string with `fromEventData()`.
+Each entry has a stable format name, display label, extension and
+`configurableEnergy` flag. Choose the format explicitly because Phoenix and
+EDM4hep both use `.json`. Only Phoenix accepts an energy scale other than 1.
+The existing format-specific JSON functions remain available.
+
+```cpp
+#include <nodehammer/event_io.hpp>
+#include <nodehammer/phoenix_json.hpp>
+
+auto result = nodehammer::fromEventData(xml, "jivexml");
+auto json = nodehammer::toPhoenixJson(result.events);
+```
+
+The Python package exposes the same readers and Phoenix export.
+
+```python
+from pathlib import Path
+import nodehammer as nh
+
+print([reader.name for reader in nh.event_read_formats()])
+events, diagnostics = nh.from_event_data(Path("event.xml").read_text(encoding="utf-8"), "jivexml")
+for diagnostic in diagnostics:
+    print(diagnostic.code, diagnostic.message)
+print(events[0].key)
+Path("event.json").write_text(nh.to_phoenix_json(events), encoding="utf-8")
+```
+
+`fromJiveXml(xml)` and `from_jive_xml(xml)` read one UTF-8 ATLAS `Event`.
+The key is `runNumber/eventNumber` with `unknown` for missing numbers.
+The parser ignores the external DTD. It uses `storeGateKey` for the
+collection name, falling back to the XML tag. Lengths convert from cm to mm.
+Additional scalar columns are stored as source strings under `jivexml`.
+
+| Collection | Imported data |
+| --- | --- |
+| `Track` | Sampled trajectories split by `numPolyline`, signed transverse momentum in GeV, impact parameters, fit quality |
+| `S3D` | Space points |
+| `STC` | Strip endpoints and channel IDs |
+| `TRT` | Barrel drift circles in a separate XY projection at z = 0 |
+| `RVx` | Vertex positions and complete track links by collection and row |
+
+Inspect diagnostics before converting. Malformed required columns raise
+`NH1414`. Unsupported collections, projected TRT hits and omitted track-to-hit associations
+produce `NH1415`. Covariance matrices and other multi-value decorations
+are omitted. Missing or inconsistent vertex links produce `NH1403`.
+Tracks with fewer than two sampled positions produce `NH1402`. A single
+point displays as a marker. Tracks without samples cannot be exported to
+Phoenix unless they have Phoenix track parameters.
+
+The C++20 connector, full library and WebAssembly share the same reader
+table in [event_io.cpp](../src/event/event_io.cpp). To add a reader, register
+its metadata and decoding function there and add its source to
+`NH_EVENT_SOURCES`. The native viewer CLI and project menu use that table.
+Web publishing accepts only JSON and NHE event files. Conan supplies
+pugixml in header-only mode. The standalone CMake build can also find or
+fetch pugixml privately. Installed consumers need only `nodehammer::connector`.
 
 ### Phoenix JSON
 

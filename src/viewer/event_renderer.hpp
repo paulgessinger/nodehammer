@@ -4,6 +4,7 @@
 
 #include <glm/mat4x4.hpp>
 #include <sokol_gfx.h>
+#include <viewer/event_render_data.hpp>
 
 #include <array>
 #include <cstddef>
@@ -63,7 +64,7 @@ class EventRenderer {
     std::array<sg_pipeline, 2> pipelines_{};
     sg_pixel_format color_format_{SG_PIXELFORMAT_NONE};
     sg_buffer vertices_{}, indices_{}, instances_{};
-    std::array<Mesh, 4> meshes_{};
+    std::array<Mesh, static_cast<std::size_t>(EventShape::Count)> meshes_{};
     std::vector<Draw> draws_;
     std::optional<EventSelection> selection_;
     EventRows selected_rows_;

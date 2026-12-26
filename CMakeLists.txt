@@ -397,6 +397,7 @@ set(NH_CORE_DEPS
 # (#41's "nlohmann can finally go PRIVATE" row — the answer turned out to be that
 # nlohmann is correctly PUBLIC and tinygltf was the over-declared one).
 set(NH_CORE_PRIVATE_DEPS
+    pugixml::pugixml
     tomlplusplus::tomlplusplus
     # tests/export/test_gltf_exporter.cpp includes <tiny_gltf.h> directly and
     # declares this itself — see tests/CMakeLists.txt.

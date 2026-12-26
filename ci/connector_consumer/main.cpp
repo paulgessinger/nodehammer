@@ -5,6 +5,7 @@
 #endif
 #include <nodehammer/edm4hep_json.hpp>
 #include <nodehammer/event_builder.hpp>
+#include <nodehammer/event_io.hpp>
 #include <nodehammer/event_recording.hpp>
 #include <nodehammer/nhb.hpp>
 #include <nodehammer/phoenix_json.hpp>
@@ -55,6 +56,12 @@ bool checkRecording(const nodehammer::EventScene &first, const nodehammer::Event
 } // namespace
 
 int main() {
+    const auto jive =
+        nodehammer::fromEventData(R"(<Event runNumber="10" eventNumber="20"/>)", "jivexml");
+    if (nodehammer::eventReadFormats().empty() || jive.events.at(0).key() != "10/20") {
+        std::cerr << "Event registry failed\n";
+        return 1;
+    }
     const auto edm = nodehammer::fromEdm4hepJson(R"({"Event 0":{"ECAL":{
         "collID":17,"collType":"edm4hep::CalorimeterHitCollection",
         "collection":[{"cellID":9007199254740993,"energy":1.5,"position":{"x":1,"y":2,"z":3}}]

@@ -8,6 +8,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <glm/geometric.hpp>
 #include <limits>
 
 using namespace nodehammer;
@@ -244,6 +245,25 @@ TEST_CASE("Pathless tracks keep pickable positions by default") {
     CHECK(data.batchStyle(0, batch).visibility == EventVisibility::All);
     data.style.states = EventVisibility::Hidden;
     CHECK(data.batchStyle(0, batch).visibility == EventVisibility::Hidden);
+}
+
+TEST_CASE("Drift circles preserve wire orientation, radius and wire hits") {
+    EventBuilder event{"drift"};
+    auto hits = event.hits("straws");
+    CHECK_THROWS_AS(hits.addDriftCircle({{}, -1}), Error);
+    CHECK_THROWS_AS(hits.addDriftCircle({{}, 1, {}}), Error);
+    hits.addDriftCircle({{2, 4, 6}, 1.5, {10, 0, 0}});
+    hits.addDriftCircle({{2, 4, 6}, 0});
+    auto json = toPhoenixJson(event.finish(), {.lengthToMm = 10});
+    auto decoded = fromPhoenixJson(json, {.lengthToMm = 10});
+    auto data = prepareEvent(decoded.events.front(), {.world_scale = 0.1f});
+    const auto &batches = data.layers.at(0).batches;
+    REQUIRE(batches.at(0).shape == EventShape::Ring);
+    const auto &matrix = batches.at(0).instances.at(0).transform;
+    CHECK(glm::length(matrix[0]) == Approx(0.3));
+    CHECK(matrix[2].x == Approx(0.024));
+    CHECK(matrix[3].z == Approx(0.6));
+    CHECK(batches.at(1).shape == EventShape::Sphere);
 }
 
 TEST_CASE("Track markers and bounds use accepted measurements while inspection keeps every state") {
