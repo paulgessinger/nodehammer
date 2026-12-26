@@ -16,8 +16,9 @@ namespace nodehammer::viewer {
 [[nodiscard]] bool eventRowVisible(const EventRenderData &data, EventSelection selection);
 
 using EventRows = std::set<std::pair<std::size_t, std::size_t>>;
-/// Selected row and its resolved hit/cell links, including state-level links.
-[[nodiscard]] EventRows selectedEventRows(const EventRenderData &data, bool outlines = false);
+/// Include linked hits and cells for outlines and selected X-ray. Otherwise
+/// follow only the links needed to apply the selected-hit visibility filter.
+[[nodiscard]] EventRows selectedEventRows(const EventRenderData &data, bool include_links = false);
 
 /// Instances are appended in source row order within each shape. Restrict
 /// selection-only draws and picks to those slices of the immutable buffer.
@@ -27,15 +28,29 @@ void visitEventRanges(const EventBatch &batch, std::size_t layer, EventVisibilit
     if (visibility == EventVisibility::All) {
         visit(std::size_t{0}, batch.instances.size());
     } else if (visibility == EventVisibility::Selected) {
+        // A cluster may link thousands of consecutive cells. Split a draw only
+        // when an unselected instance separates two runs in this shape's buffer.
+        auto next = batch.instances.begin();
+        auto first = next;
+        const auto flush = [&] {
+            if (first != next) {
+                visit(static_cast<std::size_t>(first - batch.instances.begin()),
+                      static_cast<std::size_t>(next - first));
+            }
+        };
         auto it = selected.lower_bound({layer, 0});
-        for (; it != selected.end() && it->first == layer; ++it) {
-            const auto range =
-                std::ranges::equal_range(batch.instances, it->second, {}, &EventInstance::row);
-            if (!range.empty()) {
-                visit(static_cast<std::size_t>(range.begin() - batch.instances.begin()),
-                      range.size());
+        for (; it != selected.end() && it->first == layer && next != batch.instances.end(); ++it) {
+            if (next->row < it->second) {
+                flush();
+                next = std::ranges::lower_bound(next, batch.instances.end(), it->second, {},
+                                                &EventInstance::row);
+                first = next;
+            }
+            while (next != batch.instances.end() && next->row == it->second) {
+                ++next;
             }
         }
+        flush();
     }
 }
 

@@ -470,14 +470,42 @@ config::ConfigResult evalLuaConfig(std::string_view src, std::string_view rootKe
             return std::string{reinterpret_cast<const char *>(bytes->data()), bytes->size()};
         };
 
-        // ── config { hoist_orphans=, deduplicate_shapes= } ───────────────────
+        // ── config { ... } ──────────────────────────────────────────────────
         lua.set_function("config", [&](sol::table t) {
-            warnUnknownKeys(t, config::keys::kConfigFlagKeys, "config", diags);
+            warnUnknownKeys(t, config::keys::kConfigKeys, "config", diags);
             if (const sol::optional<bool> v = t[config::keys::kHoistOrphans]) {
                 cfg.hoistOrphans = *v;
             }
             if (const sol::optional<bool> v = t[config::keys::kDeduplicateShapes]) {
                 cfg.deduplicateShapes = *v;
+            }
+            if (const sol::object value = t[config::keys::kCalorimeterVolumes]; isPresent(value)) {
+                if (value.get_type() != sol::type::table) {
+                    diags.error(codes::kErrConfigParse, "calorimeter_volumes must be an array",
+                                "config");
+                    return;
+                }
+                const auto names = value.as<sol::table>();
+                // Include read-only arrays returned by use(), which expose their keys via __pairs.
+                std::size_t count = 0;
+                for ([[maybe_unused]] const auto &kv : names.pairs()) {
+                    ++count;
+                }
+                if (count != names.size()) {
+                    diags.error(codes::kErrConfigParse, "calorimeter_volumes must be an array",
+                                "config");
+                    return;
+                }
+                for (std::size_t i = 1; i <= count; ++i) {
+                    const sol::object name = names[i];
+                    if (name.get_type() != sol::type::string ||
+                        name.as<std::string_view>().empty()) {
+                        diags.error(codes::kErrConfigParse,
+                                    "calorimeter_volumes must contain nonempty strings", "config");
+                        return;
+                    }
+                    cfg.calorimeterVolumes.push_back(name.as<std::string>());
+                }
             }
         });
 

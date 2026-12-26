@@ -1,3 +1,4 @@
+#include <viewer/event_inspector.hpp>
 #include <viewer/event_render_data.hpp>
 
 #include <nodehammer/edm4hep_json.hpp>
@@ -6,6 +7,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <glm/geometric.hpp>
 #include <limits>
 
@@ -83,10 +85,11 @@ TEST_CASE("Event render data projects angular cells and preserves signed energy 
     REQUIRE(layer.batches.size() == 1);
     const auto &cells = layer.batches.front().instances;
     REQUIRE(cells.size() == 3);
-    CHECK(cells.front().transform[3].x == Approx(1800.));
+    const auto &barrel = cells.front().transform;
+    CHECK((barrel[3] - 0.5f * barrel[2]).x == Approx(1800.));
     CHECK(cells.front().energy == -3.f);
-    CHECK(cells.front().transform[2].x == Approx(90.));
-    CHECK(cells.at(1).transform[3].z == Approx(3600.));
+    CHECK(barrel[2].x == Approx(300. * std::asinh(0.3)));
+    CHECK(cells.at(1).transform[3].z == Approx(3620.)); // 40 mm minimum depth
     CHECK(cells.at(1).row == 1);
     CHECK(cells.back().transform[3].x == Approx(700.));
     CHECK(cells.back().transform[2].x == Approx(25.));
@@ -94,6 +97,93 @@ TEST_CASE("Event render data projects angular cells and preserves signed energy 
     CHECK(shower.transform[3].x == Approx(15.));
     CHECK(shower.transform[2].x == Approx(0.));
     CHECK(data.layers.at(1).energy_cut == 0.f);
+}
+
+TEST_CASE("Forward calorimeter clusters grow from the endcap without crossing the origin") {
+    // The ATLAS event's largest cluster would span 36 m at 30 mm/GeV.
+    for (double sign : {-1., 1.}) {
+        EventBuilder event{"ATLAS"};
+        event.caloClusters("CaloCalTopoClusters")
+            .add({.energy = 1200.67, .direction = {.phi = 0., .eta = sign * 4.17}});
+        const auto source = event.finish();
+        const auto data = prepareEvent(source);
+        CHECK(data.has_scaled_towers);
+        CHECK(data.has_projected_towers);
+        const auto &tower = data.layers.at(0).batches.at(0).instances.at(0).transform;
+        CHECK((tower[3] - 0.5f * tower[2]).z == Approx(sign * 3600.));
+        CHECK((tower[3] + 0.5f * tower[2]).z == Approx(sign * 5243.58));
+        const auto transverse =
+            prepareEvent(source, {.calo = {.quantity = CaloQuantity::TransverseEnergy}});
+        const auto &cluster = transverse.layers.at(0).batches.at(0).instances.at(0);
+        CHECK(glm::length(cluster.transform[2]) == Approx(606.54).margin(0.01));
+        CHECK(cluster.energy == Approx(1200.67));
+    }
+}
+
+TEST_CASE("Calorimeter height modes use a fixed energy scale and honor explicit lengths") {
+    EventBuilder event{"calo"};
+    auto cells = event.caloCells("C");
+    cells.add({.energy = 40., .direction = {.phi = 0., .eta = 0.}});
+    cells.add({.energy = 0., .direction = {.phi = 0., .eta = 0.}, .display = {.length = 2000.}});
+    const auto source = event.finish();
+    const auto checkHeight = [&](CaloScale scale, double expected, float cap = 1800.f) {
+        const CaloStyle style{.scale = scale,
+                              .direction = CaloDirection::Centered,
+                              .length_per_gev = 20.f,
+                              .max_length = cap};
+        const auto data = prepareEvent(source, {.calo = style});
+        CHECK(data.calo == style);
+        const auto &boxes = data.layers.at(0).batches.at(0).instances;
+        CHECK(boxes.at(0).transform[3].x == Approx(1800.));
+        CHECK(boxes.at(1).transform[2].x == Approx(2000.));
+        CHECK(boxes.at(0).transform[2].x == Approx(expected));
+    };
+    checkHeight(CaloScale::Linear, 800.);
+    checkHeight(CaloScale::SquareRoot, 400.);
+    checkHeight(CaloScale::Logarithmic, 200. * std::log(5.));
+    checkHeight(CaloScale::Asinh, 20., 20.f); // cap below the cell width
+}
+
+TEST_CASE("Only projected towers with generated lengths can change direction") {
+    EventBuilder event{"calo"};
+    auto clusters = event.caloClusters("C");
+    clusters.add({.energy = 40.,
+                  .direction = {.phi = 0., .eta = -4.},
+                  .intrinsicTheta = 0.,
+                  .intrinsicPhi = 0.});
+    const auto data = prepareEvent(event.finish());
+    const auto &tower = data.layers.front().batches.front().instances.front().transform;
+    CHECK((tower[3] - 0.5f * tower[2]).z == Approx(-3600.));
+    CHECK(tower[2].z < 0.f);
+
+    EventBuilder boxes{"explicit"};
+    boxes.caloCells("C").add(
+        {.energy = 40., .direction = {.phi = 0., .eta = 0.}, .display = {.length = 100.}});
+    const auto fixed = prepareEvent(boxes.finish());
+    CHECK_FALSE(fixed.has_scaled_towers);
+    CHECK_FALSE(fixed.has_projected_towers);
+}
+
+TEST_CASE("Transverse energy uses the deposit direction independently of the shower axis") {
+    EventBuilder event{"calo"};
+    event.planarCaloCells("P", {.normal = {0., 0., 1.}, .distance = 400.})
+        .add({.position = {300., 0.}, .cellSize = 10., .energy = 10.});
+    event.caloClusters("C").add({.energy = 10.,
+                                 .position = Vec3{300., 0., 400.},
+                                 .intrinsicTheta = 0.,
+                                 .intrinsicPhi = 0.});
+    const auto data = prepareEvent(
+        event.finish(),
+        {.calo = {.quantity = CaloQuantity::TransverseEnergy, .scale = CaloScale::Linear}});
+    CHECK(data.has_scaled_towers);
+    CHECK_FALSE(data.has_projected_towers);
+    // Both deposits have 6 GeV transverse energy, with different placement conventions.
+    const auto &plane = data.layers.at(0).batches.at(0).instances.at(0).transform;
+    const auto &cluster = data.layers.at(1).batches.at(0).instances.at(0).transform;
+    CHECK(plane[2].z == Approx(180.));
+    CHECK(plane[3].z == Approx(490.));
+    CHECK(cluster[2].z == Approx(180.));
+    CHECK(cluster[3].z == Approx(400.));
 }
 
 TEST_CASE("Event render data uses back endcap axes and anchors the jet tip") {
@@ -117,6 +207,10 @@ TEST_CASE("Event render data rejects invalid scales and never contaminates bound
     const auto scene = event.finish();
     CHECK_THROWS(prepareEvent(scene, {.world_scale = 0.f}));
     CHECK_THROWS(prepareEvent(scene, {.cell_cut = -1.f}));
+    for (float invalid : {0.f, std::numeric_limits<float>::infinity()}) {
+        CHECK_THROWS(prepareEvent(scene, {.calo = {.length_per_gev = invalid}}));
+        CHECK_THROWS(prepareEvent(scene, {.calo = {.max_length = invalid}}));
+    }
     CHECK(prepareEvent(scene).instance_count == 0);
 }
 
@@ -170,4 +264,61 @@ TEST_CASE("Drift circles preserve wire orientation, radius and wire hits") {
     CHECK(matrix[2].x == Approx(0.024));
     CHECK(matrix[3].z == Approx(0.6));
     CHECK(batches.at(1).shape == EventShape::Sphere);
+}
+
+TEST_CASE("Track markers and bounds use accepted measurements while inspection keeps every state") {
+    EventBuilder event{"fit"};
+    const auto track = event.tracks("ckf").add();
+    track.setReference({.position = {-100., 0., 0.}});
+    const auto append = [&](double x, StateFlags flags) {
+        track.addState({.parameters = TrackParameters{.position = {x, 0., 0.}}, .flags = flags});
+    };
+    append(10., {.measurement = true, .material = true});
+    append(175., {.material = true});
+    append(180., {.hole = true});
+    append(185., {.measurement = true, .outlier = true});
+    append(190., {});
+    append(20., {.measurement = true});
+    const auto source = event.finish();
+    const auto data = prepareEvent(source);
+    const auto &batches = data.layers.front().batches;
+    REQUIRE(batches.size() == 2);
+    CHECK(batches.front().instances.size() == 1);
+    const auto &markers = batches.back();
+    REQUIRE(markers.state_markers);
+    REQUIRE(markers.instances.size() == 2);
+    CHECK(markers.instances.front().transform[3].x == 10.f);
+    CHECK(markers.instances.back().transform[3].x == 20.f);
+    CHECK(data.min.x > 0.f);
+    CHECK(data.max.x < 30.f);
+    const auto passive = inspectTrackState(data, {0, 0}, 1);
+    REQUIRE(passive);
+    CHECK(passive->count == 6);
+    CHECK(passive->index == 1);
+
+    const auto all = prepareEvent(source, {.all_states = true});
+    CHECK(all.layers.front().batches.back().instances.size() == 7);
+    CHECK(all.min.x < -100.f);
+    CHECK(all.max.x > 190.f);
+}
+
+TEST_CASE("A lone measurement stays pickable without drawing through passive states") {
+    EventBuilder event{"sparse"};
+    auto tracks = event.tracks("fit");
+    const auto track = tracks.add();
+    track.addState(
+        {.parameters = TrackParameters{.position = {10., 0., 0.}}, .flags = {.measurement = true}});
+    track.addState(
+        {.parameters = TrackParameters{.position = {20., 0., 0.}}, .flags = {.material = true}});
+    tracks.add().addState(
+        {.parameters = TrackParameters{.position = {30., 0., 0.}}, .flags = {.outlier = true}});
+    const auto data = prepareEvent(event.finish());
+    const auto &layer = data.layers.front();
+    CHECK(layer.rows == 2);
+    CHECK(layer.drawable_rows == 1);
+    REQUIRE(data.instance_count == 1);
+    const auto &batch = layer.batches.front();
+    CHECK(batch.shape == EventShape::Sphere);
+    CHECK(batch.instances.front().transform[3].x == 10.f);
+    CHECK(data.batchStyle(0, batch).visibility == EventVisibility::All);
 }

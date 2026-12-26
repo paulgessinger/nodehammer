@@ -187,7 +187,7 @@ TEST_CASE("Measurement links alone do not displace a global initial estimate") {
     CHECK(trackPath(track, field, 1000., 1000.).kind == TrackPathKind::None);
 }
 
-TEST_CASE("Display interpolation prefers accepted measurement estimates and can show all states") {
+TEST_CASE("Display interpolation uses only accepted measurements unless all states are requested") {
     EventTrack track;
     auto &states = track.states.emplace();
     const auto append = [&](const Vec3 &position, StateFlags flags) {
@@ -200,7 +200,7 @@ TEST_CASE("Display interpolation prefers accepted measurement estimates and can 
     append({30., 10., 0.}, {.hole = true});
     append({40., 20., 0.}, {.measurement = true, .outlier = true});
     // A single accepted measurement cannot define the curve.
-    CHECK(trackPath(track, field, 1000., 1000.).kind == TrackPathKind::Interpolated);
+    CHECK(trackPath(track, field, 1000., 1000.).kind == TrackPathKind::None);
     append({60., 0., 0.}, {.measurement = true});
     const auto preferred = trackPath(track, field, 1000., 1000.);
     CHECK(preferred.kind == TrackPathKind::Measurements);

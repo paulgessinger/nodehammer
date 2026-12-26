@@ -170,6 +170,10 @@ auto scene = event.finish();
   `CircularPoint` at the center with a `nodehammerDriftCircle` decoration
   containing `radius` and `axis`. Other readers may only display the center.
   NHE1 has no drift-circle shape. Encoding these hits raises `NH1412`.
+- If you set state flags on global estimates, set `measurement` on each
+  accepted measurement. The [viewer](event-viewer.md#hits-and-tracks) uses
+  those states for curves and markers by default and excludes outliers.
+  Leave the flags unset throughout the track if the source lacks this information.
 - `setReference` replaces the track-level estimate. Both references and states
   use global `TrackParameters`. Supply a position and optionally a momentum
   vector or a direction. The builder normalizes a finite, nonzero direction

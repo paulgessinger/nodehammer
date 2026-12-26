@@ -1,5 +1,7 @@
 #pragma once
 
+#include <viewer/event_inspector.hpp>
+
 #include <glm/mat4x4.hpp>
 #include <sokol_gfx.h>
 #include <viewer/event_render_data.hpp>
@@ -7,13 +9,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace nodehammer::viewer {
 
 struct Camera;
 struct Config;
-struct EventRenderData;
 
 /// Draw the current event into the detector's scene pass. Owns a shared set
 /// of unit meshes and a separate immutable instance buffer per loaded event.
@@ -28,9 +30,13 @@ class EventRenderer {
     void upload(const EventRenderData &data);
     /// Drop the event, keeping the meshes and pipeline for the next one.
     void clear();
+    /// Reset counters once for both the optional X-ray pass and the ordinary scene.
+    void beginFrame() { stats_ = {}; }
+    enum class Target { Scene, Xray };
     /// Visibility, color, energy thresholds and selection are live.
     void render(const EventRenderData &data, const Camera &camera, const glm::mat4 &view_proj,
-                sg_pixel_format color_format, const Config &cfg, float viewport_height);
+                sg_pixel_format color_format, const Config &cfg, float viewport_height,
+                Target target);
     /// Release all resources before sg_shutdown.
     void release();
 
@@ -60,6 +66,8 @@ class EventRenderer {
     sg_buffer vertices_{}, indices_{}, instances_{};
     std::array<Mesh, static_cast<std::size_t>(EventShape::Count)> meshes_{};
     std::vector<Draw> draws_;
+    std::optional<EventSelection> selection_;
+    EventRows selected_rows_;
     FrameStats stats_;
 };
 

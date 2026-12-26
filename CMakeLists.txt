@@ -332,6 +332,9 @@ set(NH_CORE_SOURCES
 set(NH_APP_SOURCES
     src/viewer/app_state.cpp
     src/viewer/camera.cpp
+    src/viewer/calo_mesh.cpp
+    src/viewer/calo_profile.cpp
+    src/viewer/calo_projection.cpp
     src/viewer/detector_inspector.cpp
     src/viewer/detector_pick.cpp
     src/viewer/detector_tree.cpp

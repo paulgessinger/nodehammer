@@ -67,6 +67,25 @@ TEST_CASE("event picking keeps row identity across missing geometry and energy c
     CHECK((scene.pick() == EventSelection{0, 1}));
 }
 
+TEST_CASE("event picking follows the capped outward tower in detector world units",
+          "[viewer][event_pick]") {
+    nodehammer::EventBuilder event{"calo"};
+    event.caloCells("AllCalo").add({.energy = -410., .direction = {.phi = 0., .eta = 0.}});
+    PickScene scene;
+    scene.event =
+        prepareEvent(event.finish(), {.world_scale = 0.1f, .calo = {.max_length = 200.f}});
+    scene.camera.target.x = 175.f; // tower spans x = 180 to 200
+    CHECK_FALSE(scene.pick());
+    scene.camera.target.x = 195.f;
+    CHECK(scene.pick() == EventSelection{0, 0});
+    scene.event.layers.front().energy_cut = 411.f;
+    CHECK_FALSE(scene.pick());
+    scene.event.layers.front().energy_cut = 410.f;
+    CHECK(scene.pick() == EventSelection{0, 0});
+    scene.camera.target.x = 205.f;
+    CHECK_FALSE(scene.pick());
+}
+
 TEST_CASE("event picking uses camera depth and top-left viewport coordinates",
           "[viewer][event_pick]") {
     PickScene scene;
@@ -230,6 +249,29 @@ TEST_CASE("Picking shares track isolation, state markers and linked-hit filters 
     CHECK_FALSE(scene.pick({222, 90})); // Track width does not lengthen the path.
     data.style.track_opacity = 0.f;
     CHECK_FALSE(scene.pick({200, 90}));
+}
+
+TEST_CASE("Picking ignores discarded state markers even on supplied paths",
+          "[viewer][event_pick]") {
+    using namespace nodehammer;
+    EventBuilder event{"test"};
+    const auto track = event.tracks("fit").add();
+    track.setTrajectory(std::array<Vec3, 2>{{{-20., 10., 0.}, {20., 10., 0.}}});
+    track.addState(
+        {.parameters = TrackParameters{.position = {0., 20., 0.}}, .flags = {.material = true}});
+    track.addState(
+        {.parameters = TrackParameters{.position = {0., 30., 0.}}, .flags = {.measurement = true}});
+    const auto source = event.finish();
+    PickScene scene;
+    scene.camera.distance = 100.f;
+    scene.camera.fov_deg = 90.f;
+    for (bool all : {false, true}) {
+        scene.event = prepareEvent(source, {.all_states = all});
+        scene.event.selection = EventSelection{0, 0};
+        CHECK(scene.pick({200, 90}) == scene.event.selection);
+        CHECK(scene.pick({200, 80}).has_value() == all);
+        CHECK(scene.pick({200, 70}) == scene.event.selection);
+    }
 }
 
 TEST_CASE("Track picking sizes each end independently in perspective", "[viewer][event_pick]") {

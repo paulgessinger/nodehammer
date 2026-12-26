@@ -24,6 +24,12 @@ does not need filesystem symlink support. Preserve the links in local checkouts.
 
 ## Detail policy
 
+`shared/scene.lua` marks the LAr presampler, electromagnetic barrel and
+endcaps, hadronic endcaps and three forward modules for
+[calorimeter projection](../../../../docs/event-viewer.md#project-towers-onto-detector-surfaces).
+Both detail levels use the same uncut source surfaces. Cells and clusters
+whose directions fall in a gap keep their nominal positions.
+
 `shared/scene.lua` owns ordered selection, shared palette and tessellation settings.
 Both phases include beam pipe, LAr barrel/endcaps, Tile and muon systems.
 Phase 1 adds Pixel, SCT and TRT; Phase 2 adds ITk Pixel/Strip and HGTD.

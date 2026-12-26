@@ -128,6 +128,14 @@ TrackPath extrapolate(const TrackParameters &seed, std::optional<double> charge,
 
 } // namespace
 
+bool measurementStatesOnly(const detail::EventTrack &track, bool all_states) {
+    return !all_states && track.states && std::ranges::any_of(*track.states, [](const auto &state) {
+        const auto &f = state.flags;
+        return std::holds_alternative<TrackParameters>(state.parameters) &&
+               (f.measurement || f.material || f.outlier || f.hole);
+    });
+}
+
 TrackPath trackPath(const detail::EventTrack &track, double field_z, double barrel_radius,
                     double endcap_z, bool all_states) {
     if (track.trajectory.size() >= 2) {
@@ -135,29 +143,11 @@ TrackPath trackPath(const detail::EventTrack &track, double field_z, double barr
     }
     const auto *seed = std::get_if<TrackParameters>(&track.reference);
     if (track.states && !track.states->empty()) {
-        // Fit estimates on passive material surfaces need not lie on the
-        // measured arc. Prefer fitted positions on accepted measurements,
-        // never the raw hit coordinates. Retain all states for inspection.
-        const TrackParameters *first_measurement = nullptr;
-        bool measurements = false;
-        if (!all_states) {
-            for (const auto &state : *track.states) {
-                if (state.flags.measurement && !state.flags.outlier && !state.flags.hole) {
-                    if (const auto *p = std::get_if<TrackParameters>(&state.parameters)) {
-                        if (first_measurement && first_measurement->position != p->position) {
-                            measurements = true;
-                            break;
-                        }
-                        first_measurement = p;
-                    }
-                }
-            }
-        }
+        const bool measurements = measurementStatesOnly(track, all_states);
         std::vector<const TrackParameters *> positions;
         bool local_estimate = false;
         for (const auto &state : *track.states) {
-            if (measurements &&
-                (!state.flags.measurement || state.flags.outlier || state.flags.hole)) {
+            if (measurements && !acceptedMeasurement(state.flags)) {
                 continue;
             }
             const auto *p = std::get_if<TrackParameters>(&state.parameters);
@@ -195,7 +185,8 @@ TrackPath trackPath(const detail::EventTrack &track, double field_z, double barr
             }
             return path;
         }
-        if (local_estimate) {
+        // Keep a lone accepted crossing as a marker without extrapolating from it.
+        if (measurements || local_estimate) {
             return {};
         }
         // Measurement links without estimates leave an initial reference

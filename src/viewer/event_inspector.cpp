@@ -468,7 +468,7 @@ template <class F> void visitRow(const EventRenderData &data, EventSelection sel
 
 // Only a selected parent needs its links followed. A link never makes a
 // filtered child visible. Unresolved subset markers have no source row.
-EventRows selectedEventRows(const EventRenderData &data, bool outlines) {
+EventRows selectedEventRows(const EventRenderData &data, bool include_links) {
     EventRows rows;
     if (!data.selection) {
         return rows;
@@ -476,10 +476,10 @@ EventRows selectedEventRows(const EventRenderData &data, bool outlines) {
     const auto [index, row] = *data.selection;
     const auto &parent = data.layers.at(index);
     rows.emplace(index, row);
-    // Linked cells matter for outlines only. Avoid walking a cluster's
-    // entire membership on every rendered frame.
-    if (!data.source.valid() || (!outlines && (parent.kind != EventKind::Track ||
-                                               data.style.hits != EventVisibility::Selected))) {
+    // Avoid walking a cluster's entire membership for ordinary draws and picks.
+    if (!data.source.valid() ||
+        (!include_links &&
+         (parent.kind != EventKind::Track || data.style.hits != EventVisibility::Selected))) {
         return rows;
     }
     const auto add = [&](EventKind kind, const auto &ref) {

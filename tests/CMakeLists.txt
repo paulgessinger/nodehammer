@@ -49,6 +49,9 @@ add_executable(nodehammer_tests
     viewer/test_byte_buffer.cpp
     viewer/test_app_state.cpp
     viewer/test_event_render_data.cpp
+    viewer/test_calo_mesh.cpp
+    viewer/test_calo_profile.cpp
+    viewer/test_calo_projection.cpp
     viewer/test_event_track_path.cpp
     viewer/test_event_source.cpp
     viewer/test_event_session.cpp
@@ -200,6 +203,15 @@ if(NODEHAMMER_WITH_VIEWER AND NOT EMSCRIPTEN)
     nh_add_viewer_usage_test(missing_event_file NH0901 viewer open --event-file no-such-events.json)
     nh_add_viewer_usage_test(live_non_loopback NH0900 viewer serve --host 0.0.0.0 --live-events)
     nh_add_viewer_usage_test(negative_event_cut NH0900 viewer open --event-demo --event-cut -1)
+    nh_add_viewer_usage_test(invalid_event_xray "--event-xray: invalid"
+                             viewer open --event-xray invalid --event-file no-such-events.json)
+    nh_add_viewer_usage_test(conflicting_event_xray "excludes --event-"
+                             viewer open --event-xray all --event-outline-xray
+                             --event-file no-such-events.json)
+    nh_add_viewer_usage_test(selected_event_xray NH0901
+                             viewer open --event-xray selected --event-file no-such-events.json)
+    nh_add_viewer_usage_test(outline_xray NH0901
+                             viewer open --event-outline-xray --event-file no-such-events.json)
     nh_add_viewer_usage_test(unknown_event_key NH0900 viewer open --event-demo --event-key absent)
     nh_add_viewer_usage_test(partial_camera NH0900 viewer open --camera-distance 5)
     nh_add_viewer_usage_test(event_shot_incomplete_detector NH0900

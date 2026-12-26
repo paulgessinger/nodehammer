@@ -46,3 +46,29 @@ void main() {
 @end
 
 @program blit blit_vs blit_fs
+
+// The X-ray target holds the nearest eligible event fragment per pixel.
+// The scene pass tests its depth against detector material without writing
+// depth. Fetch color and depth at the same pixel, with no interpolation.
+@fs xray_fs
+layout(binding=0) uniform texture2D xray_color;
+@image_sample_type xray_depth unfilterable_float
+layout(binding=1) uniform texture2D xray_depth;
+@sampler_type xray_smp nonfiltering
+layout(binding=0) uniform sampler xray_smp;
+
+in vec2 v_uv;
+out vec4 frag_color;
+
+void main() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec4 color = texelFetch(sampler2D(xray_color, xray_smp), pixel, 0);
+    if (color.a <= 0.0) {
+        discard;
+    }
+    gl_FragDepth = texelFetch(sampler2D(xray_depth, xray_smp), pixel, 0).r;
+    frag_color = color * vec4(0.45, 0.45, 0.45, 0.8);
+}
+@end
+
+@program xray blit_vs xray_fs
