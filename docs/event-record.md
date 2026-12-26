@@ -3,8 +3,13 @@
 One record holds one immutable [EventScene](../include/nodehammer/event_scene.hpp).
 It has the same bytes in a live message and in an
 [indexed recording](event-recording.md). Each record contains a size-prefixed
-[`NHF2` FlatBuffer](../schemas/event.fbs). Readers reject earlier experimental
-payloads. Repack those recordings from their source data.
+[`NHF2` FlatBuffer](../schemas/event.fbs).
+
+When upgrading from the earlier experimental payload, rebuild producers
+against the new connector and regenerate recordings from their source data.
+The `NHE1` tag alone does not identify a compatible payload. Rebuild the
+WASM viewer too and republish static sites with their updated recordings.
+The CLI checks for web runtime schema 3 to catch mismatched bundles.
 
 ## Using the C++20 connector
 

@@ -48,6 +48,7 @@ def exercise(fixture, checker, *actions, fail=False):
             check(28 < length <= 32 << 20, "Bad event length")
             body = self.rfile.read(length)
             check(len(body) == length and body[:4] == b"NHE1", "Incomplete NHE record")
+            check(body[5] == 2, "Expected NHF2 payload format")
             check(28 + struct.unpack_from("<Q", body, 8)[0] == length, "Bad record boundary")
             posts.append(body)
             if sequence == 1:
