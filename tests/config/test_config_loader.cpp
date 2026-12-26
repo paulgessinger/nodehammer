@@ -22,6 +22,34 @@ TEST_CASE("ConfigLoader: loadFromString succeeds on empty config", "[config][loa
     REQUIRE_FALSE(result.diags.hasErrors());
     REQUIRE(result.config.materials.empty());
     REQUIRE(result.config.selection.empty());
+    REQUIRE(result.config.calorimeterVolumes.empty());
+}
+
+TEST_CASE("ConfigLoader: calorimeter volume names concatenate across includes",
+          "[config][loader]") {
+    constexpr std::string_view base = R"(calorimeter_volumes = ["LAr::EMB::ECAM"])";
+    constexpr std::string_view root = R"(
+        include = "base.toml"
+        calorimeter_volumes = ["Forward Module"]
+    )";
+    auto result = nodehammer::config::ConfigLoader::collectAndMerge(
+        std::as_bytes(std::span{root}), "root.toml", [&](std::string_view key) {
+            REQUIRE(key == "base.toml");
+            return std::as_bytes(std::span{base});
+        });
+    REQUIRE(result.diags.empty());
+    CHECK(result.config.calorimeterVolumes ==
+          std::vector<std::string>{"LAr::EMB::ECAM", "Forward Module"});
+}
+
+TEST_CASE("ConfigLoader: calorimeter volumes require a list of nonempty names",
+          "[config][loader]") {
+    for (const auto *value : {R"("EMB")", R"(["EMB", 2])", R"([""])"}) {
+        CAPTURE(value);
+        const auto result = nodehammer::config::ConfigLoader::collectFromString(
+            std::string{"calorimeter_volumes = "} + value);
+        CHECK(result.diags.hasErrors());
+    }
 }
 
 TEST_CASE("ConfigLoader: invalid TOML syntax -> Error diagnostic with source position",

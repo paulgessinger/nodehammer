@@ -1,5 +1,6 @@
 #include "event_panel.hpp"
 
+#include <viewer/calo_projection.hpp>
 #include <viewer/event_outlines.hpp>
 #include <viewer/event_source.hpp>
 #include <viewer/event_step.hpp>
@@ -308,11 +309,7 @@ void hitAndTrackControls(EventRenderData &data, const UiActions &actions) {
     }
 }
 
-void calorimeterControls(const EventRenderData &data, const UiActions &actions) {
-    if (!data.has_scaled_towers || !ImGui::CollapsingHeader("Calorimeter")) {
-        return;
-    }
-    auto style = data.calo;
+void towerScaleControls(const EventRenderData &data, CaloStyle &style) {
     ImGui::PushItemWidth(-ImGui::CalcTextSize("Direction").x -
                          ImGui::GetStyle().ItemInnerSpacing.x);
     modeCombo("Quantity", style.quantity, "Energy\0Transverse energy\0");
@@ -334,6 +331,34 @@ void calorimeterControls(const EventRenderData &data, const UiActions &actions) 
     stagedSlider("##calo_max", style.max_length, 10.f, 50000.f, "Max length   %.0f mm",
                  ImGuiSliderFlags_Logarithmic);
     ImGui::SetItemTooltip("Limit generated tower lengths. Ctrl-click to enter a value.");
+}
+
+void calorimeterControls(const EventRenderData &data, const UiActions &actions) {
+    const bool project = data.projection && (data.surface_towers || data.fallback_towers);
+    if ((!project && !data.has_scaled_towers) || !ImGui::CollapsingHeader("Calorimeter")) {
+        return;
+    }
+    auto style = data.calo;
+    if (project) {
+        ImGui::BeginDisabled(data.projection_mismatch);
+        ImGui::Checkbox("Use detector surfaces", &style.use_detector);
+        ImGui::SetItemTooltip(
+            "Place angular cells and clusters on the first marked surface.\n"
+            "Missing surfaces use the default barrel or endcap. Counts are before energy cuts.");
+        ImGui::EndDisabled();
+        if (data.projection_mismatch) {
+            ImGui::TextWrapped("Detector revision differs. Using default surfaces.");
+        } else if (data.calo.use_detector) {
+            ImGui::TextDisabled("%zu projected   %zu fallback", data.surface_towers,
+                                data.fallback_towers);
+            if (data.projection->truncated()) {
+                ImGui::TextWrapped("Projection limit reached. Mark fewer or simpler volumes.");
+            }
+        }
+    }
+    if (data.has_scaled_towers) {
+        towerScaleControls(data, style);
+    }
     if (ImGui::SmallButton("Reset calorimeter")) {
         style = {};
     }

@@ -19,6 +19,8 @@
 
 namespace nodehammer::viewer {
 
+class CaloProjection;
+
 /// Owns the viewer's CPU-side build orchestration — the `BuildSession` (walk →
 /// resolve → parse → import), the off-loop `SceneBuildJob` (validate → select →
 /// dedup → wedge → tessellate), the pristine-inputs cache, and the Boolean-cut
@@ -91,6 +93,9 @@ class BuildController {
         return resident_.scene;
     }
     [[nodiscard]] std::uint64_t geometryHash() const { return resident_.geometry_hash; }
+    [[nodiscard]] std::shared_ptr<const CaloProjection> caloProjection() const {
+        return projection_;
+    }
 
   private:
     struct BaseInputs {
@@ -119,6 +124,7 @@ class BuildController {
     // Cut bakes and detector lookups always use the resident uncut inputs.
     BaseInputs resident_;
     BaseInputs pending_;
+    std::shared_ptr<const CaloProjection> projection_;
 
     bool building_cut_{false};        ///< the in-flight build is a cut (vs base) build
     bool pending_cut_rebuild_{false}; ///< a cut (re)build was requested

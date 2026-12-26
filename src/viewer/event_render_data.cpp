@@ -1,3 +1,4 @@
+#include <viewer/calo_projection.hpp>
 #include <viewer/event_render_data.hpp>
 #include <viewer/event_track_path.hpp>
 
@@ -47,19 +48,33 @@ glm::dmat3 basis(Point n) {
     return {{y * y + n.z * x * x, xy, -n.x}, {xy, x * x + n.z * y * y, -n.y}, n};
 }
 
-// The detector envelope is a display convention for angular data only.
-Point project(Point n, const CaloDisplay &display, const EventDisplayOptions &opt) {
+double nominalDistance(Point n, const EventDisplayOptions &opt) {
+    const double r = std::hypot(n.x, n.y);
+    const double barrel = r > 0. ? opt.barrel_radius / r : std::numeric_limits<double>::infinity();
+    const double endcap =
+        n.z != 0. ? opt.endcap_z / std::abs(n.z) : std::numeric_limits<double>::infinity();
+    return std::min(barrel, endcap);
+}
+
+// A producer's placement takes precedence. A missing surface only affects
+// this ray, which still gets a tower on the nominal barrel or endcap.
+Point project(Point n, const CaloDisplay &display, const EventDisplayOptions &opt,
+              EventRenderData &data) {
     if (display.z && n.z != 0.) {
         return n * (*display.z / n.z);
     }
     if (display.radius) {
         return n * *display.radius;
     }
-    const double r = std::hypot(n.x, n.y);
-    const double barrel = r > 0. ? opt.barrel_radius / r : std::numeric_limits<double>::infinity();
-    const double endcap =
-        n.z != 0. ? opt.endcap_z / std::abs(n.z) : std::numeric_limits<double>::infinity();
-    return n * std::min(barrel, endcap);
+    if (opt.projection && opt.calo.use_detector && !data.projection_mismatch) {
+        const auto depth = opt.projection->distance(n);
+        if (depth && *depth > 0. && *depth < 1.e18) {
+            ++data.surface_towers;
+            return n * (*depth / opt.world_scale);
+        }
+    }
+    ++data.fallback_towers;
+    return n * nominalDistance(n, opt);
 }
 
 // A fixed reference energy keeps lengths comparable across events. Both
@@ -241,7 +256,7 @@ struct Builder {
             return;
         }
         const Point ray = t.direction.phi ? direction(t.direction) : unit(point(*t.position));
-        Point center = t.position ? point(*t.position) : project(ray, t.display, opt);
+        Point center = t.position ? point(*t.position) : project(ray, t.display, opt, data);
         Point axis = ray;
         if constexpr (std::is_same_v<T, EventCaloCluster>) {
             if (t.intrinsicTheta && t.intrinsicPhi) {
@@ -286,7 +301,7 @@ struct Builder {
         const Point origin{jet.originX.value_or(0.), jet.originY.value_or(0.),
                            jet.originZ.value_or(0.)};
         const auto axis = direction(jet.direction);
-        const double length = glm::length(project(axis, {}, opt)) * 0.85;
+        const double length = nominalDistance(axis, opt) * 0.85;
         add(EventShape::Cone, origin + axis * (0.5 * length),
             {0.18 * length, 0.18 * length, length}, basis(axis), jet.energy.value_or(0.));
     }
@@ -412,6 +427,9 @@ EventRenderData prepareEvent(const EventScene &event, const EventDisplayOptions 
     builder.data.field_z = options.field_z;
     builder.data.all_states = options.all_states;
     builder.data.calo = options.calo;
+    builder.data.projection = options.projection;
+    builder.data.projection_mismatch =
+        options.projection && !options.projection->matches(event.detectorRevision());
     builder.data.source = event;
     const auto &src = nodehammer::detail::EventAccess::get(event);
     builder.collections(src.hits, EventKind::Hit, {0.2f, 0.95f, 1.f});

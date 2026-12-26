@@ -5,6 +5,7 @@
 #include <ir/synthetic/semantic/importer.hpp>
 #include <viewer/bag_project_fs.hpp>
 #include <viewer/build_controller.hpp>
+#include <viewer/calo_projection.hpp>
 
 #include <chrono>
 #include <span>
@@ -108,6 +109,37 @@ TEST_CASE("BuildController restores the cut when a replacement is reverted or fa
     CHECK(h.bases == 1);
     CHECK(h.cuts == 2);
     CHECK(h.cut_uploaded);
+}
+
+TEST_CASE("Calorimeter surfaces follow successful base builds independently of the cut",
+          "[viewer][build_controller]") {
+    BuildHarness h;
+    h.setConfig("calorimeter_volumes = ['boxLV']");
+    h.settle();
+    const auto projection = h.controller.caloProjection();
+    REQUIRE(projection);
+    CHECK(projection->distance({1., 0., 0.}) == 10.);
+    h.setConfig("calorimeter_volumes = ['boxLV']\ndeduplicate_shapes = false");
+    h.settle();
+    CHECK(h.bases == 2);
+    CHECK(h.controller.caloProjection() == projection);
+    h.cut.end_deg = 130.f;
+    h.controller.requestCutRebuild();
+    h.settle();
+    CHECK(h.controller.caloProjection() == projection);
+    h.setConfig("[[rules]]\nmaterial = 'missing_material'");
+    h.settle();
+    CHECK_FALSE(h.controller.error().empty());
+    CHECK(h.controller.caloProjection() == projection);
+    h.setConfig("calorimeter_volumes = ['boxLV']");
+    h.setGeometry(ir::SyntheticSceneBuilder::buildNestedBoxes());
+    h.settle();
+    REQUIRE(h.controller.caloProjection());
+    CHECK(h.controller.caloProjection() != projection);
+    CHECK_FALSE(h.controller.caloProjection()->distance({1., 0., 0.}));
+    h.setConfig("deduplicate_shapes = false");
+    h.settle();
+    CHECK_FALSE(h.controller.caloProjection());
 }
 
 TEST_CASE("BuildController drains a job after reset without publishing it",

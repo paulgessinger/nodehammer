@@ -10,6 +10,7 @@ The CLI selects Lua by the `.lua` extension, including during project packing.
 | Call | TOML equivalent |
 |---|---|
 | `config { hoist_orphans = true, deduplicate_shapes = true }` | Top-level flags |
+| `config { calorimeter_volumes = { "EMBarrel", "EMEndcap" } }` | Top-level `calorimeter_volumes` array of exact logical volume names for viewer projection. Mark envelopes. Gaps keep the default tower positions. |
 | `material("silicon", { base_color = "#60666E" })` | `[materials.silicon]` |
 | `keep 'is_leaf'` / `keep { 'is_leaf', 'name ~= "BeamPipe"' }` | One `keep_if` selection rule; list is OR |
 | `drop 'true'` / `drop { 'tag.sensitive == "false"' }` | One `drop_if` rule |

@@ -62,6 +62,44 @@ For example, a 1,201 GeV cluster at η = 4.17 draws a 1.64 m tower with
 the defaults. Switching to transverse energy shortens it to about 0.61 m.
 These lengths encode energy for display and do not measure shower depth.
 
+## Project towers onto detector surfaces
+
+For cells and clusters given only by angles, the viewer casts a ray from
+the interaction point and places the tower at the first marked detector
+surface it meets. Hiding a branch, cutting a wedge or switching between
+simple and detailed rendering leaves these positions unchanged. The viewer
+uses the original detector geometry, including placements omitted by the
+display rules.
+
+Mark envelope volumes by their exact, case-sensitive logical volume names
+in the detector configuration. For example, a Lua configuration can include
+
+```lua
+config { calorimeter_volumes = { "EMBarrel", "EMEndcap" } }
+```
+
+In TOML, set `calorimeter_volumes = ["EMBarrel", "EMEndcap"]` at the top
+level. The [ATLAS configuration](../fixtures/configs/lua/atlas/shared/scene.lua)
+marks seven liquid-argon volumes. Projection estimates the front of the
+calorimeter. It cannot identify a readout channel or the sampling layer
+that measured the energy. Explicit positions, `display.radius` and
+`display.z` take precedence. Planar and irregular cells keep their geometry.
+
+**Events > Calorimeter > Use detector surfaces** is on by default for
+configured detectors. Switch it off to compare with the nominal barrel
+(radius 1,800 mm) and endcaps (|z| = 3,600 mm). Each ray that misses all
+marked volumes uses this same fallback independently. With no markings,
+no matching names or a conflicting event detector revision, all angular
+towers use the nominal surfaces. The projected and fallback counts include
+cells and clusters before energy cuts. Projection preserves signed energies,
+selection and cuts.
+
+Choose a few large envelopes. The viewer uses exact radial profiles for
+coaxial, full-circle tubes, cones and polycones, and tests other shapes
+against triangulated surfaces. It limits projection to 4,096 marked
+placements and 262,144 triangles. If the panel reports a limit, simplify
+the list. Uncovered directions still use the nominal surfaces.
+
 ## Reproduce the ODD cutaway
 
 From the repository root, with the built executable on your path, run

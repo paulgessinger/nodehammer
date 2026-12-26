@@ -49,6 +49,9 @@ add_executable(nodehammer_tests
     viewer/test_byte_buffer.cpp
     viewer/test_app_state.cpp
     viewer/test_event_render_data.cpp
+    viewer/test_calo_mesh.cpp
+    viewer/test_calo_profile.cpp
+    viewer/test_calo_projection.cpp
     viewer/test_event_track_path.cpp
     viewer/test_event_source.cpp
     viewer/test_event_session.cpp

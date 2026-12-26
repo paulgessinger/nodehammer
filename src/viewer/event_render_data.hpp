@@ -4,11 +4,14 @@
 
 #include <cstddef>
 #include <glm/glm.hpp>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace nodehammer::viewer {
+
+class CaloProjection;
 
 // Canonical solids occupy [-0.5, 0.5] along each local axis. The cylinder
 // and cone run along +Z, with the cone tip at the negative end.
@@ -28,6 +31,7 @@ struct CaloStyle {
     CaloDirection direction{CaloDirection::Outward};
     float length_per_gev{30.f};
     float max_length{1800.f}; // mm
+    bool use_detector{true};
     bool operator==(const CaloStyle &) const = default;
 };
 
@@ -117,6 +121,9 @@ struct EventRenderData {
     float field_z{2.f};
     bool all_states{};
     CaloStyle calo{};
+    std::shared_ptr<const CaloProjection> projection;
+    std::size_t surface_towers{}, fallback_towers{};
+    bool projection_mismatch{};
 
     [[nodiscard]] EventBatchStyle batchStyle(std::size_t layer, const EventBatch &batch) const;
     [[nodiscard]] EventVisibility rowVisibility(std::size_t layer) const;
@@ -136,6 +143,7 @@ struct EventDisplayOptions {
     float field_z{2.f}; // uniform axial field in tesla, initial-only display paths
     bool all_states{};
     CaloStyle calo{};
+    std::shared_ptr<const CaloProjection> projection{};
     bool operator==(const EventDisplayOptions &) const = default;
 };
 

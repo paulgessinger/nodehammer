@@ -484,7 +484,8 @@ struct App::Impl {
                 .cell_cut = cfg.event_cut,
                 .field_z = events.current.field_z,
                 .all_states = events.current.all_states,
-                .calo = events.current.calo};
+                .calo = events.current.calo,
+                .projection = scene_uploaded ? build_controller_.caloProjection() : nullptr};
     }
     void openEvents(EventSource source, std::size_t index = 0);
     void readEvents(std::uint32_t request, std::string_view json, std::string_view format,
@@ -493,7 +494,7 @@ struct App::Impl {
     void selectEvent(std::size_t index, float scale);
     void frameEvent();
     void resetOutlines();
-    void prepareOutlines();
+    void prepareEventGeometry();
     void outlineError(const std::string &message);
     void clearEvents(bool detach = true);
     void eventError(const std::string &message);
@@ -989,7 +990,7 @@ void App::Impl::onInit() {
                 throw std::runtime_error("The selected event has no drawable objects");
             }
             event_renderer.upload(events.current);
-            prepareOutlines();
+            prepareEventGeometry();
         } catch (const std::exception &error) {
             eventError(error.what());
         }
@@ -1015,7 +1016,7 @@ void App::Impl::outlineError(const std::string &message) {
     }
 }
 
-void App::Impl::prepareOutlines() {
+void App::Impl::prepareEventGeometry() {
     events.visible_outlines = 0;
     events.outline_note.clear();
     const auto &detector = events.source.detector;
@@ -1026,13 +1027,19 @@ void App::Impl::prepareOutlines() {
     if (scene_uploaded && sceneSource && !detector && !cfg.event_world_scale_explicit) {
         scale = eventDetectorScale(events.current.source, *sceneSource).value_or(scale);
     }
-    if (scale != eventScale()) {
+    const auto options = eventOptions(scale);
+    if (cfg.connection) {
+        cfg.connection->setEventOptions(options);
+    }
+    // The event and the uncut detector can arrive in either order. Rebuild
+    // only if changing the projection could move a resident tower.
+    const auto &current = events.current;
+    const bool reproject = current.projection != options.projection &&
+                           (current.surface_towers || current.fallback_towers);
+    if (scale != eventScale() || reproject) {
         try {
-            event_session.rebuild(eventOptions(scale),
+            event_session.rebuild(options,
                                   [this](const auto &data) { event_renderer.upload(data); });
-            if (cfg.connection) {
-                cfg.connection->setEventOptions(eventOptions(scale));
-            }
         } catch (const std::exception &error) {
             outlineError(error.what());
             return;
@@ -1182,7 +1189,7 @@ void App::Impl::eventInstalled() {
     if (events.source.detector) {
         resetOutlines();
     }
-    prepareOutlines();
+    prepareEventGeometry();
     // A previous detector's saved camera can be far outside the first event.
     // Preserve explicit launch and host poses, and the camera on later steps.
     if (!scene_uploaded && !camera_framed) {
@@ -1212,10 +1219,7 @@ void App::Impl::selectEvent(std::size_t index, float scale) {
             cfg.event_world_scale_explicit = true;
             cfg.event_world_scale = scale;
         }
-        if (cfg.connection) {
-            cfg.connection->setEventOptions(eventOptions(scale));
-        }
-        prepareOutlines();
+        prepareEventGeometry();
         if (reframe) {
             frameEvent();
         }
@@ -1993,9 +1997,11 @@ void App::Impl::render() {
             // Upload finalization may outlast the static-frame settle window.
             // Its completion must invalidate the cached background/old scene.
             ++scene_revision_;
+            // A failed replacement removed the old detector too. Revert
+            // both the displayed event and the live producer to fallback.
+            prepareEventGeometry();
             if (scene_uploaded) {
                 geometry_dirty = geometry.has_value();
-                prepareOutlines();
                 // A temporary event framing must not suppress detector framing.
                 camera_framed = false;
                 detector_view_before_events.reset();
@@ -3832,6 +3838,7 @@ void App::Impl::onFrame() {
         }
     };
     ui_actions.close_project = [this]() {
+        scene_uploaded = false;
         clearEvents();
         resetGeometry();
         scene_renderer.clearScene();
@@ -3853,7 +3860,6 @@ void App::Impl::onFrame() {
         // flag, and the persistent error in one shot.
         build_controller_.reset();
         active_modals.clear();
-        scene_uploaded = false;
         cut_uploaded = false;
         camera_framed = false;
         scene_presented_ = false;

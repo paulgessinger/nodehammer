@@ -18,19 +18,19 @@ namespace nodehammer::config::keys {
 // ── Top-level sections ───────────────────────────────────────────────────────
 inline constexpr std::string_view kHoistOrphans = "hoist_orphans";
 inline constexpr std::string_view kDeduplicateShapes = "deduplicate_shapes";
+inline constexpr std::string_view kCalorimeterVolumes = "calorimeter_volumes";
 inline constexpr std::string_view kExport = "export";
 inline constexpr std::string_view kMaterials = "materials";
 inline constexpr std::string_view kSelectionRules = "selection_rules";
 inline constexpr std::string_view kRules = "rules";
 inline constexpr std::string_view kDefaults = "defaults";
 
-inline constexpr std::array kTopLevelKeys = {
-    kHoistOrphans, kDeduplicateShapes, kExport, kMaterials, kSelectionRules, kRules, kDefaults,
-};
+inline constexpr std::array kTopLevelKeys = {kHoistOrphans, kDeduplicateShapes, kCalorimeterVolumes,
+                                             kExport,       kMaterials,         kSelectionRules,
+                                             kRules,        kDefaults};
 
-// The two flags the Lua `config{…}` primitive accepts (the TOML loader reads
-// these as top-level scalars; the Lua DSL groups them under config{}).
-inline constexpr std::array kConfigFlagKeys = {kHoistOrphans, kDeduplicateShapes};
+// The Lua config{...} primitive groups these top-level TOML settings.
+inline constexpr std::array kConfigKeys = {kHoistOrphans, kDeduplicateShapes, kCalorimeterVolumes};
 
 // ── [materials.<name>] ───────────────────────────────────────────────────────
 inline constexpr std::string_view kBaseColor = "base_color";

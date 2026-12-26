@@ -1,4 +1,5 @@
 #include <config/config_enums.hpp>
+#include <config/config_keys.hpp>
 #include <config/config_writer.hpp>
 #include <detail/overloaded.hpp>
 
@@ -386,6 +387,13 @@ std::string configToToml(const NHConfig &cfg) {
     }
     if (!cfg.deduplicateShapes) {
         root.insert("deduplicate_shapes", false);
+    }
+    if (!cfg.calorimeterVolumes.empty()) {
+        toml::array names;
+        for (const auto &name : cfg.calorimeterVolumes) {
+            names.push_back(name);
+        }
+        root.insert(keys::kCalorimeterVolumes, std::move(names));
     }
     if (!cfg.exportFormats.empty()) {
         root.insert("export", buildExportTable(cfg.exportFormats));
