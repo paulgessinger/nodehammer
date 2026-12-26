@@ -124,6 +124,7 @@ struct Reader : event_json::ReadContext {
         if (track.trajectory.size() < 2) {
             diags.info(codes::kInfoTrackWithoutSegment, "Track has no sampled segment", path);
         }
+        links(j, "nodehammerHitLinks", track.hits);
         track.charge = optional(j, "charge");
         track.chi2 = optional(j, "chi2");
         track.ndof = optional(j, "dof");
@@ -279,7 +280,13 @@ struct Reader : event_json::ReadContext {
                 object(j);
                 read(j, row);
             }
-            if constexpr (std::is_same_v<T, EventVertex>) {
+            if constexpr (std::is_same_v<T, EventTrack>) {
+                if (row.hits) {
+                    for (const auto &ref : *row.hits) {
+                        checkLink(scene.hits, ref);
+                    }
+                }
+            } else if constexpr (std::is_same_v<T, EventVertex>) {
                 if (row.tracks) {
                     for (const auto &group : *row.tracks) {
                         for (const auto index : group.rows) {
@@ -457,8 +464,8 @@ struct Writer : event_json::Context {
         if (std::holds_alternative<TrackParameters>(t.reference)) {
             fail("Phoenix dparams cannot encode a global track reference");
         }
-        if (t.states || t.hits || t.segments) {
-            fail("Phoenix tracks cannot encode states, hit references or segments");
+        if (t.states || t.segments) {
+            fail("Phoenix tracks cannot encode states or segments");
         }
         if (t.trajectory.empty() && !params) {
             fail("Track needs a trajectory or Phoenix dparams");
@@ -476,6 +483,7 @@ struct Writer : event_json::Context {
             j["dparams"] = {finite(p.d0 / units.lengthToMm), finite(p.z0 / units.lengthToMm),
                             finite(p.phi), finite(p.theta), finite(p.qOverP * units.energyToGeV)};
         }
+        links(j, "nodehammerHitLinks", t.hits);
         put(j, "charge", t.charge);
         put(j, "chi2", t.chi2);
         put(j, "dof", t.ndof);
@@ -484,9 +492,9 @@ struct Writer : event_json::Context {
         put(j, "d0", t.d0, units.lengthToMm);
         put(j, "z0", t.z0, units.lengthToMm);
         put(j, "dca", t.dca, units.lengthToMm);
-        return decorated(
-            std::move(j), t.attributes,
-            {"pos", "dparams", "charge", "chi2", "dof", "mom", "pT", "d0", "z0", "dca"});
+        return decorated(std::move(j), t.attributes,
+                         {"pos", "dparams", "charge", "chi2", "dof", "mom", "pT", "d0", "z0", "dca",
+                          "nodehammerHitLinks"});
     }
 
     Json write(const EventVertex &v) const {
