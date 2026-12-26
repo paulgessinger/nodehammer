@@ -83,7 +83,8 @@ class App {
     void onEventIndex(std::uint32_t request, std::shared_ptr<const BrowserRecording> recording,
                       std::string_view key, std::optional<std::size_t> ordinal);
     void onPublishedEvent(std::uint32_t request, std::span<const std::byte> bytes,
-                          std::string_view key, std::optional<std::size_t> ordinal, bool indexed);
+                          std::string_view key, std::optional<std::size_t> ordinal, bool indexed,
+                          bool published);
     void onEventPath(std::uint32_t request_id, const std::filesystem::path &path);
     void onEventFile(std::uint32_t request_id, std::span<const std::byte> bytes);
     void onEventFileError(std::uint32_t request_id, std::string message);

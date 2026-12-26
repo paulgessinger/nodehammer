@@ -38,7 +38,10 @@ class WebEventConnection final : public ViewerConnection {
             return false;
         }
         format_ = format;
-        step_ = std::make_shared<EventStep>(std::string(session), number, monitor);
+        const bool follows_next =
+            step_ && step_->session == session &&
+            (step_->status() == StepStatus::Next || step_->failedWhileAttached());
+        step_ = std::make_shared<EventStep>(std::string(session), number, monitor, follows_next);
         reported_ = StepStatus::Loading;
         reported_stop_ = false;
         submit(commands::BeginEvent{step_});
@@ -80,8 +83,7 @@ class WebEventConnection final : public ViewerConnection {
         }
         const auto status = step_->status();
         const bool changed = status != reported_;
-        if (!changed && status != StepStatus::Next &&
-            !(step_->monitor && status == StepStatus::Failed)) {
+        if (!changed && status != StepStatus::Next && !step_->failedWhileAttached()) {
             return;
         }
         reported_ = status;
@@ -109,7 +111,7 @@ class WebEventConnection final : public ViewerConnection {
             if (changed) {
                 nh_live_action("failed", step_->error().c_str());
             }
-            if (step_->monitor && !reported_stop_ && step_->stopRequested()) {
+            if (!reported_stop_ && step_->stopRequested()) {
                 reported_stop_ = true;
                 nh_live_action("stop-after-failure", "");
             }

@@ -94,6 +94,56 @@ TEST_CASE("Event producer end cannot overtake the next reservation") {
     CHECK(producer.end("job", 1) == EndResult::Ended);
 }
 
+TEST_CASE("Stop survives a rejected blocking step without losing the last Next") {
+    EventProducer producer;
+    EventSession session;
+    const auto first = producer.submit("job", 1).step;
+    REQUIRE(session.begin(first));
+    REQUIRE(producer.accept(first));
+    REQUIRE(first->presented());
+    REQUIRE(first->next());
+
+    const auto bad = producer.submit("job", 2).step;
+    REQUIRE(session.begin(bad));
+    REQUIRE(producer.reject(bad, "bad JSON"));
+    CHECK(session.attached());
+    CHECK(producer.submit("other", 1).admission == Admission::WrongSession);
+    CHECK(producer.submit("job", 1).step == first);
+    SECTION("Stop while waiting for a corrected event") {
+        session.stop(bad);
+        CHECK_FALSE(session.attached());
+        CHECK(bad->stopRequested());
+        CHECK(bad->error() == "bad JSON");
+        CHECK(producer.submit("job", 2).admission == Admission::Stopped);
+        CHECK(producer.submit("job", 1).step == first);
+    }
+    SECTION("Stop races a corrected submission that has not reached the viewer") {
+        const auto retry = producer.submit("job", 2);
+        REQUIRE(retry.admission == Admission::Accepted);
+        session.stop(bad);
+        CHECK_FALSE(session.begin(retry.step));
+        CHECK(retry.step->status() == StepStatus::Stop);
+    }
+    SECTION("A corrected retry replaces the rejected attempt") {
+        const auto retry = producer.submit("job", 2);
+        REQUIRE(retry.admission == Admission::Accepted);
+        REQUIRE(session.begin(retry.step));
+        session.stop(bad);
+        CHECK_FALSE(session.stopping());
+        REQUIRE(producer.accept(retry.step));
+        REQUIRE(retry.step->fail("upload failed"));
+        CHECK_FALSE(session.attached());
+    }
+    SECTION("Producer ends normally at the last Next") {
+        CHECK(producer.end("job", 1) == EndResult::Ended);
+        session.end("job");
+        CHECK_FALSE(session.attached());
+        CHECK_FALSE(session.step());
+    }
+    CHECK(first->status() == StepStatus::Next);
+    CHECK(producer.submit("other", 1).admission == Admission::Accepted);
+}
+
 TEST_CASE("Event producer waits through inspection and stops during the next decode") {
     ViewerConnection connection;
     EventSession session;

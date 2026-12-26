@@ -17,7 +17,8 @@ enum class StepStatus { Loading, Presented, Next, Stop, Cancelled, Failed };
 /// The payload belongs to the viewer and is never retained for retries here.
 class EventStep {
   public:
-    EventStep(std::string session_id, std::uint64_t sequence_number, bool monitoring = false);
+    EventStep(std::string session_id, std::uint64_t sequence_number, bool monitoring = false,
+              bool follows_next = false);
 
     const std::string session;
     const std::uint64_t sequence;
@@ -34,8 +35,9 @@ class EventStep {
     bool stop();
     /// Stop a job between requests without changing its last Next reply.
     bool stopAfterNext();
-    /// A rejected monitor sample can still represent the current session.
-    /// Preserve its error while stopping future publications.
+    /// A rejected continuation or monitor sample still owns the session.
+    /// Preserve its error while stopping future submissions.
+    [[nodiscard]] bool failedWhileAttached() const;
     bool stopAfterFailure();
     [[nodiscard]] bool stopRequested() const;
     bool cancel();
@@ -53,6 +55,7 @@ class EventStep {
     mutable std::condition_variable done_;
     StepStatus status_{StepStatus::Loading};
     bool rejected_{false};
+    bool keep_on_failure_;
     bool stop_requested_{false};
     std::string error_;
 };

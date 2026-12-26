@@ -277,10 +277,11 @@ struct EventRoutes::Browser {
                         (producer.accept(step) && step->presented()))) {
                 return;
             }
-        } else if (action == "stop" && step->monitor && step->rejected() && current.step &&
-                   current.step->monitor && current.step->session == step->session) {
-            // A newer sample may have arrived just after the tab reported
-            // the failed decode. This Stop applies only to the same job.
+        } else if (action == "stop" && step->rejected() && current.step &&
+                   (current.step == step || (step->monitor && current.step->monitor &&
+                                             current.step->session == step->session))) {
+            // A monitor may already have advanced within the same job. A
+            // blocking Stop must match the attempt, even on a corrected retry.
             const auto &target = current.step;
             if (target->status() == StepStatus::Stop || target->stop() || target->stopAfterNext() ||
                 target->stopAfterFailure()) {

@@ -36,6 +36,26 @@ TEST_CASE("Event session ignores late reads after a seek, newer request or unloa
     CHECK_FALSE(session.view.current.source.valid());
 }
 
+TEST_CASE("Only the first step of a live job should take panel focus") {
+    for (bool monitor : {false, true}) {
+        CAPTURE(monitor);
+        EventSession session;
+        auto first = std::make_shared<EventStep>("job", 1, monitor);
+        CHECK_FALSE(session.continues(first));
+        REQUIRE(session.begin(first));
+        REQUIRE(session.show({first, hits()}, {}, upload));
+        session.presented();
+        if (!monitor) {
+            REQUIRE(first->next());
+        }
+        auto second = std::make_shared<EventStep>("job", 2, monitor);
+        CHECK(session.continues(second));
+        CHECK_FALSE(session.continues(std::make_shared<EventStep>("other", 1, monitor)));
+        session.end("job");
+        CHECK_FALSE(session.continues(second));
+    }
+}
+
 TEST_CASE("Finishing a job leaves its event visible and cannot detach the next job") {
     EventSession session;
     auto step = std::make_shared<EventStep>("first", 1);
@@ -202,7 +222,19 @@ TEST_CASE("Event session refreshes cached instances if units change during prepa
     auto data = prepareEvent(source.events.front(), {});
     REQUIRE(session.show({step, std::move(source), std::move(data), {}}, {.world_scale = 0.1f},
                          upload));
+    CHECK(session.view.current.world_scale == 0.1f);
     CHECK(session.view.current.layers.at(0).batches.at(0).instances.at(0).transform[3].x == 0.1f);
+}
+
+TEST_CASE("A detector's automatic scale belongs to the displayed event") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), hits(), 0, {}, upload));
+    session.rebuild({.world_scale = 0.1f}, upload);
+    CHECK(session.view.current.world_scale == 0.1f);
+    session.clear();
+    REQUIRE(session.open(session.request(), hits(), 0, {}, upload));
+    CHECK(session.view.current.world_scale == 1.f);
+    CHECK(session.view.current.layers.at(0).batches.at(0).instances.at(0).transform[3].x == 1.f);
 }
 
 TEST_CASE("Monitoring pins inspection across a pending delivery and resumes the same step") {
@@ -320,6 +352,33 @@ TEST_CASE(
     const auto single = openEventPath(path);
     REQUIRE(single.size() == 1);
     CHECK(single.read(0).key() == "demo/1");
+}
+
+TEST_CASE("A failed reader choice cancels the previous browser seek") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), demoEvents(), 0, {}, upload));
+    const auto seek = session.request();
+    session.view.loading_index = 1;
+    const auto choice = session.request();
+    CHECK_THROWS(loadEvents("{", "phoenix"));
+    CHECK(session.current(choice));
+    CHECK_FALSE(session.current(seek));
+    CHECK_FALSE(session.view.loading_index);
+    CHECK(session.view.current.source.key() == "demo/1");
+}
+
+TEST_CASE("A live step invalidates a pending browser seek even if it never displays") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), demoEvents(), 0, {}, upload));
+    const auto request = session.request();
+    session.view.loading_index = 1;
+    auto step = std::make_shared<EventStep>("job", 1);
+    REQUIRE(session.begin(step));
+    session.stop(step);
+    CHECK_FALSE(session.current(request));
+    CHECK_FALSE(session.view.loading_index);
+    CHECK(session.view.index == 0);
+    CHECK(session.view.current.source.key() == "demo/1");
 }
 
 TEST_CASE("A rejected monitor sample keeps Stop available before another sample arrives") {

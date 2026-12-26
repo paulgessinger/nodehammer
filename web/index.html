@@ -276,14 +276,14 @@
                 if (error.name !== 'AbortError') module.ccall('nh_events_error', null,
                     ['number','string'], [request, error.message || 'Event read failed']);
             };
-            function send(id, token, size, key, ordinal, bytes) {
+            function send(id, token, size, key, ordinal, bytes, published) {
                 const ptr = module._malloc(bytes.length || 1);
                 if (!ptr) throw new Error('Insufficient memory for event data');
                 try {
                     module.HEAPU8.set(bytes, ptr);
                     module.ccall('nh_events_receive', null,
-                        ['number','number','number','string','string','number','number','number'],
-                        [id, token, size, key, ordinal, ptr, bytes.length, count]);
+                        ['number','number','number','string','string','number','number','number','number'],
+                        [id, token, size, key, ordinal, ptr, bytes.length, count, Number(published)]);
                 } finally {
                     module._free(ptr);
                 }
@@ -357,7 +357,7 @@
                     if (bytes.length !== length) throw new Error('Truncated event range');
                     return bytes;
                 }
-                return { part, size: () => size };
+                return { part, size: () => size, remote };
             }
             module.releaseEvents = token => sources.delete(token);
             module.seekEvent = async function (token, request, first, length, span = length) {
@@ -379,7 +379,7 @@
                         if (span > length) source.window = { start: first, bytes };
                         record = bytes.subarray(0, length);
                     }
-                    if (!signal.aborted) send(request, 0, -1, '', '', record);
+                    if (!signal.aborted) send(request, 0, -1, '', '', record, source.remote);
                 } catch (error) { report(request,error); }
             };
             module.openEventFile = async function (input, request, key = '', ordinal = '') {
@@ -390,7 +390,7 @@
                         const reply = await fetch(input, { signal, cache: 'no-store' });
                         if (!reply.ok) throw new Error('Event dataset returned HTTP ' + reply.status);
                         const data = await bounded(reply,limit);
-                        if (!signal.aborted) send(request,0,0,key,ordinal,data);
+                        if (!signal.aborted) send(request,0,0,key,ordinal,data,true);
                         return;
                     }
                     const source = open(input);
@@ -399,7 +399,7 @@
                     if (view.getUint32(0) !== 0x4e485431) {
                         if (source.size() > 128*1024*1024+28) throw new Error('Missing recording footer');
                         const single = await source.part(0,source.size(),signal);
-                        if (!signal.aborted) send(request,0,0,key,ordinal,single);
+                        if (!signal.aborted) send(request,0,0,key,ordinal,single,source.remote);
                         return;
                     }
                     const offset = Number(view.getBigUint64(8,true));
@@ -413,7 +413,7 @@
                     tail.set(end,length);
                     token = ++serial;
                     sources.set(token,source);
-                    send(request,token,source.size(),key,ordinal,tail);
+                    send(request,token,source.size(),key,ordinal,tail,source.remote);
                 } catch (error) {
                     if (token) sources.delete(token);
                     report(request,error);
@@ -453,7 +453,18 @@
             function fail(error) {
                 close('error', 'Live event connection lost. ' + error.message);
             }
-            window.addEventListener('pagehide', () => close('pagehide'), { once: true });
+            window.addEventListener('pagehide', event => {
+                if (closed) return;
+                close('pagehide');
+                if (event?.persisted) {
+                    // A restored page keeps its WASM state, but the server
+                    // has retired this controller and its outstanding job.
+                    window.addEventListener('pageshow', () => {
+                        module.ccall('nh_live_control', null, ['string'], ['']);
+                        startLiveEvents(module);
+                    }, { once: true });
+                }
+            }, { once: true });
             module.onAbort = () => close('abort');
 
             async function request(path, step, action, body) {
@@ -673,7 +684,7 @@
                         ? await request('/presented', step, 'failed', message)
                         : await request('/advance', step, action);
                     if (result) {
-                        if (action === 'next' || (step.monitor && action === 'failed')) lastReleased = step;
+                        if (action === 'next' || action === 'failed') lastReleased = step;
                         resume();
                     }
                 }).catch(fail);

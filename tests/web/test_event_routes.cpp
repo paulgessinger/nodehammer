@@ -435,6 +435,47 @@ TEST_CASE("Live browser decode rejection and cancellation release producers", "[
     status(corrected.get(), 503);
 }
 
+TEST_CASE("Browser Stop after a rejected blocking event matches only that attempt",
+          "[web][event]") {
+    auto server = web::serve({.root = NODEHAMMER_FIXTURES_DIR, .live_events = true});
+    auto tab = clientAt(server.port());
+    auto job = send(server, firstSequence);
+    const auto first = pollEvent(tab, firstSequence);
+    status(tab.Post("/presented", viewer(first)), 204);
+    status(tab.Post("/advance", viewer(first, "next")), 204);
+    status(job.get(), 200);
+
+    auto bad = send(server, secondSequence, "{");
+    const auto attempt = pollEvent(tab, secondSequence, "{");
+    status(tab.Post("/presented", viewer(attempt, "failed"), "invalid JSON", "text/plain"), 204);
+    status(bad.get(), 422);
+    status(tab.Post("/event", producer(firstSequence, "new"), sample, "application/json"), 409);
+    SECTION("Stop while the producer is gone") {
+        status(tab.Post("/advance", viewer(attempt, "stop")), 204);
+        status(tab.Post("/advance", viewer(attempt, "stop")), 204);
+        const auto replay = tab.Post("/event", producer(firstSequence), sample, "application/json");
+        status(replay, 200);
+        CHECK(replay->body == R"({"action":"next"})");
+        const auto late = tab.Post("/event", producer(secondSequence), sample, "application/json");
+        status(late, 200);
+        CHECK(late->body == R"({"action":"stop"})");
+    }
+    SECTION("A corrected retry has its own controls") {
+        auto retry = send(server, secondSequence);
+        const auto corrected = pollEvent(tab, secondSequence);
+        CHECK(corrected.request != attempt.request);
+        status(tab.Post("/advance", viewer(attempt, "stop")), 409);
+        CHECK(retry.wait_for(0ms) == std::future_status::timeout);
+        status(tab.Post("/advance", viewer(corrected, "stop")), 204);
+        status(retry.get(), 200);
+    }
+    auto next = send(server, firstSequence, sample, "new");
+    const auto fresh = pollEvent(tab, firstSequence, sample, "new");
+    status(tab.Post("/advance", viewer(attempt, "stop")), 409);
+    status(tab.Post("/advance", viewer(fresh, "stop")), 204);
+    status(next.get(), 200);
+}
+
 TEST_CASE("Live browser handles the end of one job and controls the next", "[web][event]") {
     auto server = web::serve({.root = NODEHAMMER_FIXTURES_DIR, .live_events = true});
     auto tab = clientAt(server.port());

@@ -36,6 +36,9 @@ class EventSession {
 
     /// Commands carry the exact step handle across decode, upload and presentation.
     /// No run number or event key is assumed to be unique.
+    [[nodiscard]] bool continues(const std::shared_ptr<EventStep> &step) const {
+        return step_ && step && step_->session == step->session;
+    }
     bool begin(std::shared_ptr<EventStep> step);
     bool show(commands::ShowEvent event, const EventDisplayOptions &options, const Upload &upload);
     void stop(const std::shared_ptr<EventStep> &step);

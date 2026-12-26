@@ -170,6 +170,35 @@ TEST_CASE("Finishing a native job releases its viewer through the mailbox", "[we
     CHECK(std::get<commands::EndEvents>(commands.front()).session == "run-1");
 }
 
+TEST_CASE("Native Stop after a rejected blocking event releases the viewer", "[web][event]") {
+    auto connection = std::make_shared<ViewerConnection>();
+    auto server = nodehammer::web::serveEvents(connection, 0);
+    auto http = makeClient(server);
+    auto first = std::async(std::launch::async, [&] {
+        return http.Post("/event", headers("1"), event, "application/json");
+    });
+    const auto visible = receive(*connection).step;
+    REQUIRE(visible->presented());
+    REQUIRE(visible->next());
+    checkReply(first.get(), 200, "next");
+    checkReply(http.Post("/event", headers("2"), "{", "application/json"), 422);
+    const auto batch = connection->takeCommands();
+    REQUIRE(batch.size() == 1);
+    const auto bad = std::get<commands::BeginEvent>(batch.front()).step;
+    REQUIRE(bad->stopAfterFailure());
+    auto other = headers("1");
+    other.erase("X-NH-Session");
+    other.emplace("X-NH-Session", "run-2");
+    auto second = std::async(std::launch::async,
+                             [&] { return http.Post("/event", other, event, "application/json"); });
+    const auto next = receive(*connection).step;
+    CHECK(next->session == "run-2");
+    REQUIRE(next->stop());
+    checkReply(second.get(), 200, "stop");
+    checkReply(http.Post("/event", headers("1"), event, "application/json"), 200, "next");
+    checkReply(http.Post("/event", headers("2"), event, "application/json"), 200, "stop");
+}
+
 TEST_CASE("A rejected native monitor sample permits Stop or a later valid sample", "[web][event]") {
     auto connection = std::make_shared<ViewerConnection>();
     auto server = nodehammer::web::serveEvents(connection, 0);

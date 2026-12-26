@@ -225,14 +225,18 @@ struct App::Impl {
     std::shared_ptr<const BrowserRecording> pending_recording;
     std::size_t pending_ordinal{};
     bool initialized{};
+    std::uint32_t requestEvents() {
+        pending_recording.reset();
+        return event_session.request();
+    }
     void fetchRecord(std::shared_ptr<const BrowserRecording> source, std::size_t ordinal) {
+        const auto request = requestEvents();
         pending_recording = std::move(source);
         pending_ordinal = ordinal;
         if (events.source.browser == pending_recording) {
             events.loading_index = ordinal;
         }
-        pending_recording->fetch(event_session.request(),
-                                 std::span{pending_recording->index}.subspan(ordinal));
+        pending_recording->fetch(request, std::span{pending_recording->index}.subspan(ordinal));
     }
     EventRenderer event_renderer;
     OutlineRenderer outline_renderer;
@@ -471,6 +475,9 @@ struct App::Impl {
     }
 
     void onInit();
+    float eventScale() const {
+        return events.current.source.valid() ? events.current.world_scale : cfg.event_world_scale;
+    }
     EventDisplayOptions eventOptions(float scale) const {
         return {.world_scale = scale,
                 .cell_cut = cfg.event_cut,
@@ -638,6 +645,7 @@ void App::Impl::loadViewerConfigState() {
         detector_view_before_events = *state;
     }
     ui_state.show_project = state->show_project;
+    ui_state.show_geometry = state->show_geometry;
     ui_state.show_status = state->show_status;
     ui_state.show_view = state->show_view;
     ui_state.show_debug = state->show_debug;
@@ -677,6 +685,17 @@ void App::Impl::loadImGuiState() {
         return;
     }
     ImGui::LoadIniSettingsFromMemory(bytes->data(), bytes->size());
+    // Older layouts predate Geometry. Use the saved dock even if Project is
+    // closed, and preserve explicit placements (including floating windows).
+    if (!ImGui::FindWindowSettingsByID(ImHashStr("Geometry"))) {
+        for (const char *name : {"Project", "Events", "View", "Debug", "Status"}) {
+            const auto *panel = ImGui::FindWindowSettingsByID(ImHashStr(name));
+            if (panel && panel->DockId && ImGui::DockBuilderGetNode(panel->DockId)) {
+                ImGui::DockBuilderDockWindow("Geometry", panel->DockId);
+                break;
+            }
+        }
+    }
     last_saved_imgui_state = *bytes;
     ui_state.dockspace_built = true;
 }
@@ -685,6 +704,7 @@ std::string App::Impl::currentViewerConfigStateToml() const {
     auto state = viewerConfigStateFrom(
         cfg, camera, detector_view_before_events ? &*detector_view_before_events : nullptr);
     state.show_project = ui_state.show_project;
+    state.show_geometry = ui_state.show_geometry;
     state.show_status = ui_state.show_status;
     state.show_view = ui_state.show_view;
     state.show_debug = ui_state.show_debug;
@@ -998,22 +1018,22 @@ void App::Impl::prepareOutlines() {
     events.outline_note.clear();
     const auto &detector = events.source.detector;
     const auto &sceneSource = build_controller_.sourceScene();
+    // A catalog match is local to this event and detector. Keep the configured
+    // scale for later unbound events, whichever download finishes first.
+    float scale = cfg.event_world_scale;
     if (scene_uploaded && sceneSource && !detector && !cfg.event_world_scale_explicit) {
-        const auto scale = eventDetectorScale(events.current.source, *sceneSource);
-        if (scale && *scale != cfg.event_world_scale) {
-            // Geometry and event downloads may complete in either order. The
-            // existing immutable event is sufficient to rebuild its instances.
-            try {
-                event_session.rebuild(eventOptions(*scale),
-                                      [this](const auto &data) { event_renderer.upload(data); });
-                cfg.event_world_scale = *scale;
-                if (cfg.connection) {
-                    cfg.connection->setEventOptions(eventOptions(*scale));
-                }
-            } catch (const std::exception &error) {
-                outlineError(error.what());
-                return;
+        scale = eventDetectorScale(events.current.source, *sceneSource).value_or(scale);
+    }
+    if (scale != eventScale()) {
+        try {
+            event_session.rebuild(eventOptions(scale),
+                                  [this](const auto &data) { event_renderer.upload(data); });
+            if (cfg.connection) {
+                cfg.connection->setEventOptions(eventOptions(scale));
             }
+        } catch (const std::exception &error) {
+            outlineError(error.what());
+            return;
         }
     }
     if (!events.current.has_elements) {
@@ -1028,7 +1048,7 @@ void App::Impl::prepareOutlines() {
         std::string mismatch;
         if (!scene_uploaded || !sceneSource ||
             !matchEventDetector(events.current.source, *sceneSource, detector.get(),
-                                build_controller_.geometryHash(), cfg.event_world_scale,
+                                build_controller_.geometryHash(), events.current.world_scale,
                                 mismatch)) {
             resetOutlines();
             events.outline_note = mismatch.empty()
@@ -1080,6 +1100,9 @@ void App::Impl::clearEvents(bool detach) {
     } else {
         event_session.clearView();
     }
+    if (cfg.connection) {
+        cfg.connection->setEventOptions(eventOptions(cfg.event_world_scale));
+    }
     events.dark_background = !quality.background_override;
     ++scene_revision_;
     if (!scene) {
@@ -1102,7 +1125,7 @@ void App::Impl::eventError(const std::string &message) {
 
 void App::Impl::openEvents(EventSource source, std::size_t index) {
     try {
-        if (event_session.open(event_session.request(), std::move(source), index,
+        if (event_session.open(requestEvents(), std::move(source), index,
                                eventOptions(cfg.event_world_scale), [this](const auto &data) {
                                    if (initialized) {
                                        event_renderer.upload(data);
@@ -1112,9 +1135,8 @@ void App::Impl::openEvents(EventSource source, std::size_t index) {
             // that reached us before Sokol created the rendering device.
             if (initialized) {
                 eventInstalled();
-            } else {
-                ui_state.show_events = ui_state.focus_events = true;
             }
+            ui_state.show_events = ui_state.focus_events = true;
         }
     } catch (const std::exception &error) {
         notifications.error(error.what());
@@ -1159,7 +1181,6 @@ void App::Impl::eventInstalled() {
         resetOutlines();
     }
     prepareOutlines();
-    ui_state.show_events = ui_state.focus_events = true;
     // A previous detector's saved camera can be far outside the first event.
     // Preserve explicit launch and host poses, and the camera on later steps.
     if (!scene_uploaded && !camera_framed) {
@@ -1175,19 +1196,20 @@ void App::Impl::eventInstalled() {
 
 void App::Impl::selectEvent(std::size_t index, float scale) {
     try {
+        const bool changed_units = eventScale() != scale;
         if (events.source.browser &&
-            (index != events.index || (events.loading_index && cfg.event_world_scale == scale))) {
+            (index != events.index || (events.loading_index && !changed_units))) {
             fetchRecord(events.source.browser, index);
             return;
         }
         event_session.select(index, eventOptions(scale),
                              [this](const auto &data) { event_renderer.upload(data); });
         scene_click_armed = false;
-        const bool reframe = !scene_uploaded && (!camera_framed || cfg.event_world_scale != scale);
-        if (cfg.event_world_scale != scale) {
+        const bool reframe = !scene_uploaded && (!camera_framed || changed_units);
+        if (changed_units) {
             cfg.event_world_scale_explicit = true;
+            cfg.event_world_scale = scale;
         }
-        cfg.event_world_scale = scale;
         if (cfg.connection) {
             cfg.connection->setEventOptions(eventOptions(scale));
         }
@@ -2551,6 +2573,11 @@ constexpr const char *kUrlManagedKeys =
 
 std::string App::Impl::browserUrlStateQuery(bool include_view, bool include_camera) const {
     std::string query;
+    // Sync only the installed event. A pending seek may still fail, and a
+    // local overlay cannot be reopened by a recipient of the link.
+    if (events.source.published) {
+        appendUrlParam(query, "eventIndex", std::to_string(events.index));
+    }
     if (include_view) {
         if (cfg.cull != CullOverride::Auto) {
             appendUrlParam(query, "cull",
@@ -2644,14 +2671,18 @@ void App::Impl::processCommands() {
             }
             event_session.disconnect(std::move(lost->message));
         } else if (const auto *begin = std::get_if<commands::BeginEvent>(&command)) {
+            const bool new_session = !event_session.continues(begin->step);
             if (event_session.begin(begin->step)) {
+                pending_recording.reset();
                 undecided_json = {};
-                ui_state.show_events = ui_state.focus_events = true;
+                if (new_session) {
+                    ui_state.show_events = ui_state.focus_events = true;
+                }
             } else if (begin->step && begin->step->status() == StepStatus::Failed) {
                 notifications.error(begin->step->error());
             }
         } else if (auto *show = std::get_if<commands::ShowEvent>(&command)) {
-            if (event_session.show(std::move(*show), eventOptions(cfg.event_world_scale),
+            if (event_session.show(std::move(*show), eventOptions(eventScale()),
                                    [this](const auto &data) { event_renderer.upload(data); })) {
                 eventInstalled();
             }
@@ -3595,7 +3626,7 @@ void App::Impl::onFrame() {
     ui_actions.event_paths_changed = [this](float field, bool all_states) {
         try {
             // Reuse the resident snapshot even during a pending seek or live step.
-            auto options = eventOptions(cfg.event_world_scale);
+            auto options = eventOptions(eventScale());
             options.field_z = field;
             options.all_states = all_states;
             event_session.rebuild(options,
@@ -3637,7 +3668,7 @@ void App::Impl::onFrame() {
 #ifdef __EMSCRIPTEN__
         platform_->openEventPicker(0);
 #else
-        platform_->openEventPicker(event_session.request());
+        platform_->openEventPicker(requestEvents());
 #endif
     };
     if (!undecided_json.empty()) {
@@ -3645,7 +3676,7 @@ void App::Impl::onFrame() {
             if (format.empty()) {
                 undecided_json = {};
             } else if (!undecided_json.empty()) {
-                readEvents(event_session.request(), undecided_json, format, scale);
+                readEvents(requestEvents(), undecided_json, format, scale);
             }
         };
     }
@@ -3663,9 +3694,7 @@ void App::Impl::onFrame() {
                 return;
             }
             auto bytes = resolved.file.bytes.span();
-            events.loading_index.reset();
-            pending_recording.reset();
-            readEvents(event_session.request(),
+            readEvents(requestEvents(),
                        {reinterpret_cast<const char *>(bytes.data()), bytes.size()}, format, scale);
         } catch (const std::exception &error) {
             notifications.error(error.what());
@@ -3926,11 +3955,7 @@ void App::onEventFileError(std::uint32_t request_id, std::string message) {
     }
 }
 
-std::uint32_t App::beginPublishedEvents() {
-    impl_->events.loading_index.reset();
-    impl_->pending_recording.reset();
-    return impl_->event_session.request();
-}
+std::uint32_t App::beginPublishedEvents() { return impl_->requestEvents(); }
 
 void App::onEventIndex(std::uint32_t request, std::shared_ptr<const BrowserRecording> recording,
                        std::string_view key, std::optional<std::size_t> ordinal) {
@@ -3943,7 +3968,8 @@ void App::onEventIndex(std::uint32_t request, std::shared_ptr<const BrowserRecor
 }
 
 void App::onPublishedEvent(std::uint32_t request, std::span<const std::byte> bytes,
-                           std::string_view key, std::optional<std::size_t> ordinal, bool indexed) {
+                           std::string_view key, std::optional<std::size_t> ordinal, bool indexed,
+                           bool published) {
     auto &app = *impl_;
     if (!app.event_session.current(request)) {
         return;
@@ -3956,6 +3982,7 @@ void App::onPublishedEvent(std::uint32_t request, std::span<const std::byte> byt
                                      ? std::nullopt
                                      : std::optional{app.cfg.event_energy_scale});
         const auto selected = source.find(key, ordinal);
+        source.published = published;
         app.openEvents(std::move(source), selected);
         return;
     }
@@ -3966,6 +3993,7 @@ void App::onPublishedEvent(std::uint32_t request, std::span<const std::byte> byt
         return;
     }
     source.ordinal = app.pending_ordinal;
+    source.published = published;
     source.events.push_back(decodeIndexedEvent(source.browser->index.at(source.ordinal), bytes));
     const auto selected = source.ordinal;
     app.openEvents(std::move(source), selected);

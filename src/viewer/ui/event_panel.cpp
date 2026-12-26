@@ -55,7 +55,7 @@ bool liveControls(const ViewerUiContext &ctx, const UiActions &actions) {
     ImGui::SetItemTooltip("Session %s", step.session.c_str());
     if (status == StepStatus::Failed) {
         ImGui::TextWrapped("%s", step.error().c_str());
-        if (!step.monitor) {
+        if (!step.failedWhileAttached()) {
             return false;
         }
     }
@@ -498,7 +498,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     if (live) {
         ImGui::TextWrapped("%s", view.current.source.key().c_str());
     } else {
-        eventSelector(view, ctx.cfg.event_world_scale, actions);
+        eventSelector(view, view.current.world_scale, actions);
     }
     if (ImGui::Button("Frame event")) {
         actions.frame_event();
@@ -517,7 +517,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     }
     ImGui::TextDisabled("Detector units");
     ImGui::SameLine();
-    const float scale = ctx.cfg.event_world_scale;
+    const float scale = view.current.world_scale;
     if (ImGui::RadioButton("mm", scale == 1.f) && scale != 1.f) {
         actions.select_event(view.index, 1.f);
     }

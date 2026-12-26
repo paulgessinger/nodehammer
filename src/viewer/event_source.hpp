@@ -35,6 +35,7 @@ struct EventSource {
     std::shared_ptr<const EventRecording> recording{};
     std::shared_ptr<const BrowserRecording> browser{};
     std::size_t ordinal{};
+    bool published{}; ///< Only a manifest resource can be reopened from a shared URL.
 
     [[nodiscard]] std::size_t size() const;
     [[nodiscard]] std::string key(std::size_t i) const;

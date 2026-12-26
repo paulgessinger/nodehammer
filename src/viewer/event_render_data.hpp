@@ -97,6 +97,7 @@ struct EventRenderData {
     std::size_t instance_count{};
     bool has_elements{};
     EventStyle style{};
+    float world_scale{1.f};
     float field_z{2.f};
     bool all_states{};
 

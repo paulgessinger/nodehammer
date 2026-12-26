@@ -44,6 +44,11 @@ EM_JS(void, nh_viewer_commit_url_state, (const char *state_query, const char *ma
     }
 
     var state = new URLSearchParams(UTF8ToString(state_query));
+    // Retain a deep link while it loads. Once installed, the ordinal
+    // replaces the key and disambiguates recordings with duplicate keys.
+    if (state.has('eventIndex')) {
+        p.delete('event');
+    }
     state.forEach(function(value, key) { p.set(key, value); });
 
     history.replaceState(null, "", url);
@@ -442,7 +447,7 @@ EM_JS(void, nh_viewer_open_event_picker, (uint32_t request_id), {
             return;
         }
         request_id = Module['ccall']('nh_events_begin', 'number', [], []);
-        if (/\.nhe$/i.test(file.name) && Module['openEventFile']) {
+        if (file.name.toLowerCase().endsWith('.nhe') && Module['openEventFile']) {
             Module['openEventFile'](file,request_id);
             return;
         }
@@ -763,7 +768,7 @@ void nh_events_error(std::uint32_t request, const char *message) {
 EMSCRIPTEN_KEEPALIVE
 void nh_events_receive(std::uint32_t request, std::uint32_t token, double total, const char *key,
                        const char *position, const std::uint8_t *data, std::size_t length,
-                       std::size_t window) {
+                       std::size_t window, bool published) {
     using namespace nodehammer;
     auto *app = viewer::App::instance();
     if (!app) {
@@ -808,7 +813,7 @@ void nh_events_receive(std::uint32_t request, std::uint32_t token, double total,
             recording->index = decodeEventIndex(bytes, static_cast<std::uint64_t>(total));
             app->onEventIndex(request, std::move(recording), key, ordinal);
         } else {
-            app->onPublishedEvent(request, bytes, key, ordinal, total < 0);
+            app->onPublishedEvent(request, bytes, key, ordinal, total < 0, published);
         }
     } catch (const std::exception &error) {
         if (token) {

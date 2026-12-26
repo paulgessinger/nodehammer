@@ -362,6 +362,7 @@ EventRenderData prepareEvent(const EventScene &event, const EventDisplayOptions 
         throw std::invalid_argument("Event display field must be finite");
     }
     Builder builder{{}, options};
+    builder.data.world_scale = options.world_scale;
     builder.data.field_z = options.field_z;
     builder.data.all_states = options.all_states;
     builder.data.source = event;

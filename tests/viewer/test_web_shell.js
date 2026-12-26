@@ -106,9 +106,10 @@ async function liveClient(reply) {
             payloads.push(Buffer.from(this.HEAPU8.subarray(ptr, ptr + size)).toString());
         },
     };
+    let generation = 0;
     const page = {
         location: new URL('http://127.0.0.1:8123/'),
-        crypto: { randomUUID: () => 'test-tab' },
+        crypto: { randomUUID: () => generation++ ? 'restored-tab' : 'test-tab' },
         addEventListener(name, fn) { listeners[name] = fn; },
         setInterval(fn) { listeners.heartbeat = fn; return 1; },
         clearInterval() { delete listeners.heartbeat; },
@@ -157,6 +158,28 @@ test('a rejected monitor sample retains a usable Stop while waiting for the next
     assert.equal(client.requests[3].headers['X-NH-Action'], 'stop');
     assert.equal(client.requests[3].headers['X-NH-Request'], 'request-9');
     assert.equal(client.requests[2].signal.aborted, false);
+});
+
+test('Stop after a blocking rejection waits for the failed acknowledgement', async () => {
+    let polls = 0, acknowledge;
+    const client = await liveClient((url, options) => {
+        if (url === '/wait-event') return ++polls <= 2 ? record(String(polls)) : pending();
+        if (options.headers['X-NH-Action'] === 'failed') {
+            return new Promise(resolve => { acknowledge = resolve; });
+        }
+        return { status: 204 };
+    });
+    client.module.liveEventAction('next');
+    await tick();
+    client.module.liveEventAction('failed', 'bad event');
+    client.module.liveEventAction('stop-after-failure');
+    await tick();
+    assert.equal(client.requests.at(-1).headers['X-NH-Action'], 'failed');
+    acknowledge({ status: 204 });
+    await tick();
+    assert.equal(client.requests.at(-1).url, '/advance');
+    assert.equal(client.requests.at(-1).headers['X-NH-Action'], 'stop');
+    assert.equal(client.requests.at(-1).headers['X-NH-Request'], 'request-2');
 });
 
 test('a monitor acknowledges presentation before automatic advance', async () => {
@@ -471,6 +494,17 @@ test('decode failure reaches the producer, and pagehide ends polling', async () 
     assert.equal(client.listeners.heartbeat, undefined);
 });
 
+test('a restored live page releases old controls and resumes polling with a fresh ID', async () => {
+    const client = await liveClient(() => pending());
+    client.listeners.pagehide({ persisted: true });
+    client.listeners.pageshow({ persisted: true });
+    await tick();
+    assert.deepEqual(client.paths(), ['/wait-event', '/disconnect', '/wait-event']);
+    assert.deepEqual(client.calls, [['nh_live_detach', ''], ['nh_live_control', '']]);
+    assert.equal(client.requests[1].headers['X-NH-Viewer'], 'test-tab');
+    assert.equal(client.requests[2].headers['X-NH-Viewer'], 'restored-tab');
+});
+
 test('a corrected submission can reuse a sequence after a lost rejection reply', async () => {
     let attempts = 0, polls = 0;
     const client = await liveClient(url => {
@@ -518,8 +552,8 @@ function eventReader(fetch) {
         ccall(name, type, types, args) {
             if (name === 'nh_events_error') { errors.push(args[1]); return; }
             assert.equal(name, 'nh_events_receive');
-            const [request, token, size, key, ordinal, ptr, length] = args;
-            received.push({request, token, size, key, ordinal,
+            const [request, token, size, key, ordinal, ptr, length, , published] = args;
+            received.push({request, token, size, key, ordinal, published,
                 bytes: Buffer.from(this.HEAPU8.subarray(ptr, ptr+length))});
         },
     };
@@ -562,6 +596,7 @@ test('NHE fetches only footer, index and requested range above 4 GiB', async () 
     await module.seekEvent(received[0].token,2,offset-3,3);
     assert.deepEqual(ranges,['bytes=-32','bytes=4294967299-4294967302','bytes=4294967296-4294967298']);
     assert.equal(received[1].bytes.toString(),'abc');
+    assert.equal(received[1].published, 1);
     module.releaseEvents(received[0].token);
     await module.seekEvent(received[0].token,3,offset-3,3);
     assert.equal(ranges.length,3);
@@ -594,8 +629,21 @@ test('NHE reads local File slices and a bounded full response from small static 
         assert.equal(received[0].ordinal,'1');
         await module.seekEvent(received[0].token,4,0,3);
         assert.equal(received[1].bytes.toString(),'abc');
+        assert.equal(received[1].published, local ? 0 : 1);
         assert.equal(ranges.length,local ? 0 : 1);
     }
+});
+
+test('only published JSON and raw records can supply a shared event index', async () => {
+    const raw = Buffer.alloc(40);
+    raw.write('NHE1');
+    const {module, received, errors} = eventReader(async url =>
+        new Response(url.pathname.endsWith('.json') ? '{"e":{}}' : raw));
+    await module.openEventFile(new URL('https://example.org/run.json'), 1);
+    await module.openEventFile(recordingUrl, 2);
+    await module.openEventFile(new Blob([raw]), 3);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(received.map(r => r.published), [1, 1, 0]);
 });
 
 test('NHE refuses changed ranges, truncated data, excessive fallback and bad bounds', async () => {

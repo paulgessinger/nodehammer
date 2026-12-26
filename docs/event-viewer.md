@@ -185,7 +185,10 @@ and the same format and energy options as native replay.
 
 Share a particular event with `?event=8504001%2F330000` or `?eventIndex=1`.
 A URL choice overrides the manifest default. Repeated keys require the
-zero-based index. The default fetches one event at a time. Add
+zero-based index. For a published source, **Sync to URL** writes the
+displayed event's index and removes any earlier key. Local files and live
+steps leave the URL's event selection unchanged.
+The default fetches one event at a time. Add
 `&eventWindow=4` to read up to four adjacent records together. The viewer
 keeps one window of stored bytes, capped at eight records and 16 MiB,
 and decodes each record when selected. A larger event loads on its own.

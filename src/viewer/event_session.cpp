@@ -21,11 +21,13 @@ bool EventSession::busy() const {
 
 bool EventSession::attached() const {
     return busy() || (step_ && !stopping() &&
-                      (step_->status() == StepStatus::Next ||
-                       (step_->monitor && step_->status() == StepStatus::Failed)));
+                      (step_->status() == StepStatus::Next || step_->failedWhileAttached()));
 }
 
-std::uint32_t EventSession::request() { return ++request_; }
+std::uint32_t EventSession::request() {
+    view.loading_index.reset();
+    return ++request_;
+}
 
 bool EventSession::current(std::uint32_t id) const { return id == request_ && !attached(); }
 
@@ -111,7 +113,8 @@ void EventSession::end(std::string_view session) {
     // A previous job's end can be queued behind the first step of a new job.
     // Keep the last event and its selection available for inspection.
     if (step_ && step_->session == session &&
-        (step_->status() == StepStatus::Next || (step_->monitor && !busy()))) {
+        (step_->status() == StepStatus::Next || step_->failedWhileAttached() ||
+         (step_->monitor && !busy()))) {
         paused_ = false;
         deferred_.reset();
         step_.reset();
@@ -133,11 +136,10 @@ void EventSession::disconnect(std::string message) {
 }
 
 bool EventSession::begin(std::shared_ptr<EventStep> step) {
-    // Decode can finish before the mailbox is drained. Monitor failures
-    // retain the session controls so the user can still stop the publisher.
+    // Decode can finish before the mailbox is drained. Keep Stop available
+    // whenever the failed attempt still belongs to an active session.
     if (!step || step == step_ ||
-        (step->status() != StepStatus::Loading &&
-         !(step->monitor && step->status() == StepStatus::Failed))) {
+        (step->status() != StepStatus::Loading && !step->failedWhileAttached())) {
         return false;
     }
     if (stopped_session_ == step->session) {
@@ -150,10 +152,10 @@ bool EventSession::begin(std::shared_ptr<EventStep> step) {
         step->fail("Another event is pending");
         return false;
     }
-    ++request_;
+    request();
     stopped_session_.reset();
     connection_error_.clear();
-    if (!step->monitor || !step_ || step_->session != step->session) {
+    if (!step->monitor || !continues(step)) {
         paused_ = false;
     }
     deferred_.reset();
