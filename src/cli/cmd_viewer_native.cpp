@@ -135,8 +135,8 @@ WindowOptions addWindowOptions(CLI::App &sub,
                                              "GeV per Phoenix energy unit (use 0.001 for MeV)")
                                   ->capture_default_str()
                                   ->needs(win.eventFileOpt);
-    sub.add_flag("--event-full-azimuth", cfg->event_full_azimuth,
-                 "Keep the full event visible through a detector cutaway");
+    sub.add_flag("--event-full-azimuth,!--event-follow-cut", cfg->event_full_azimuth,
+                 "Keep the full event visible (default) or clip it to the detector cut");
     sub.add_flag("--event-outline-xray", cfg->event_outline_xray,
                  "Show event-linked detector outlines through material");
     win.eventWorldScaleOpt = sub.add_option("--event-world-scale", cfg->event_world_scale,

@@ -132,6 +132,8 @@ TEST_CASE("event picking skips discarded surfaces on wrapped and wide wedges",
     scene.config.angle_cut = true;
     scene.config.angle_cut_start_deg = 330.f;
     scene.config.angle_cut_end_deg = 20.f;
+    CHECK(scene.pick());
+    scene.config.event_full_azimuth = false;
     CHECK_FALSE(scene.pick());
     scene.config.angle_cut_start_deg = 20.f;
     scene.config.angle_cut_end_deg = 330.f;
@@ -150,7 +152,9 @@ TEST_CASE("event picking can see the back surface when the front is clipped",
     scene.add(EventShape::Box, scene.camera.target);
     scene.camera.far_plane = 10.f;
     CHECK(scene.pick());
-    scene.config.boolean_cut = true; // discard the front at positive X and Y
+    scene.config.boolean_cut = true;
+    CHECK(scene.pick());
+    scene.config.event_full_azimuth = false; // discard the front at positive X and Y
     CHECK_FALSE(scene.pick());
     scene.camera.far_plane = 11.f;
     CHECK(scene.pick());

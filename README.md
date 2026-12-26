@@ -431,7 +431,7 @@ or try a [synthetic collision over the ODD tracker](docs/event-viewer.md).
 ```bash
 build/RelWithDebInfo/nodehammer viewer open --event-file events.json
 build/RelWithDebInfo/nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml open \
-  --event-demo --event-world-scale 0.1 --angle-cut --cut-start 340 --cut-end 205 --event-full-azimuth
+  --event-demo --event-world-scale 0.1 --angle-cut --cut-start 340 --cut-end 205
 ```
 
 To [step through a running job](docs/event-viewer.md#step-through-a-running-job),

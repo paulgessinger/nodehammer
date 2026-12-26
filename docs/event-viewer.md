@@ -9,9 +9,11 @@ nodehammer viewer open --event-demo
 ```
 
 Use the arrows or the event key to switch collisions. **Frame event** fits the
-event to the camera. **Detector** toggles the detector independently. Turn on
-**Ignore detector cut** to keep tracks and deposits visible across a cutaway.
-By default the event follows the same azimuth cut as the detector.
+event to the camera. **Detector** toggles the detector independently.
+By default, a wedge cut removes only detector geometry. Uncheck **Ignore
+detector cut** to apply the same cut to event objects, sensor outlines and
+picking. Native `open`, `shot` and `bench` accept `--event-follow-cut` for
+this behavior. `--event-full-azimuth` explicitly selects the default.
 
 ## Reproduce the ODD cutaway
 
@@ -19,7 +21,7 @@ From the repository root, with the built executable on your path, run
 
 ```bash
 nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml shot \
-  --event-demo --event-world-scale 0.1 --event-full-azimuth \
+  --event-demo --event-world-scale 0.1 \
   --angle-cut --cut-start 340 --cut-end 205 \
   --camera-target-x 0 --camera-target-y 0 --camera-target-z 0 \
   --camera-distance 377 --camera-yaw 27 --camera-pitch 64 \
@@ -41,7 +43,7 @@ material. This command opens a cutaway with the event visible in the gap.
 ```bash
 nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd_tracker.toml open \
   --event-demo --event-key demo/sensors --event-world-scale 0.1 \
-  --event-full-azimuth --angle-cut --cut-start 300 --cut-end 57 \
+  --angle-cut --cut-start 300 --cut-end 57 \
   --camera-target-x 5.1 --camera-target-y 0 --camera-target-z -49.5 \
   --camera-distance 27 --camera-yaw 55 --camera-pitch 25
 ```
