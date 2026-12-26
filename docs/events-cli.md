@@ -59,9 +59,11 @@ index. It reports the count, stop offset, stop reason and number of
 discarded bytes on standard error. An incomplete final header or payload
 is discarded. Any old index and footer also count as discarded bytes.
 A corrupt complete record or a file without a complete event fails
-recovery.
+recovery. If a length field is damaged, the discarded tail may include
+intact events. Recovery never searches inside a payload for a new header.
 
 All three writing commands print the new path on standard output. They
 require an unused destination and leave the input untouched. They stage
 the finished file in the destination directory and publish it with a
-hard link. The destination filesystem must support hard links.
+hard link. Choose a filesystem that supports hard links across directories.
+On exFAT or AFS, write to local storage first, then copy the result.

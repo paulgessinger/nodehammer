@@ -238,10 +238,13 @@ TEST_CASE("NHS9 rejects a malformed ID specification in a structurally valid cat
     detector.idSpecs["pad"] = "channel:64";
     auto bytes = sceneToBytes(*scene);
     const auto *root = shared_fbs::GetSharedGeometry(bytes.data());
-    auto *spec = const_cast<flatbuffers::String *>(root->detector()->readouts()->Get(0)->id_spec());
+    const auto *spec = root->detector()->readouts()->Get(0)->id_spec();
     REQUIRE(spec);
     REQUIRE(spec->str() == "channel:64");
-    spec->Mutate(spec->size() - 1, '5');
+    // Mutate the owning buffer. GCC 14 treats a FlatBuffers String's
+    // trailing data as a zero-length region when inlining Vector::Mutate.
+    const auto offset = reinterpret_cast<const std::byte *>(spec->data()) - bytes.data();
+    bytes.at(static_cast<std::size_t>(offset) + spec->size() - 1) = std::byte{'5'};
     CHECK_THROWS_AS(fromNhb(bytes), Error);
 }
 

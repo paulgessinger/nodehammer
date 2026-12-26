@@ -98,3 +98,10 @@ The viewer resolves against the original source through filtering and
 hull approximation. A converted detector whose topology changes loses
 the original catalog with warning `NH0206`. Bind the new placements before
 publishing events for the reduced geometry.
+
+Use `.nhb` or `.nhb.zst` to preserve the catalog. Semantic JSON (`.json`
+or `.json.zst`) omits the bindings, ID layouts, alignment and scale even
+when the placement order stays the same. `convert` warns with `NH0206`
+and `--strict` rejects the conversion before writing any output. The C++
+`write` function has no warning channel, so choose NHB explicitly for
+detectors that will be paired with events.

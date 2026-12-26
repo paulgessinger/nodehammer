@@ -38,6 +38,8 @@ template <class T> constexpr std::size_t rowCost() {
     } else if constexpr (instanceOf<T, EventCollection> || instanceOf<T, std::pair> ||
                          std::is_same_v<T, EventVertex::TrackGroup>) {
         return 96;
+    } else if constexpr (std::is_same_v<T, EventCaloContribution>) {
+        return 192;
     } else if constexpr (std::is_same_v<T, EventCaloDeposit> || std::is_same_v<T, EventHit> ||
                          std::is_same_v<T, EventTrackState>) {
         return 352;

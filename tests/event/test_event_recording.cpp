@@ -170,6 +170,23 @@ TEST_CASE("NHE recording fetches only the footer, index and requested contiguous
     CHECK(recording.record(2) == c);
 }
 
+TEST_CASE("NHE recording charges calorimeter contributions at their own row size", "[event][nhe]") {
+    const Files files;
+    EventBuilder builder{"sample"};
+    auto steps = builder.caloContributions("steps");
+    for (int i = 0; i < 8; ++i) {
+        steps.add({.energy = 1.5, .stepPosition = Vec3{1, 2, 3}, .pdg = 11});
+    }
+    EventRecordingWriter writer(files.input);
+    writer.append(builder.finish());
+    writer.finish();
+    const EventRecording recording(files.input);
+    // Root, key, collection, collection name and eight contribution rows.
+    constexpr std::size_t budget = 1024 + 6 + 96 + 5 + 8 * 192;
+    CHECK(recording.readRange(0, 1, budget).front().key() == "sample");
+    CHECK_THROWS_AS(recording.readRange(0, 1, budget - 1), Error);
+}
+
 TEST_CASE("NHE recording bounds decoded payload size even for highly compressed records",
           "[event][nhe]") {
     const Files files;

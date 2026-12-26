@@ -124,6 +124,7 @@ TEST_CASE("events CLI recovers a complete prefix and never replaces an existing 
     CHECK((report.out == files.step + "\n" || report.out == files.step + "\r\n"));
     CHECK(report.err.find("offset " + std::to_string(first.size())) != std::string::npos);
     CHECK(report.err.find("incomplete payload") != std::string::npos);
+    CHECK(report.err.find("hide later events") != std::string::npos);
     CHECK(report.err.find("discarded " + std::to_string(eventRecordHeaderSize) + " bytes") !=
           std::string::npos);
     const EventRecording recovered(files.step);

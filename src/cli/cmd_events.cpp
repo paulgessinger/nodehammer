@@ -159,6 +159,10 @@ void registerCmdEvents(CLI::App &app, const CliOptions &options) {
                          "Recovered {} events. Stopped at offset {} ({}) and discarded {} bytes.",
                          result.recovered, result.stopOffset, recoveryReason(result.reason),
                          result.discardedBytes);
+            if (result.reason == EventRecovery::Stop::PartialPayload) {
+                std::println(stderr, "A damaged payload length can hide later events in the "
+                                     "discarded tail. Keep the original file.");
+            }
             std::println("{}", path);
         });
     });

@@ -314,8 +314,8 @@ void registerCmdConvert(CLI::App &app, const CliOptions &options, ir::ImporterRe
                     diags.warn(codes::kWarnDetectorCatalogDropped,
                                "Dropped detector catalog because the wedge cut removed placements "
                                "and changed source ordinals");
-                    printDiags(diags);
                     demandClean(diags, "wedge cut");
+                    printDiags(diags);
                 }
                 importResult.scene = std::move(cut);
                 say("Wedge cut [{:.1f}°,{:.1f}°]: {} cut ({} unique meshes), {} emptied, {} "
@@ -337,6 +337,18 @@ void registerCmdConvert(CLI::App &app, const CliOptions &options, ir::ImporterRe
             }
 
             // ── Write whatever stops here ──────────────────────────────────────────
+            // Check before writing any sibling outputs so --strict can reject
+            // this conversion as a whole. JSON expands the scene into placements.
+            if (importResult.scene.detector && std::ranges::any_of(targets, [](const Target &t) {
+                    return t.semantic && t.semantic->formatName() == "json";
+                })) {
+                DiagnosticList diags;
+                diags.warn(codes::kWarnDetectorCatalogDropped,
+                           "Semantic JSON omits the detector catalog. Use .nhb or .nhb.zst to "
+                           "preserve sensor bindings and ID layouts.");
+                demandClean(diags, "semantic JSON export");
+                printDiags(diags);
+            }
             for (const auto &target : targets) {
                 if (target.semantic == nullptr) {
                     continue;

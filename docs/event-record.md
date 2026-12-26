@@ -13,6 +13,12 @@ The CLI checks the web runtime schema to catch mismatched bundles.
 
 ## Using the C++20 connector
 
+The hit and cell builders now use `CellId` for `channelId` and `cellId`.
+Pass an unsigned integer or a string directly. For an absent ID, omit the
+field or use `CellId{}`. If you previously passed an optional string,
+use `id ? nodehammer::CellId{*id} : nodehammer::CellId{}`. This keeps
+zero and strings with leading zeroes distinct from a missing ID.
+
 ```cpp
 #include <nodehammer/event_builder.hpp>
 #include <nodehammer/event_record.hpp>
@@ -51,10 +57,14 @@ Pass exactly that span to `decodeEventRecord`.
 Both lengths must be positive and at most 128 MiB. The codec budgets
 256 MiB per expanded scene and allows up to 128 nested metadata values.
 A range reader also charges each retained scene against the range budget.
-Charges use fixed conservative sizes on native and WASM, including 1024
-bytes per root and 352 bytes per calorimeter cell. Actual memory use also
-includes temporary transfer and decompression buffers, allocator overhead
-and render data. The CRC detects accidental damage. Reject
+Native and WASM readers charge the same fixed sizes. Charges include
+1024 bytes per event, 96 bytes per contribution collection, 352 bytes per
+calorimeter cell, hit or track state, and 192 bytes per calorimeter contribution.
+Strings, metadata and relation vectors are charged separately. For
+example, a million contributions alone use 192,000,000 bytes of the
+268,435,456-byte scene budget. Actual memory use also includes temporary
+transfer and decompression buffers, allocator overhead and render data.
+The CRC detects accidental damage. Reject
 invalid data (`NH1411`) and unsupported encodings (`NH1412`) before
 installing a replacement event.
 

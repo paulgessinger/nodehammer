@@ -149,6 +149,45 @@ replace_descendants = "convex_hull"
     }
 }
 
+TEST_CASE("convert warns once when semantic JSON drops a detector catalog", "[cli][shared]") {
+    using namespace nodehammer;
+    Files files;
+    const auto input = files.path("input.nhb");
+    const auto output = files.path("output.nhb");
+    const auto json = files.path("output.json");
+    const auto compressed = files.path("output.json.zst");
+    auto scene = repeated();
+    scene.detector.emplace().readouts["cells"] = {{1, 2}};
+    ir::semantic::writeFlatbuffer(scene, input);
+    SECTION("JSON and compressed JSON leave sibling NHB bindings intact") {
+        for (const auto &path : {json, compressed}) {
+            const auto result =
+                nhtest::runCaptured({"convert", "-i", input, "-o", path, "-o", output});
+            INFO(result.err);
+            REQUIRE(result.code == 0);
+            CHECK(result.mentions(codes::kWarnDetectorCatalogDropped));
+            CHECK(std::filesystem::exists(path));
+            REQUIRE(ir::semantic::readFlatbuffer(output).detector.has_value());
+        }
+    }
+    SECTION("strict rejects the whole conversion before writing") {
+        const auto result =
+            nhtest::runCaptured({"convert", "-i", input, "-o", output, "-o", json, "--strict"});
+        CHECK(result.code != 0);
+        CHECK(result.mentions(codes::kWarnDetectorCatalogDropped));
+        CHECK_FALSE(std::filesystem::exists(output));
+        CHECK_FALSE(std::filesystem::exists(json));
+    }
+    SECTION("a pruning wedge has already reported the loss") {
+        const auto result =
+            nhtest::runCaptured({"convert", "-i", input, "-o", json, "--wedge-cut", "315", "45"});
+        REQUIRE(result.code == 0);
+        const auto warning = codes::kWarnDetectorCatalogDropped;
+        REQUIRE(result.err.find(warning) != std::string::npos);
+        CHECK(result.err.find(warning) == result.err.rfind(warning));
+    }
+}
+
 TEST_CASE("normal inspect and convert keep billion-occurrence NHS9 compact", "[cli][shared]") {
     Files files;
     const auto input = files.path("huge.nhb");

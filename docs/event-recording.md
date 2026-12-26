@@ -55,5 +55,8 @@ file and rebuilds the index. It reports the count, stop offset, discarded
 bytes and reason (end of file, old index, partial header or partial payload).
 A surviving footer must agree with the index boundary. Without one, any
 available index prefix must match the rebuilt index. A corrupt complete
-record or no complete records aborts recovery. Publishing the result requires
-hard links and an unused destination. Recording errors use `NH1413`.
+record or no complete records aborts recovery. When a payload extends
+past EOF, recovery stops at that record. A damaged length can hide later
+intact events in the discarded tail. Keep the original file for diagnosis.
+Publishing the result requires hard links and an unused destination.
+Recording errors use `NH1413`.
