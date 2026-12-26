@@ -37,7 +37,9 @@ int main(int argc, char **argv) {
         require(std::ranges::equal(input, nodehammer::toNhb(loaded.scene)), "raw file bytes");
 
         const auto annotated = nodehammer::withDetectorCatalog(
-            loaded.scene, {.alignment = "A", .elements = {{"Si", 9007199254740993ULL, 2}}});
+            loaded.scene, {.alignment = "A",
+                           .elements = {{"Si", 9007199254740993ULL, 2}},
+                           .idSpecs = {{"Si", "module:48,region:16"}}});
         const auto annotatedRaw = nodehammer::toNhb(annotated);
         const auto annotatedZstd = nodehammer::toNhbZstd(annotated);
         require(nodehammer::detectorRevision(annotatedRaw) ==
@@ -47,7 +49,8 @@ int main(int argc, char **argv) {
         require(readout.alignment == "A" && readout.elements.size() == 1 &&
                     readout.elements.front().readout == "Si" &&
                     readout.elements.front().id == 9007199254740993ULL &&
-                    readout.elements.front().ordinal == 2,
+                    readout.elements.front().ordinal == 2 &&
+                    readout.idSpecs.at("Si") == "module:48,region:16",
                 "annotated sensor placement");
 
         const auto legacy = nodehammer::readNhb(argv[2]);

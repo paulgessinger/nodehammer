@@ -229,14 +229,20 @@ void inspect(DetectorTree &tree, const ViewerUiContext &ctx, const UiActions &ac
                 }
             }
         }
+        // Leave room for full-width IDs and wrap user-supplied readout names.
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,
+                            ImVec2{2.f, ImGui::GetStyle().CellPadding.y});
         if (ImGui::BeginTable("##properties", 2,
                               ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, 102.f);
+            ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed,
+                                    ImGui::CalcTextSize("Logical volume").x);
             ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
             for (const auto &[property, value] : tree.details().fields) {
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
+                ImGui::PushTextWrapPos(0.f);
                 ImGui::TextDisabled("%s", property.c_str());
+                ImGui::PopTextWrapPos();
                 ImGui::TableNextColumn();
                 ImGui::TextWrapped("%s", value.c_str());
                 if (ImGui::IsItemClicked()) {
@@ -246,6 +252,7 @@ void inspect(DetectorTree &tree, const ViewerUiContext &ctx, const UiActions &ac
             }
             ImGui::EndTable();
         }
+        ImGui::PopStyleVar();
     }
     ImGui::EndChild();
 }

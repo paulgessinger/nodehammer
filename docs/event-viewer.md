@@ -53,8 +53,10 @@ Click a search result or a part in the scene to reveal it in the tree and
 highlight it in the scene. The search matches part names regardless of case.
 **Frame** fits the selection to the camera. **Parent** moves up one level.
 The inspector shows the placement path and, when available, the logical
-volume, material, shape, position, tags and readout IDs. Click a value to
-copy it. **Pick** controls what a scene click selects.
+volume, material, shape, position, tags and readout IDs. If the detector
+supplies an [ID layout](event-catalog.md#describing-element-ids), the
+inspector shows the named fields below the exact ID. Click a value to copy
+it. **Pick** controls what a scene click selects.
 
 - **Auto** tries event objects first, even through material, then the detector.
 - **Detector** picks the nearest visible detector surface, ignoring events.

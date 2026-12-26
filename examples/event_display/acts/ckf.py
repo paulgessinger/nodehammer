@@ -15,7 +15,7 @@ import nodehammer_acts as nh
 
 
 def export_detector(detector, destination, cli):
-    """Export nominal sensitive planes once, retaining exact geometry IDs."""
+    """Export nominal sensitive planes with exact IDs and their ACTS bit layout."""
     with TemporaryDirectory() as directory:
         sensors = Path(directory) / "sensors.json"
         bare = Path(directory) / "sensors.nhb"

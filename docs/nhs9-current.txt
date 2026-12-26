@@ -21,7 +21,10 @@ Sort by source ordinal, then element ID. Starting from zero per readout,
 store uint64 ID deltas modulo 2^64 and unsigned LEB128 ordinal gaps.
 The source ordinal counts physical placements in depth-first preorder, root
 zero, in stored daughter order. Readout names and IDs within each readout
-must be unique. See event-catalog.md for the event binding.
+must be unique. An ElementReadout may also carry an id_spec string describing
+consecutive unsigned fields, least significant first. This optional display
+metadata leaves the ID and ordinal columns unchanged. Readers can ignore it.
+See event-catalog.md for the grammar and event binding.
 
 The root contains volume columns, metadata columns and a shared string pool.
 There are no legacy tables, placeholder vectors or alternative encodings.

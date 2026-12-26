@@ -1,4 +1,5 @@
 #include <ir/semantic.hpp>
+#include <ir/semantic/id_spec.hpp>
 #include <ir/semantic/occurrence_tree.hpp>
 
 #include <cmath>
@@ -164,6 +165,17 @@ uint64_t Scene::validate() const {
         if (!std::isfinite(scale) || scale < std::numeric_limits<float>::min() ||
             scale > std::numeric_limits<float>::max()) {
             throw std::invalid_argument("invalid detector world scale");
+        }
+        for (const auto &[name, spec] : detector->idSpecs) {
+            if (!detector->readouts.contains(name)) {
+                throw std::invalid_argument("ID specification for unknown readout " + name);
+            }
+            try {
+                (void)parseIdSpec(spec);
+            } catch (const std::invalid_argument &error) {
+                throw std::invalid_argument("invalid ID specification for " + name + ": " +
+                                            error.what());
+            }
         }
         for (const auto &[name, entries] : detector->readouts) {
             if (name.empty() || entries.empty()) {

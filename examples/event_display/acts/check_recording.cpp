@@ -175,6 +175,10 @@ void checkJob(const EventRecording &recording, std::string_view stage, const cha
         revision = detectorRevision(toNhb(detector));
         const auto catalog = detectorCatalog(detector);
         check(catalog.worldUnitsPerMillimeter == 1., "Expected detector in mm");
+        check(catalog.idSpecs.contains("ACTS") &&
+                  catalog.idSpecs.at("ACTS") ==
+                      "extra:8,sensitive:20,approach:8,layer:12,boundary:8,volume:8",
+              "Missing or incorrect ACTS geometry ID layout");
         for (const auto &binding : catalog.elements) {
             check(binding.readout == "ACTS" && binding.ordinal == sensors.size() + 1,
                   "Wrong sensitive placement order");

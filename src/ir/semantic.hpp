@@ -318,6 +318,8 @@ struct DetectorAnnotations {
     };
     using Readouts = std::map<std::string, std::vector<Entry>>;
     Readouts readouts;
+    // Optional display metadata, keyed by an existing readout name.
+    std::map<std::string, std::string> idSpecs;
     double worldUnitsPerMillimeter{1.};
     std::string alignment;
     // Computed on import from the original uncompressed bytes. Never serialized.

@@ -47,6 +47,7 @@ SemanticScene withDetectorCatalog(const SemanticScene &handle, DetectorCatalog c
             auto &detector = scene.detector.emplace();
             detector.worldUnitsPerMillimeter = catalog.worldUnitsPerMillimeter;
             detector.alignment = std::move(catalog.alignment);
+            detector.idSpecs = std::move(catalog.idSpecs);
             for (auto &row : catalog.elements) {
                 detector.readouts[std::move(row.readout)].push_back({row.id, row.ordinal});
             }
@@ -67,6 +68,7 @@ DetectorCatalog detectorCatalog(const SemanticScene &handle) {
     if (detector) {
         catalog.worldUnitsPerMillimeter = detector->worldUnitsPerMillimeter;
         catalog.alignment = detector->alignment;
+        catalog.idSpecs = detector->idSpecs;
         for (const auto &[name, entries] : detector->readouts) {
             for (const auto &entry : entries) {
                 catalog.elements.push_back({name, entry.id, entry.ordinal});

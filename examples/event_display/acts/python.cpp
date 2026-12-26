@@ -22,7 +22,10 @@ DetectorMapping bindSensors(const std::filesystem::path &bare,
     if (ids.empty() || scene.nodeCount() != ids.size() + 1) {
         throw std::runtime_error("Sensor placements changed during conversion");
     }
-    nodehammer::DetectorCatalog catalog{.worldUnitsPerMillimeter = 1.};
+    // GeometryIdentifier::value() packs the extra field at the low end.
+    nodehammer::DetectorCatalog catalog{
+        .worldUnitsPerMillimeter = 1.,
+        .idSpecs = {{"ACTS", "extra:8,sensitive:20,approach:8,layer:12,boundary:8,volume:8"}}};
     DetectorMapping mapping;
     for (std::size_t i = 0; i < ids.size(); ++i) {
         catalog.elements.push_back({"ACTS", ids[i], i + 1});

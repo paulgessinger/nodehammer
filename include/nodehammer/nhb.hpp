@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <nodehammer/semantic_scene.hpp>
 #include <span>
 #include <string>
@@ -17,8 +18,12 @@ struct DetectorElementBinding {
 
 struct DetectorCatalog {
     double worldUnitsPerMillimeter{1.};
-    std::string alignment;
-    std::vector<DetectorElementBinding> elements;
+    std::string alignment{};
+    std::vector<DetectorElementBinding> elements{};
+    /// Optional per-readout display layout, e.g. {{"pixels", "sensor:20,layer:8"}}.
+    /// Unsigned fields start at bit zero and occupy at most 64 bits together.
+    /// Lookup always uses the complete ID, including any undescribed high bits.
+    std::map<std::string, std::string> idSpecs{};
 };
 
 /// Return an annotated copy. An empty set of elements removes the catalog.

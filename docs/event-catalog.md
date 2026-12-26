@@ -21,7 +21,8 @@ auto geometry = nodehammer::readNhb("odd.nhb.zst").scene;
 auto tagged = nodehammer::withDetectorCatalog(
     geometry, {.worldUnitsPerMillimeter = 0.1,
                .alignment = "example-1",
-               .elements = {{"demo.pixel", 42, 5255}}});
+               .elements = {{"demo.pixel", 42, 5255}},
+               .idSpecs = {{"demo.pixel", "sensor:4,layer:4"}}});
 auto bytes = nodehammer::toNhbZstd(tagged);
 auto revision = nodehammer::detectorRevision(bytes);
 
@@ -48,6 +49,30 @@ that readout. Zero and multiple keys on one placement are valid. Use
 `detectorCatalog(scene)` to read back the entries, sorted by readout and
 ID. Pass `{}` to `withDetectorCatalog` to remove them from a copy.
 
+## Describing element IDs
+
+The optional `DetectorCatalog::idSpecs` map gives each readout its own
+display layout. In the example above, ID 42 is hexadecimal `0x2a`. The
+low four bits give sensor 10 and the next four give layer 2. **Geometry**
+shows `demo.pixel[42]` and `layer 2, sensor 10`. Omit the map entry to
+show just the raw key. This also works for older files without a layout.
+
+Write a comma-separated list of `name:width` fields, starting at bit zero.
+Each field follows the preceding one with no gap. Widths are positive
+decimal integers totalling at most 64 bits. Values are unsigned. Names
+are case-sensitive, unique within a readout and cannot contain commas,
+colons or control characters. Spaces and tabs around names and widths
+are ignored. The connector checks the layout and readout name when you
+attach the catalog and when you load it.
+
+The inspector lists the most significant described field first and includes
+zero values. Matching always uses the readout name and the full 64-bit ID,
+including any high bits left out of the layout. The layout lives in the
+NHB file, so an event only needs the original key.
+
+Rebuild C++ clients that use `DetectorCatalog` when upgrading the connector.
+The new map changes the size of that public type.
+
 ## Matching a detector
 
 `detectorRevision` validates an annotated raw or zstd-compressed NHB.
@@ -55,7 +80,7 @@ The identifier is `nhb-fnv1a64:<hash>:<length>`, using the 16 lowercase
 hex digits of FNV-1a 64 and the decimal byte count of the complete
 uncompressed file. This identifies matching content for display and
 provides no authentication. Recompression preserves it. A changed
-alignment label, placement order, transform or binding requires a new
+alignment label, placement order, transform, binding or ID layout requires a new
 revision. Compute it from the exact published bytes once per geometry.
 
 The viewer adopts the scale from an exact revision match unless you choose
@@ -65,8 +90,8 @@ positioned measurements can still draw. Explicit links from tracks to hits
 and clusters to cells highlight their visible sensors. No spatial search
 or experiment-specific channel decoding runs in the viewer.
 
-The [NHS9 extension](nhs9-current.txt) stores only the bindings and
-reuses the source solid and transform. Shape overrides and virtual cells
+The [NHS9 extension](nhs9-current.txt) stores the bindings and optional ID
+layouts and reuses the source solid and transform. Shape overrides and virtual cells
 with independent transforms remain [design proposals](event-data-and-outlines.md#shape-fidelity).
 
 The viewer resolves against the original source through filtering and

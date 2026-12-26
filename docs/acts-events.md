@@ -153,3 +153,11 @@ temporary semantic JSON to NHB once per run. Only geometry passes through
 JSON. The writer attaches the [detector revision](event-catalog.md) and
 binds sensors by ACTS geometry ID. For other detectors, use event-only
 mode until the matching placement map is available.
+
+The [example connector](../examples/event_display/acts/python.cpp) supplies
+the [ID layout](event-catalog.md#describing-element-ids) for the ACTS readout
+as `extra:8,sensitive:20,approach:8,layer:12,boundary:8,volume:8`.
+For instance, selecting sensor `2089670364539128576` in **Geometry** shows
+volume 29, layer 2 and sensitive element 1035. Older detectors still show
+the raw ID. To add field labels to an existing run, regenerate the detector
+and recording together so their revisions match.

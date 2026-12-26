@@ -1,6 +1,7 @@
 #include <viewer/detector_inspector.hpp>
 
 #include <detail/overloaded.hpp>
+#include <ir/semantic/id_spec.hpp>
 
 #include <format>
 #include <string_view>
@@ -11,31 +12,15 @@ namespace {
 
 using namespace ir::semantic;
 
-// The ACTS example uses GeometryIdentifier::value() as the catalog key.
-// Decode only that readout, keeping the complete 64-bit key alongside it.
-std::string actsIdentifier(std::uint64_t id) {
-    // Acts/Geometry/GeometryIdentifier.hpp, most to least significant bits.
-    const auto volume = id >> 56;
-    const auto boundary = (id >> 48) & 0xff;
-    const auto layer = (id >> 36) & 0xfff;
-    const auto approach = (id >> 28) & 0xff;
-    const auto sensitive = (id >> 8) & 0xfffff;
-    const auto extra = id & 0xff;
-    auto label = std::format("Volume {}", volume);
-    if (boundary) {
-        label += std::format(", boundary {}", boundary);
-    }
-    if (layer) {
-        label += std::format(", layer {}", layer);
-    }
-    if (approach) {
-        label += std::format(", approach {}", approach);
-    }
-    if (sensitive) {
-        label += std::format(", sensitive {}", sensitive);
-    }
-    if (extra) {
-        label += std::format(", extra {}", extra);
+// Show the most significant fields first. A zero value can identify a
+// real channel, so leave it visible alongside the other fields.
+std::string describeId(const std::vector<IdField> &fields, std::uint64_t id) {
+    std::string label;
+    for (auto it = fields.rbegin(); it != fields.rend(); ++it) {
+        if (!label.empty()) {
+            label += ", ";
+        }
+        label += std::format("{} {}", it->name, it->value(id));
     }
     return label;
 }
@@ -145,13 +130,18 @@ DetectorDetails inspectDetector(const ir::semantic::Scene &source, const ir::exp
     }
     if (source.detector) {
         for (const auto &[readout, entries] : source.detector->readouts) {
+            const auto spec = source.detector->idSpecs.find(readout);
+            std::vector<IdField> layout;
             for (const auto &entry : entries) {
                 if (entry.ordinal != ordinal) {
                     continue;
                 }
                 fields.emplace_back("Element", std::format("{}[{}]", readout, entry.id));
-                if (readout == "ACTS") {
-                    fields.emplace_back("ACTS", actsIdentifier(entry.id));
+                if (spec != source.detector->idSpecs.end()) {
+                    if (layout.empty()) {
+                        layout = parseIdSpec(spec->second);
+                    }
+                    fields.emplace_back(readout, describeId(layout, entry.id));
                 }
             }
         }

@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <ir/semantic/element_catalog.hpp>
 #include <ir/semantic/flatbuffer.hpp>
+#include <ir/semantic/id_spec.hpp>
 #include <ir/semantic/occurrence_tree.hpp>
 #include <nodehammer/nhb.hpp>
 #include <shared_generated.h>
@@ -10,6 +11,8 @@
 
 #include <filesystem>
 #include <limits>
+#include <stdexcept>
+#include <string_view>
 
 using namespace nodehammer::ir::semantic;
 
@@ -106,6 +109,29 @@ TEST_CASE("ElementCatalog resolves barrel and endcap sensors in the uncut ODD so
     CHECK(trd.dx2 == Catch::Approx(1.45));
 }
 
+TEST_CASE("ID field widths consume low bits first through bit 63", "[ir][elements]") {
+    constexpr auto last = std::numeric_limits<std::uint64_t>::max();
+    const auto all = parseIdSpec("serial:64");
+    REQUIRE(all.size() == 1);
+    CHECK(all.front().value(last) == last);
+    const auto split = parseIdSpec(" \tchannel : 63, Side:1 ");
+    REQUIRE(split.size() == 2);
+    CHECK(split.front().name == "channel");
+    CHECK(split.front().value(last) == last / 2);
+    CHECK(split.back().name == "Side");
+    CHECK(split.back().value(last / 2) == 0);
+    CHECK(split.back().value(last / 2 + 1) == 1);
+}
+
+TEST_CASE("ID specifications reject missing, repeated and out-of-range fields", "[ir][elements]") {
+    for (const std::string_view spec :
+         {"", "x", ":8", " :2", "x:", "x: ", "x:0", "x:65", "x:64,y:1", "x:1, x :2", "x:12:8",
+          "x:-1", "x:1z", "x:9999999999999999", ",x:1", "x:1,", "x:1,,y:2", "x\ny:2"}) {
+        CAPTURE(spec);
+        CHECK_THROWS_AS(parseIdSpec(spec), std::invalid_argument);
+    }
+}
+
 TEST_CASE("NHB detector bindings preserve source ordinals, aliases and exact IDs",
           "[ir][elements][serialization]") {
     using namespace nodehammer;
@@ -121,7 +147,11 @@ TEST_CASE("NHB detector bindings preserve source ordinals, aliases and exact IDs
                                                             {"strip", last, 1},
                                                             {"pixel", 17, last - 1}}});
     const auto raw = toNhb(tagged);
-    CHECK(shared_fbs::GetSharedGeometry(raw.data())->required_features() == 4);
+    const auto *root = shared_fbs::GetSharedGeometry(raw.data());
+    CHECK(root->required_features() == 4);
+    for (const auto *readout : *root->detector()->readouts()) {
+        CHECK(readout->id_spec() == nullptr);
+    }
     CHECK(toNhb(handle) == bare);
     CHECK(toNhb(withDetectorCatalog(tagged, {})) == bare);
     const auto compressed = toNhbZstd(tagged);
@@ -132,6 +162,7 @@ TEST_CASE("NHB detector bindings preserve source ordinals, aliases and exact IDs
     auto catalog = detectorCatalog(imported);
     CHECK(catalog.worldUnitsPerMillimeter == 0.1);
     CHECK(catalog.alignment == "alignment-42");
+    CHECK(catalog.idSpecs.empty());
     REQUIRE(catalog.elements.size() == 4);
     CHECK(catalog.elements.front().readout == "pixel");
     CHECK(catalog.elements.front().id == 0);
@@ -147,6 +178,40 @@ TEST_CASE("NHB detector bindings preserve source ordinals, aliases and exact IDs
     CHECK(detectorRevision(toNhb(withDetectorCatalog(handle, catalog))) != detectorRevision(raw));
 }
 
+TEST_CASE("NHB preserves optional ID specifications per readout without changing lookup keys",
+          "[ir][elements][serialization]") {
+    using namespace nodehammer;
+    const auto handle = fromNhb(sceneToBytes(*repeated(2))).scene;
+    constexpr auto id = std::numeric_limits<std::uint64_t>::max();
+    DetectorCatalog catalog{.elements = {{"strip", id, 2}, {"pixel", id, 1}, {"raw", id, 0}},
+                            .idSpecs = {{"pixel", "chip:12,module:52"}, {"strip", "channel:64"}}};
+    const auto tagged = withDetectorCatalog(handle, catalog);
+    const auto raw = toNhb(tagged);
+    const auto packed = toNhbZstd(tagged);
+    CHECK(detectorCatalog(tagged).idSpecs == catalog.idSpecs);
+    CHECK(detectorCatalog(fromNhb(raw).scene).idSpecs == catalog.idSpecs);
+    const auto imported = fromNhb(packed).scene;
+    const auto restored = detectorCatalog(imported);
+    CHECK(restored.idSpecs == catalog.idSpecs);
+    CHECK(toNhb(withDetectorCatalog(handle, restored)) == raw);
+    CHECK(detectorRevision(packed) == detectorRevision(raw));
+
+    const ElementCatalog lookup{std::make_shared<Scene>(sceneFromBytes(packed))};
+    REQUIRE(lookup.resolve({"pixel", id}));
+    REQUIRE(lookup.resolve({"strip", id}));
+    REQUIRE(lookup.resolve({"raw", id}));
+    CHECK(lookup.resolve({"pixel", id})->ordinal == 1);
+    CHECK(lookup.resolve({"strip", id})->ordinal == 2);
+    CHECK(lookup.resolve({"raw", id})->ordinal == 0);
+
+    // A field rename changes the detector revision even if all keys and widths stay fixed.
+    catalog.idSpecs.at("pixel") = "cell:12,module:52";
+    CHECK(detectorRevision(toNhb(withDetectorCatalog(handle, catalog))) != detectorRevision(raw));
+    // As with alignment, metadata alone cannot keep an empty catalog alive.
+    catalog.elements.clear();
+    CHECK(toNhb(withDetectorCatalog(tagged, catalog)) == toNhb(handle));
+}
+
 TEST_CASE("NHB detector annotations reject invalid scales and keys at the SDK boundary",
           "[ir][elements][serialization]") {
     using namespace nodehammer;
@@ -155,11 +220,29 @@ TEST_CASE("NHB detector annotations reject invalid scales and keys at the SDK bo
     SECTION("empty readout") { catalog.elements.front().readout.clear(); }
     SECTION("ordinal at occurrence count") { catalog.elements.front().ordinal = 3; }
     SECTION("ambiguous ID") { catalog.elements.push_back({"p", 8, 2}); }
+    SECTION("unknown readout in ID specification") { catalog.idSpecs["other"] = "channel:8"; }
+    SECTION("invalid ID specification") { catalog.idSpecs["p"] = "chip:1,module:64"; }
     SECTION("zero scale") { catalog.worldUnitsPerMillimeter = 0.; }
     SECTION("nonfinite scale") {
         catalog.worldUnitsPerMillimeter = std::numeric_limits<double>::quiet_NaN();
     }
     CHECK_THROWS_AS(withDetectorCatalog(handle, catalog), Error);
+}
+
+TEST_CASE("NHS9 rejects a malformed ID specification in a structurally valid catalog",
+          "[ir][elements][serialization]") {
+    using namespace nodehammer;
+    auto scene = repeated(2);
+    auto &detector = scene->detector.emplace();
+    detector.readouts["pad"] = {{8, 1}};
+    detector.idSpecs["pad"] = "channel:64";
+    auto bytes = sceneToBytes(*scene);
+    const auto *root = shared_fbs::GetSharedGeometry(bytes.data());
+    auto *spec = const_cast<flatbuffers::String *>(root->detector()->readouts()->Get(0)->id_spec());
+    REQUIRE(spec);
+    REQUIRE(spec->str() == "channel:64");
+    spec->Mutate(spec->size() - 1, '5');
+    CHECK_THROWS_AS(fromNhb(bytes), Error);
 }
 
 TEST_CASE("NHS9 checks malformed ordinal gaps at the full uint64 boundary",

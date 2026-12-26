@@ -74,11 +74,32 @@ TEST_CASE("Detector inspector shows all readout aliases for only the selected pl
     CHECK(has(details, "Y", "0.2 mm"));
     CHECK(has(details, "Z", "72 mm"));
     CHECK(has(details, "Element", "ACTS[1152921779484754177]"));
-    CHECK(has(details, "ACTS", "Volume 16, layer 4, sensitive 1, extra 1"));
+    // No implicit layout, even for an old file with this readout name.
+    CHECK_FALSE(std::ranges::any_of(details.fields,
+                                    [](const auto &field) { return field.first == "ACTS"; }));
     CHECK(has(details, "Element", "Pixel[0]"));
     CHECK(has(details, "Element", "Pixel[18446744073709551615]"));
     CHECK_FALSE(has(details, "Element", "Pixel[7]"));
     CHECK(has(inspectDetector(source, nodes.at({2}), 1), "Element", "Pixel[7]"));
+}
+
+TEST_CASE("Detector inspector decodes only the selected readout's declared ID fields") {
+    auto source = twoSensors(BoxShape{1., 2., 0.1});
+    auto &catalog = source.detector.emplace();
+    constexpr std::uint64_t id = 2089670364539128576ULL;
+    catalog.readouts["tracker.A"] = {{id, 1}};
+    catalog.idSpecs["tracker.A"] = "extra:8,sensitive:20,approach:8,layer:12,boundary:8,volume:8";
+    catalog.readouts["local"] = {{id, 1}, {id + 1, 1}};
+    catalog.idSpecs["local"] = "pad number:8, plane-ID:12";
+    catalog.readouts["raw"] = {{id, 1}};
+    const tessellation::OccurrenceNodes nodes{source};
+    const auto details = inspectDetector(source, nodes.at({2}), 1);
+    CHECK(has(details, "Element", "tracker.A[2089670364539128576]"));
+    CHECK(has(details, "tracker.A",
+              "volume 29, boundary 0, layer 2, approach 0, sensitive 1035, extra 0"));
+    CHECK(has(details, "local", "plane-ID 1035, pad number 0"));
+    CHECK(has(details, "local", "plane-ID 1035, pad number 1"));
+    CHECK(has(details, "Element", "raw[2089670364539128576]"));
 }
 
 TEST_CASE("Detector inspector bounds an extrusion across all scaled and shifted sections") {

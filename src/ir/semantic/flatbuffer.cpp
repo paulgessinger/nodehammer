@@ -743,7 +743,11 @@ flatbuffers::Offset<fbs::DetectorCatalog> encodeDetector(flatbuffers::FlatBuffer
         const auto readout = builder.CreateString(name);
         const auto deltas = builder.CreateVector(ids);
         const auto offsets = builder.CreateVector(gaps);
-        groups.push_back(fbs::CreateElementReadout(builder, readout, deltas, offsets));
+        flatbuffers::Offset<flatbuffers::String> spec;
+        if (const auto it = detector.idSpecs.find(name); it != detector.idSpecs.end()) {
+            spec = builder.CreateString(it->second);
+        }
+        groups.push_back(fbs::CreateElementReadout(builder, readout, deltas, offsets, spec));
     }
     const auto alignment = builder.CreateString(detector.alignment);
     const auto readouts = builder.CreateVector(groups);
@@ -778,9 +782,10 @@ DetectorAnnotations decodeDetector(const fbs::DetectorCatalog &source, std::size
         const auto *ids = group->id_deltas();
         const auto *raw = group->ordinal_gaps();
         // FlatBuffers can refer to the same storage repeatedly. Cap decoded
-        // columns by file size before allocating or copying readout names.
-        const auto size =
-            uint64_t(ids->size()) * sizeof(uint64_t) + raw->size() + group->name()->size();
+        // columns and strings by file size before allocating or copying them.
+        const auto *spec = group->id_spec();
+        const auto size = uint64_t(ids->size()) * sizeof(uint64_t) + raw->size() +
+                          group->name()->size() + (spec ? spec->size() : 0);
         if (size > budget || raw->size() < ids->size()) {
             throw std::runtime_error("NHS9: invalid detector column lengths");
         }
@@ -788,6 +793,9 @@ DetectorAnnotations decodeDetector(const fbs::DetectorCatalog &source, std::size
         auto [it, inserted] = detector.readouts.try_emplace(group->name()->str());
         if (!inserted) {
             throw std::runtime_error("NHS9: duplicate detector readout");
+        }
+        if (spec) {
+            detector.idSpecs.emplace(it->first, spec->str());
         }
         auto &entries = it->second;
         entries.reserve(ids->size());
