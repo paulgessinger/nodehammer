@@ -7,62 +7,9 @@
 #include <format>
 #include <limits>
 #include <optional>
-#include <set>
 #include <utility>
 
 namespace nodehammer::viewer {
-namespace {
-
-// Only a selected parent needs its links followed. A link never makes a
-// filtered child visible. Unresolved subset markers have no source row.
-using Rows = std::set<std::pair<std::size_t, std::size_t>>;
-Rows selectedRows(const EventRenderData &data) {
-    Rows rows;
-    if (!data.selection) {
-        return rows;
-    }
-    const auto [index, row] = *data.selection;
-    const auto &parent = data.layers.at(index);
-    rows.emplace(index, row);
-    const auto add = [&](EventKind kind, const auto &ref) {
-        if (ref.unresolvedCollectionId) {
-            return;
-        }
-        for (std::size_t i = 0; i < data.layers.size(); ++i) {
-            const auto &layer = data.layers[i];
-            if (layer.kind == kind && layer.name == ref.collection && ref.row < layer.rows) {
-                rows.emplace(i, ref.row);
-                break;
-            }
-        }
-    };
-    const auto &event = detail::EventAccess::get(data.source);
-    if (parent.kind == EventKind::Track) {
-        const auto &track = event.tracks.at(parent.collection).rows.at(row);
-        if (track.hits) {
-            for (const auto &ref : *track.hits) {
-                add(EventKind::Hit, ref);
-            }
-        }
-        if (track.states) {
-            for (const auto &state : *track.states) {
-                if (state.hit) {
-                    add(EventKind::Hit, *state.hit);
-                }
-            }
-        }
-    } else if (parent.kind == EventKind::Cluster) {
-        const auto &cluster = event.caloClusters.at(parent.collection).rows.at(row);
-        if (cluster.hits) {
-            for (const auto &ref : *cluster.hits) {
-                add(EventKind::Cell, ref);
-            }
-        }
-    }
-    return rows;
-}
-
-} // namespace
 
 std::optional<float> eventDetectorScale(const EventScene &event, const ir::semantic::Scene &scene) {
     if (event.valid() && scene.detector && !scene.detector->revision.empty() &&
@@ -202,11 +149,15 @@ std::vector<OutlineInstance> EventOutlines::visible(const EventRenderData &data)
     if (targets_.empty()) {
         return result;
     }
-    const auto selected = selectedRows(data);
+    const auto selected = selectedEventRows(data, true);
     for (const auto &target : targets_) {
         auto instance = target.instance;
         bool shown = false;
         for (const auto &row : target.contributors) {
+            if (data.rowVisibility(row.layer) == EventVisibility::Selected &&
+                !selected.contains({row.layer, row.row})) {
+                continue;
+            }
             if (eventRowVisible(data, row)) {
                 shown = true;
                 if (selected.empty() || selected.contains({row.layer, row.row})) {

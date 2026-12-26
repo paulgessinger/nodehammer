@@ -259,11 +259,50 @@ Click empty space or **Clear selection** to deselect. Hiding the selected
 collection, filtering out the row or changing events also clears selection.
 Dragging to orbit keeps the selection.
 
+## Hits and tracks
+
+Open **Events → Hits and tracks**. To study one candidate, click its line
+or select its collection row, enable **Isolate selected track** and set
+**Hits** to **Selected only**. This follows both direct track links and
+state-to-hit links. You can still select another candidate from the list.
+Clear the selection to restore the other tracks.
+
+- **Hits** can show all hits, only linked hits or the inspected hit, or no
+  hits. Collection visibility still applies. **Sensor outlines** is separate.
+- **States** defaults to **Selected track**. Choose **All** to compare
+  estimates or **Hidden** to remove the markers. A track without a drawable
+  path retains its point markers by default so you can pick it.
+- **Size**, **Minimum** and **Opacity** control hits and tracks independently.
+  Point hits start at 2.5 mm diameter with a 3 px minimum. Track lines start
+  at 1 mm with a 1.5 px minimum. Set a minimum to zero for pure world sizing.
+  Explicit hit boxes retain their dimensions.
+- **Track color** uses collection colors, charge sign or logarithmic momentum
+  magnitude. The panel shows the color key. Missing values use the collection
+  color. For Phoenix fits, a nonzero signed inverse momentum gives the sign
+  and, assuming unit charge when unspecified, the momentum magnitude.
+
+The inspector's **Display path** identifies the source of each line.
+The viewer uses the following order and leaves the recording unchanged.
+
+1. Follow a supplied trajectory of at least two points exactly.
+2. With two or more distinct global fitted positions, interpolate in state
+   order with cubic Hermite segments. Momentum or direction gives the tangent.
+   Missing tangents follow the chord. When possible, use fitted states at
+   accepted measurements. **Curve through all states** also includes material
+   crossings, outliers and holes with global estimates. You can always inspect
+   the original states, even when they lie off the displayed curve.
+3. For an isolated global initial estimate, **Fallback Bz** specifies an
+   approximate uniform axial field in tesla. The default is +2 T. A bend
+   requires charge and vector momentum. Neutral particles and zero-field
+   estimates follow a straight line given a direction. The preview stops
+   at 1,800 mm radius, 3,600 mm in either z direction, or one turn, whichever
+   comes first. This approximation omits material effects and field variation.
+
+Hit links never supply a fitted position. A local helix pivot or Phoenix
+`dparams` alone cannot place a track in the detector.
+
 ## What the display represents
 
-- Tracks follow supplied trajectory points. Without a path the viewer marks
-  available global positions. It does not extrapolate helices or infer a path
-  from links to measurements.
 - Hits and vertices use their supplied positions or shapes. An element ID
   alone can identify a sensor but provides no hit position.
 - Calorimeter deposits and clusters use display towers. Direction-only data

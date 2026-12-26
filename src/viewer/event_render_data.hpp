@@ -13,6 +13,26 @@ namespace nodehammer::viewer {
 // Canonical solids occupy [-0.5, 0.5] along each local axis. The cylinder
 // and cone run along +Z, with the cone tip at the negative end.
 enum class EventShape { Box, Sphere, Cylinder, Cone };
+enum class EventVisibility { All, Selected, Hidden };
+enum class TrackColor { Collection, Charge, Momentum };
+enum class TrackPathKind;
+
+// Live controls. These require neither a new event nor a GPU re-upload.
+struct EventStyle {
+    EventVisibility hits{EventVisibility::All};
+    EventVisibility states{EventVisibility::Selected};
+    bool isolate_track{};
+    float hit_scale{1.f}, track_scale{1.f};
+    float hit_opacity{1.f}, track_opacity{1.f};
+    float min_hit_pixels{3.f}, min_track_pixels{1.5f};
+    TrackColor track_color{TrackColor::Collection};
+};
+
+struct EventBatchStyle {
+    EventVisibility visibility{EventVisibility::All};
+    float scale{1.f}, min_pixels{}, opacity{1.f};
+};
+
 enum class EventKind {
     Hit,
     Track,
@@ -40,6 +60,13 @@ struct EventInstance {
 struct EventBatch {
     EventShape shape{};
     std::vector<EventInstance> instances;
+    bool state_markers{};
+};
+
+struct TrackDisplay {
+    TrackPathKind path{};
+    float charge_sign{};
+    float log_momentum{}; // log10(p / GeV) clamped to [-1, 2], or -2 when unknown
 };
 
 struct EventLayer {
@@ -54,6 +81,7 @@ struct EventLayer {
     bool has_energy{};
     float energy_cut{}; // minimum absolute energy in GeV
     std::vector<EventBatch> batches;
+    std::vector<TrackDisplay> tracks; // one entry per track row
 };
 
 struct EventSelection {
@@ -68,6 +96,12 @@ struct EventRenderData {
     glm::vec3 min{}, max{};
     std::size_t instance_count{};
     bool has_elements{};
+    EventStyle style{};
+    float field_z{2.f};
+    bool all_states{};
+
+    [[nodiscard]] EventBatchStyle batchStyle(std::size_t layer, const EventBatch &batch) const;
+    [[nodiscard]] EventVisibility rowVisibility(std::size_t layer) const;
 };
 
 // Display policy only. Distances in detector-world mm, energies in GeV.
@@ -75,12 +109,15 @@ struct EventDisplayOptions {
     float world_scale{1.f}; // detector world units per mm (0.1 for DD4hep/TGeo)
     float barrel_radius{1800.f};
     float endcap_z{3600.f};
-    float hit_diameter{22.f};
-    float track_diameter{9.f};
+    float hit_diameter{2.5f};
+    float track_diameter{1.f};
+    float vertex_diameter{39.6f};
     float cell_side{40.f};
     float cluster_side{95.f};
     float length_per_gev{30.f};
     float cell_cut{};
+    float field_z{2.f}; // uniform axial field in tesla, initial-only display paths
+    bool all_states{};
     bool operator==(const EventDisplayOptions &) const = default;
 };
 

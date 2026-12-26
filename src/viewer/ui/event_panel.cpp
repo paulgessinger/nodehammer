@@ -151,6 +151,124 @@ void detailFields(const char *id, const EventFields &fields, float lines) {
     ImGui::EndChild();
 }
 
+template <class Mode> bool modeCombo(const char *label, Mode &mode, const char *choices) {
+    int index = static_cast<int>(mode);
+    if (!ImGui::Combo(label, &index, choices)) {
+        return false;
+    }
+    mode = static_cast<Mode>(index);
+    return true;
+}
+
+void trackPaths(const EventRenderData &data, const UiActions &actions) {
+    const auto applied = data.field_z;
+    bool all_states = data.all_states;
+    const bool changed = ImGui::Checkbox("Curve through all states", &all_states);
+    ImGui::SetItemTooltip(
+        "By default, interpolate fitted states at accepted measurements when possible.\n"
+        "Enable to include material, hole and outlier states in the curve.");
+    // Keep the preview in the panel. Rebuilding the current event on every
+    // slider tick would repeatedly resample and upload all of its tracks.
+    auto *storage = ImGui::GetStateStorage();
+    const auto key = ImGui::GetID("##pending_field");
+    float field = storage->GetFloat(key, applied);
+    ImGui::SetNextItemWidth(-1.f);
+    ImGui::SliderFloat("##field", &field, -20.f, 20.f, "Fallback Bz   %.2f T",
+                       ImGuiSliderFlags_AlwaysClamp);
+    const bool commit =
+        ImGui::IsItemDeactivatedAfterEdit() && std::isfinite(field) && field != applied;
+    storage->SetFloat(key, ImGui::IsItemActive() || commit ? field : applied);
+    ImGui::SetItemTooltip("Uniform field for tracks with only initial parameters.\n"
+                          "Supplied paths and fitted states are unchanged.");
+    if (commit || changed) {
+        actions.event_paths_changed(commit ? field : applied, all_states);
+    }
+}
+
+void hitAndTrackControls(EventRenderData &data, const UiActions &actions) {
+    const auto has = [&](EventKind kind) {
+        return std::ranges::any_of(data.layers, [kind](const auto &l) { return l.kind == kind; });
+    };
+    const bool hits = has(EventKind::Hit);
+    const bool tracks = has(EventKind::Track);
+    if ((!hits && !tracks) || !ImGui::CollapsingHeader("Hits and tracks")) {
+        return;
+    }
+    auto &style = data.style;
+    bool visibility_changed = false;
+    bool style_changed = false;
+    ImGui::PushItemWidth(-ImGui::CalcTextSize("Track color").x -
+                         ImGui::GetStyle().ItemInnerSpacing.x);
+    if (hits) {
+        visibility_changed |= modeCombo("Hits", style.hits, "All\0Selected only\0Hidden\0");
+        ImGui::SetItemTooltip("Selected only shows the inspected hit or hits linked to the "
+                              "selected track.\nHidden collections stay hidden.");
+    }
+    if (tracks) {
+        visibility_changed |= modeCombo("States", style.states, "All\0Selected track\0Hidden\0");
+        ImGui::SetItemTooltip("Show markers at fitted state positions.");
+        visibility_changed |= ImGui::Checkbox("Isolate selected track", &style.isolate_track);
+        ImGui::SetItemTooltip("Select a track in the scene or a collection.\n"
+                              "Clear the selection to see all tracks again.");
+        style_changed |=
+            modeCombo("Track color", style.track_color, "Collection\0Charge\0Momentum\0");
+        ImGui::PushTextWrapPos(0.f);
+        if (style.track_color == TrackColor::Charge) {
+            ImGui::TextDisabled("+ coral, - blue. Neutral and unknown use the collection color.");
+        } else if (style.track_color == TrackColor::Momentum) {
+            ImGui::TextDisabled("|p| in GeV/c (log scale)\n0.1 blue, 1 teal, 10 gold, 100 pink. "
+                                "Unknown uses the collection color.");
+        }
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::PopItemWidth();
+
+    if (ImGui::BeginTable("##sizes", hits && tracks ? 3 : 2)) {
+        ImGui::TableSetupColumn("##labels", ImGuiTableColumnFlags_WidthFixed);
+        if (hits) {
+            ImGui::TableSetupColumn("Hits", ImGuiTableColumnFlags_WidthStretch);
+        }
+        if (tracks) {
+            ImGui::TableSetupColumn("Tracks", ImGuiTableColumnFlags_WidthStretch);
+        }
+        ImGui::TableHeadersRow();
+        const auto slider = [](const char *id, float &value, float min, float max,
+                               const char *format) {
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1.f);
+            return ImGui::SliderFloat(id, &value, min, max, format, ImGuiSliderFlags_AlwaysClamp);
+        };
+        const auto row = [&](const char *label, const char *hint, float &hit, float &track,
+                             float min, float max, const char *format) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(label);
+            ImGui::SetItemTooltip("%s", hint);
+            ImGui::PushID(label);
+            bool changed = hits && slider("##hit", hit, min, max, format);
+            changed |= tracks && slider("##track", track, min, max, format);
+            ImGui::PopID();
+            return changed;
+        };
+        style_changed |= row("Size", "Scale hit diameters and track widths in detector units.",
+                             style.hit_scale, style.track_scale, 0.1f, 5.f, "%.2fx");
+        style_changed |= row("Minimum", "Minimum on-screen size when zoomed out. Zero disables it.",
+                             style.min_hit_pixels, style.min_track_pixels, 0.f, 10.f, "%.1f px");
+        visibility_changed |= row("Opacity", "Zero hides the objects. One makes them opaque.",
+                                  style.hit_opacity, style.track_opacity, 0.f, 1.f, "%.2f");
+        ImGui::EndTable();
+    }
+    if (visibility_changed) {
+        actions.event_visibility_changed();
+    } else if (style_changed) {
+        actions.event_style_changed();
+    }
+    if (tracks) {
+        trackPaths(data, actions);
+    }
+}
+
 void trackStateDetails(EventView &view, const UiActions &actions) {
     const ImU64 first = 0, last = view.track_state->count - 1;
     const ImU64 original = view.track_state->index;
@@ -188,7 +306,7 @@ void trackStateDetails(EventView &view, const UiActions &actions) {
         }
         ImGui::EndDisabled();
         if (!visible && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("Show the hit collection to select this hit.");
+            ImGui::SetTooltip("Enable hits and their collection to select this hit.");
         }
     }
 }
@@ -432,6 +550,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
         ImGui::TreePop();
     }
     ImGui::TextDisabled("%u draws   %u instances", ctx.event_draws, ctx.event_instances);
+    hitAndTrackControls(view.current, actions);
     selectionDetails(view, actions);
     ImGui::SeparatorText("Collections");
     if (!view.current.instance_count && !view.visible_outlines) {

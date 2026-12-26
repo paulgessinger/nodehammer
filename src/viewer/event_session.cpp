@@ -69,6 +69,16 @@ void EventSession::select(std::size_t index, const EventDisplayOptions &options,
     }
 }
 
+void EventSession::rebuild(const EventDisplayOptions &options, const Upload &upload) {
+    auto data = prepareEvent(view.current.source, options);
+    view.applyStyles(data);
+    data.selection = view.current.selection;
+    auto fields = data.selection ? inspectEvent(data, *data.selection) : EventFields{};
+    upload(data);
+    view.current = std::move(data);
+    view.fields = std::move(fields);
+}
+
 void EventSession::clear() {
     if (step_) {
         if (!step_->cancel()) {

@@ -29,6 +29,8 @@ class EventSession {
     bool open(std::uint32_t id, EventSource source, std::size_t index,
               const EventDisplayOptions &options, const Upload &upload);
     void select(std::size_t index, const EventDisplayOptions &options, const Upload &upload);
+    /// Change display geometry without a seek, a new step or a selection reset.
+    void rebuild(const EventDisplayOptions &options, const Upload &upload);
     void clear();
     void clearView();
 

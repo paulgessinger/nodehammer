@@ -68,6 +68,7 @@ struct UiActions {
     std::function<void()> next_step, stop_step;
     std::function<void(bool)> pause_events;
     std::function<void(std::string_view, std::optional<double>)> pick_events, resolve_format;
+    std::function<void(float, bool)> event_paths_changed;
     std::function<void()> event_style_changed, event_visibility_changed;
     std::function<void()> clear_event_selection;
     std::function<void(std::string_view, std::string_view, std::optional<double>)> open_events;

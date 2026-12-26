@@ -1,4 +1,5 @@
 #include <viewer/event_inspector.hpp>
+#include <viewer/event_track_path.hpp>
 
 #include "event/event_data.hpp"
 
@@ -457,9 +458,63 @@ template <class F> void visitRow(const EventRenderData &data, EventSelection sel
 
 } // namespace
 
+// Only a selected parent needs its links followed. A link never makes a
+// filtered child visible. Unresolved subset markers have no source row.
+EventRows selectedEventRows(const EventRenderData &data, bool outlines) {
+    EventRows rows;
+    if (!data.selection) {
+        return rows;
+    }
+    const auto [index, row] = *data.selection;
+    const auto &parent = data.layers.at(index);
+    rows.emplace(index, row);
+    // Linked cells matter for outlines only. Avoid walking a cluster's
+    // entire membership on every rendered frame.
+    if (!data.source.valid() || (!outlines && (parent.kind != EventKind::Track ||
+                                               data.style.hits != EventVisibility::Selected))) {
+        return rows;
+    }
+    const auto add = [&](EventKind kind, const auto &ref) {
+        if (ref.unresolvedCollectionId) {
+            return;
+        }
+        for (std::size_t i = 0; i < data.layers.size(); ++i) {
+            const auto &layer = data.layers[i];
+            if (layer.kind == kind && layer.name == ref.collection && ref.row < layer.rows) {
+                rows.emplace(i, ref.row);
+                break;
+            }
+        }
+    };
+    const auto &event = detail::EventAccess::get(data.source);
+    if (parent.kind == EventKind::Track) {
+        const auto &track = event.tracks.at(parent.collection).rows.at(row);
+        if (track.hits) {
+            for (const auto &ref : *track.hits) {
+                add(EventKind::Hit, ref);
+            }
+        }
+        if (track.states) {
+            for (const auto &state : *track.states) {
+                if (state.hit) {
+                    add(EventKind::Hit, *state.hit);
+                }
+            }
+        }
+    } else if (parent.kind == EventKind::Cluster) {
+        const auto &cluster = event.caloClusters.at(parent.collection).rows.at(row);
+        if (cluster.hits) {
+            for (const auto &ref : *cluster.hits) {
+                add(EventKind::Cell, ref);
+            }
+        }
+    }
+    return rows;
+}
+
 bool eventRowVisible(const EventRenderData &data, EventSelection selection) {
     const auto *layer = selectedLayer(data, selection);
-    if (!layer || !layer->visible) {
+    if (!layer || data.rowVisibility(selection.layer) == EventVisibility::Hidden) {
         return false;
     }
     if (!layer->has_energy || layer->energy_cut <= 0.f) {
@@ -486,6 +541,26 @@ std::string eventRowLabel(const EventRenderData &data, EventSelection selection)
 
 EventFields inspectEvent(const EventRenderData &data, EventSelection selection) {
     Inspector inspector;
+    const auto *layer = selectedLayer(data, selection);
+    if (layer && layer->kind == EventKind::Track && selection.row < layer->tracks.size()) {
+        switch (layer->tracks.at(selection.row).path) {
+        case TrackPathKind::Supplied:
+            inspector.fields.emplace_back("Display path", "Supplied trajectory");
+            break;
+        case TrackPathKind::Measurements:
+            inspector.fields.emplace_back("Display path", "Fitted states at measurements");
+            break;
+        case TrackPathKind::Interpolated:
+            inspector.fields.emplace_back("Display path", "Interpolated between states");
+            break;
+        case TrackPathKind::Extrapolated:
+            inspector.fields.emplace_back(
+                "Display path", std::format("Approximate, uniform Bz = {:.4g} T", data.field_z));
+            break;
+        case TrackPathKind::None:
+            break;
+        }
+    }
     visitRow(data, selection, [&](const auto &row) {
         inspector.read(row);
         for (const auto &[name, value] : row.attributes) {

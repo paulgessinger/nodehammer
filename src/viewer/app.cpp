@@ -456,6 +456,12 @@ struct App::Impl {
     }
 
     void onInit();
+    EventDisplayOptions eventOptions(float scale) const {
+        return {.world_scale = scale,
+                .cell_cut = cfg.event_cut,
+                .field_z = events.current.field_z,
+                .all_states = events.current.all_states};
+    }
     void openEvents(EventSource source, std::size_t index = 0);
     void readEvents(std::uint32_t request, std::string_view json, std::string_view format,
                     std::optional<double> scale);
@@ -981,16 +987,11 @@ void App::Impl::prepareOutlines() {
             // Geometry and event downloads may complete in either order. The
             // existing immutable event is sufficient to rebuild its instances.
             try {
-                auto data = prepareEvent(events.current.source,
-                                         {.world_scale = *scale, .cell_cut = cfg.event_cut});
-                events.applyStyles(data);
-                data.selection = events.current.selection;
-                event_renderer.upload(data);
-                events.current = std::move(data);
+                event_session.rebuild(eventOptions(*scale),
+                                      [this](const auto &data) { event_renderer.upload(data); });
                 cfg.event_world_scale = *scale;
                 if (cfg.connection) {
-                    cfg.connection->setEventOptions(
-                        {.world_scale = *scale, .cell_cut = cfg.event_cut});
+                    cfg.connection->setEventOptions(eventOptions(*scale));
                 }
             } catch (const std::exception &error) {
                 outlineError(error.what());
@@ -1085,8 +1086,7 @@ void App::Impl::eventError(const std::string &message) {
 void App::Impl::openEvents(EventSource source, std::size_t index) {
     try {
         if (event_session.open(event_session.request(), std::move(source), index,
-                               {.world_scale = cfg.event_world_scale, .cell_cut = cfg.event_cut},
-                               [this](const auto &data) {
+                               eventOptions(cfg.event_world_scale), [this](const auto &data) {
                                    if (initialized) {
                                        event_renderer.upload(data);
                                    }
@@ -1163,7 +1163,7 @@ void App::Impl::selectEvent(std::size_t index, float scale) {
             fetchRecord(events.source.browser, index);
             return;
         }
-        event_session.select(index, {.world_scale = scale, .cell_cut = cfg.event_cut},
+        event_session.select(index, eventOptions(scale),
                              [this](const auto &data) { event_renderer.upload(data); });
         event_click_armed = false;
         const bool reframe = !scene_uploaded && (!camera_framed || cfg.event_world_scale != scale);
@@ -1172,7 +1172,7 @@ void App::Impl::selectEvent(std::size_t index, float scale) {
         }
         cfg.event_world_scale = scale;
         if (cfg.connection) {
-            cfg.connection->setEventOptions({.world_scale = scale, .cell_cut = cfg.event_cut});
+            cfg.connection->setEventOptions(eventOptions(scale));
         }
         prepareOutlines();
         if (reframe) {
@@ -2071,8 +2071,12 @@ void App::Impl::render() {
         std::string render_error;
         if (events.current.instance_count && quality.debug_view != DebugView::Overdraw) {
             try {
-                event_renderer.render(events.current, camera, view_proj, scene_rt.color_format,
-                                      cfg);
+                const float height =
+                    exporting_frame
+                        ? static_cast<float>(exporter_.internalHeight() / exporter_.supersample())
+                        : ImGui::GetIO().DisplaySize.y;
+                event_renderer.render(events.current, camera, view_proj, scene_rt.color_format, cfg,
+                                      height);
             } catch (const std::exception &error) {
                 render_error = error.what();
             }
@@ -2429,10 +2433,8 @@ void App::Impl::processCommands() {
                 notifications.error(begin->step->error());
             }
         } else if (auto *show = std::get_if<commands::ShowEvent>(&command)) {
-            if (event_session.show(
-                    std::move(*show),
-                    {.world_scale = cfg.event_world_scale, .cell_cut = cfg.event_cut},
-                    [this](const auto &data) { event_renderer.upload(data); })) {
+            if (event_session.show(std::move(*show), eventOptions(cfg.event_world_scale),
+                                   [this](const auto &data) { event_renderer.upload(data); })) {
                 eventInstalled();
             }
         }
@@ -3356,6 +3358,22 @@ void App::Impl::onFrame() {
     ui_actions.demo_events = [this]() { openEvents(demoEvents()); };
     ui_actions.clear_events = [this]() { clearEvents(); };
     ui_actions.frame_event = [this]() { frameEvent(); };
+    ui_actions.event_paths_changed = [this](float field, bool all_states) {
+        try {
+            // Reuse the resident snapshot even during a pending seek or live step.
+            auto options = eventOptions(cfg.event_world_scale);
+            options.field_z = field;
+            options.all_states = all_states;
+            event_session.rebuild(options,
+                                  [this](const auto &data) { event_renderer.upload(data); });
+            if (cfg.connection) {
+                cfg.connection->setEventOptions(options);
+            }
+            ++scene_revision_;
+        } catch (const std::exception &error) {
+            notifications.error(error.what());
+        }
+    };
     ui_actions.event_style_changed = [this]() { ++scene_revision_; };
     ui_actions.event_visibility_changed = [this]() {
         events.clearHiddenSelection();
@@ -3720,8 +3738,7 @@ void App::setEvents(EventSource source) {
     auto &session = impl_->event_session;
     // The GPU starts in onInit(), after the initial event has been prepared.
     session.open(session.request(), std::move(source), index,
-                 {.world_scale = cfg.event_world_scale, .cell_cut = cfg.event_cut},
-                 [](const auto &) {});
+                 impl_->eventOptions(cfg.event_world_scale), [](const auto &) {});
     impl_->ui_state.show_events = impl_->ui_state.focus_events = true;
 }
 

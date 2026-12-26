@@ -94,19 +94,13 @@ EventRenderData EventView::prepare(std::size_t next, const EventDisplayOptions &
 
 EventRenderData EventView::prepare(const EventSource &candidate, std::size_t next,
                                    const EventDisplayOptions &options) {
-    auto display = options;
-    const auto event = candidate.read(next);
-    if (candidate.detector && event.key() == "demo/sensors") {
-        // The full-detector demo markers are bigger than a pixel module.
-        display.hit_diameter = 3.5f;
-        display.track_diameter = 0.9f;
-    }
-    auto result = prepareEvent(event, display);
+    auto result = prepareEvent(candidate.read(next), options);
     applyStyles(result);
     return result;
 }
 
 void EventView::applyStyles(EventRenderData &result) {
+    result.style = current.style;
     // Keep only presentation settings across gaps in collection coverage.
     for (const auto &layer : current.layers) {
         styles_.insert_or_assign({layer.kind, layer.name},
@@ -217,8 +211,8 @@ constexpr std::array kPixels{34., 70., 116., 172.};
 constexpr std::array kStrips{260., 360., 500., 660., 820., 1020.};
 constexpr double kEcal = 1250.;
 
-// This example producer owns the samples and directions. The viewer itself
-// never assumes a magnetic field or fits a curve to the hit positions.
+// This producer supplies samples and directions. Explicit samples take
+// precedence over the viewer's fitted-state and initial-parameter paths.
 struct DemoTrack {
     double phi, dz_ds, signed_radius, shower_energy;
 

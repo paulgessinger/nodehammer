@@ -139,8 +139,11 @@ states in track order with measurement, hole, outlier and material flags.
 The first finite smoothed, filtered or predicted estimate is transformed
 with the event's reconstruction geometry context. Positions are in mm,
 momenta in GeV/c and times in ns. Perigee offsets refer to the track's
-own perigee surface. The viewer shows fitted positions without interpolating
-a path between them.
+own perigee surface. The writer stores the original estimates and links.
+The [viewer](event-viewer.md#hits-and-tracks) draws a smooth path through
+fitted states at accepted measurements when available. Choose **Curve through
+all states** to include passive material crossings, holes and outliers.
+The fallback magnetic field has no effect on a curve between fitted states.
 
 The [sensor exporter](../examples/event_display/acts/geometry.cpp) uses
 nominal sensitive planes with positive thickness and a silicon display

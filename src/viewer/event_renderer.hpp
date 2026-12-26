@@ -29,7 +29,7 @@ class EventRenderer {
     void clear();
     /// Visibility, color, energy thresholds and selection are live.
     void render(const EventRenderData &data, const Camera &camera, const glm::mat4 &view_proj,
-                sg_pixel_format color_format, const Config &cfg);
+                sg_pixel_format color_format, const Config &cfg, float viewport_height);
     /// Release all resources before sg_shutdown.
     void release();
 
@@ -46,15 +46,15 @@ class EventRenderer {
         int first_index{}, index_count{};
     };
     struct Draw {
-        std::size_t layer{};
+        std::size_t layer{}, batch{};
         Mesh mesh;
-        int instance_offset{}, instance_count{};
+        int instance_offset{};
     };
     void ensureMeshes();
-    void ensurePipeline(sg_pixel_format color_format);
+    sg_pipeline ensurePipeline(sg_pixel_format color_format, bool blend);
 
     sg_shader shader_{};
-    sg_pipeline pipeline_{};
+    std::array<sg_pipeline, 2> pipelines_{};
     sg_pixel_format color_format_{SG_PIXELFORMAT_NONE};
     sg_buffer vertices_{}, indices_{}, instances_{};
     std::array<Mesh, 4> meshes_{};
