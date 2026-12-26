@@ -1,5 +1,9 @@
 #include <viewer/app.hpp>
 
+#if defined(SOKOL_METAL)
+#include <sokol/macos_capture.hpp>
+#endif
+
 #include "ao_denoise_pass.hpp"
 #include "ao_pass.hpp"
 #include "ao_render_target.hpp"
@@ -4172,6 +4176,11 @@ int App::run() {
     desc.max_dropped_files = 8;
     desc.max_dropped_file_path_length = 1024;
     impl_->platform_->configureWindowDesc(desc, impl_->cfg, impl_->window_customization);
+#if defined(SOKOL_METAL)
+    if (impl_->startup_screenshot_pending) {
+        platform::watchScreenshotFrames();
+    }
+#endif
     // sapp_run on emscripten registers the main loop and returns (older
     // sokol versions did a stack-unwind, current ones don't). The Impl
     // outlives the unwind anyway because App lives in the static slot()

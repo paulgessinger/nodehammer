@@ -207,6 +207,16 @@ if(NODEHAMMER_WITH_VIEWER AND NOT EMSCRIPTEN)
     nh_add_viewer_usage_test(event_bench_incomplete_detector NH0900
                              viewer --config tracker.toml bench --event-demo -o bench.json)
     nh_add_viewer_usage_test(shot_without_input NH0900 viewer shot -o shot.png)
+
+    # Opt in on machines with a GPU and a window server. A display link that
+    # never delivers its first frame otherwise leaves the CLI waiting forever.
+    option(NODEHAMMER_TEST_VIEWER_SHOT "Run a real native viewer screenshot" OFF)
+    if(NODEHAMMER_TEST_VIEWER_SHOT)
+        add_test(NAME cli_viewer_shot COMMAND ${CMAKE_COMMAND}
+            -DVIEWER=$<TARGET_FILE:nodehammer>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/viewer_shot.cmake)
+        set_tests_properties(cli_viewer_shot PROPERTIES TIMEOUT 30)
+    endif()
     nh_add_viewer_usage_test(bench_without_input NH0900 viewer bench -o bench.json)
     nh_add_viewer_usage_test(missing_project_path NH0901
                              viewer no-such-directory-anywhere open)
