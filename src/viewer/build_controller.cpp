@@ -158,9 +158,9 @@ void BuildController::finishBuild(const AngleCut &cut, const BuildSessionInputs 
                     try {
                         projection_ = CaloProjection::build(*pending_.scene,
                                                             pending_.config->calorimeterVolumes);
-                    } catch (const std::exception &error) {
+                    } catch (const std::exception &projection_error) {
                         std::println(stderr, "viewer: using default calorimeter surfaces: {}",
-                                     error.what());
+                                     projection_error.what());
                     }
                 }
                 resident_ = std::move(pending_);
