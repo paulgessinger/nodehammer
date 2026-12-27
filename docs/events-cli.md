@@ -16,8 +16,9 @@ nodehammer viewer open --event-file run.nhe --event-index 0
 
 Repeat `-i` to append files in order. With the default `--event-format auto`,
 the reader checks each file separately, so a recording can combine input
-formats. An explicit format applies to every file. If any file fails to
-decode, the command reports the path and leaves no partial recording.
+formats. An explicit format applies to every file. Warnings identify the
+input path. If reading or encoding an event fails, the command reports
+the affected file and leaves no partial recording.
 
 - **JiveXML** (`jivexml`) expects one `<Event>` per file. The event key is
   `runNumber/eventNumber`, with `unknown` for each missing number. Repeated

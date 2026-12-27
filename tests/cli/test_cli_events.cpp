@@ -102,6 +102,7 @@ TEST_CASE("events CLI packs JiveXML files in argument order, including repeated 
     INFO(pack.err);
     REQUIRE(pack.code == 0);
     CHECK(pack.mentions("NH1415"));
+    CHECK(pack.mentions(second));
     const EventRecording recording(files.recording);
     REQUIRE(recording.index().size() == 3);
     CHECK(recording.index().at(0).runNumber == "007");
@@ -166,6 +167,16 @@ TEST_CASE("events CLI detects each input independently and never publishes a par
         for (const auto &entry : fs::directory_iterator(files.directory)) {
             CHECK(entry.is_regular_file());
         }
+    }
+    SECTION("An invalid identity fails at encode time and identifies the second input") {
+        const auto bad = (files.directory / "bad.json").string();
+        std::ofstream(bad) << R"({"":{"Hits":{"H":[]}}})";
+        const auto pack =
+            runCaptured({"events", "pack", "-i", files.input, "-i", bad, "-o", files.recording});
+        CHECK(pack.code != 0);
+        CHECK(pack.mentions("NH1411"));
+        CHECK(pack.mentions(bad));
+        CHECK_FALSE(fs::exists(files.recording));
     }
     SECTION("Energy overrides require Phoenix for every input") {
         for (const auto *scale : {"1", "0.001"}) {

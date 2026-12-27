@@ -49,15 +49,13 @@ std::vector<EventScene> readEvents(const fs::path &input, std::string_view forma
     } catch (const std::exception &e) {
         throw Error{codes::kFatalCliFileOpen, e.what(), input.string()};
     }
-    try {
-        auto result = nodehammer::detail::readTextEvents(
-            {reinterpret_cast<const char *>(bytes.data()), bytes.size()}, format, scale);
-        reportOrThrow(result.diags, "events pack");
-        return std::move(result.events);
-    } catch (const Error &) {
-        std::println(stderr, "events pack: failed to decode {}", input.string());
-        throw;
+    auto result = nodehammer::detail::readTextEvents(
+        {reinterpret_cast<const char *>(bytes.data()), bytes.size()}, format, scale);
+    if (!result.diags.empty() && !result.diags.hasErrors()) {
+        std::println(stderr, "events pack: reading {}", input.string());
     }
+    reportOrThrow(result.diags, "events pack");
+    return std::move(result.events);
 }
 
 void listEvents(const EventRecording &recording) {
@@ -118,9 +116,14 @@ void registerCmdEvents(CLI::App &app, const CliOptions &options) {
                     EventRecordingWriter writer(file, !raw->count());
                     std::size_t count = 0;
                     for (const auto &source : input->results()) {
-                        for (const auto &scene : readEvents(source, reader, factor)) {
-                            writer.append(scene);
-                            ++count;
+                        try {
+                            for (const auto &scene : readEvents(source, reader, factor)) {
+                                writer.append(scene);
+                                ++count;
+                            }
+                        } catch (const Error &) {
+                            std::println(stderr, "events pack: failed to pack {}", source);
+                            throw;
                         }
                     }
                     writer.finish();
