@@ -200,6 +200,96 @@ TEST_CASE("Event render data uses back endcap axes and anchors the jet tip") {
     CHECK((cone[3] - cone[2] * 0.5f).x == Approx(10.));
 }
 
+TEST_CASE("Missing ET arrows use a common transverse scale and skip zero vectors") {
+    EventBuilder event{"missing"};
+    auto met = event.missingEnergy("MET");
+    met.add({});
+    met.add({.etx = -30., .ety = 40.});
+    met.add({.etx = 150.});
+    const auto data = prepareEvent(event.finish(), {.world_scale = 0.1f, .barrel_radius = 1000.f});
+    const auto &layer = data.layers.at(0);
+    CHECK(layer.kind == EventKind::MissingEnergy);
+    CHECK(layer.rows == 3);
+    CHECK(layer.drawable_rows == 2);
+    CHECK(data.instance_count == 4);
+    const auto &shafts = layer.batches.at(0);
+    const auto &heads = layer.batches.at(1);
+    CHECK(shafts.shape == EventShape::Cylinder);
+    CHECK(heads.shape == EventShape::Cone);
+    const auto &shaft = shafts.instances.at(0).transform;
+    const auto &head = heads.instances.at(0).transform;
+    CHECK(glm::length(shaft[3] - 0.5f * shaft[2] - glm::vec4{0, 0, 0, 1}) < 1.e-5f);
+    CHECK(glm::length(shaft[3] + 0.5f * shaft[2] - head[3] - 0.5f * head[2]) < 1.e-5f);
+    const auto tip = head[3] - 0.5f * head[2];
+    CHECK(tip.x == Approx(-33.));
+    CHECK(tip.y == Approx(44.));
+    CHECK(tip.z == 0.f);
+    const auto &larger = heads.instances.at(1).transform;
+    CHECK((larger[3] - 0.5f * larger[2]).x == Approx(77.5));
+}
+
+TEST_CASE("Particle arrows mark eta and phi at the nominal barrel and endcaps") {
+    EventBuilder event{"particles"};
+    auto muons = event.muons("M");
+    muons.add({.eta = 1.});
+    muons.add({.phi = 0.});
+    muons.add({.eta = 0., .phi = 0.});
+    event.electrons("E").add({.eta = -std::asinh(3.), .phi = 0., .pt = 20.});
+    event.photons("P").add({.energy = 500., .eta = std::asinh(3.), .phi = std::acos(0.)});
+    const auto data = prepareEvent(
+        event.finish(), {.world_scale = 0.1f, .barrel_radius = 1000.f, .endcap_z = 2000.f});
+    REQUIRE(data.layers.size() == 3);
+    CHECK(data.instance_count == 6);
+    CHECK(eventRowVisible(data, {0, 0}));
+    CHECK(eventRowLabel(data, {0, 2}) == "[2]  eta 0, phi 0");
+    const auto tip = [&](std::size_t index, std::size_t row) {
+        const auto &layer = data.layers.at(index);
+        CHECK_FALSE(layer.inspect_only);
+        CHECK_FALSE(layer.has_energy);
+        CHECK(layer.drawable_rows == 1);
+        const auto &shaft = layer.batches.at(0).instances.at(0);
+        const auto &head = layer.batches.at(1).instances.at(0);
+        CHECK(shaft.row == row);
+        CHECK(head.row == row);
+        const auto start = shaft.transform[3] - 0.5f * shaft.transform[2];
+        const auto end = head.transform[3] - 0.5f * head.transform[2];
+        CHECK(glm::length(end - start) == Approx(20.));
+        return end;
+    };
+    CHECK(tip(0, 2).x == Approx(100.));
+    const auto electron = tip(1, 0);
+    CHECK(electron.x == Approx(200. / 3.));
+    CHECK(electron.z == Approx(-200.));
+    const auto photon = tip(2, 0);
+    CHECK(photon.y == Approx(200. / 3.));
+    CHECK(photon.z == Approx(200.));
+    CHECK(data.layers.at(0).color != data.layers.at(1).color);
+    CHECK(data.layers.at(1).color != data.layers.at(2).color);
+    CHECK(data.layers.at(0).color != data.layers.at(2).color);
+}
+
+TEST_CASE("Hidden endcap arrows do not widen the frame around visible hits") {
+    EventBuilder event{"forward"};
+    event.hits("pixel").add({.position = Vec3{0., 0., 15.}});
+    auto muons = event.muons("forward muons");
+    muons.add({.eta = 1000., .phi = 0.});
+    muons.add({.eta = -1000., .phi = 1.});
+    auto data = prepareEvent(event.finish(), {.endcap_z = 3000.f, .hit_diameter = 2.f});
+    const auto full = data.visibleLayerBounds();
+    REQUIRE(full);
+    CHECK(full->min.z == Approx(-3000.));
+    CHECK(full->max.z == Approx(3000.));
+    data.layers.at(1).visible = false;
+    const auto hits = data.visibleLayerBounds();
+    REQUIRE(hits);
+    CHECK(hits->min.z == Approx(14.));
+    CHECK(hits->max.z == Approx(16.));
+    CHECK(data.min == full->min);
+    CHECK(data.max == full->max);
+    data.layers.at(0).visible = false;
+    CHECK_FALSE(data.visibleLayerBounds());
+}
+
 TEST_CASE("Event render data rejects invalid scales and never contaminates bounds") {
     CHECK_THROWS(prepareEvent({}));
     EventBuilder event{"bounds"};

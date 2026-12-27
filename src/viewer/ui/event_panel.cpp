@@ -520,8 +520,15 @@ void layerControls(EventRenderData &data, std::size_t index, const UiActions &ac
         ImGui::SetScrollHereY(0.25f);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s\n%zu rows, %zu drawable", layer.name.c_str(), layer.rows,
-                          layer.drawable_rows);
+        const char *description = "";
+        if (layer.kind == EventKind::MissingEnergy) {
+            description = "\nTransverse arrows show nonzero missing ET on a nonlinear scale.";
+        } else if (layer.kind == EventKind::Muon || layer.kind == EventKind::Electron ||
+                   layer.kind == EventKind::Photon) {
+            description = "\nFixed-size arrows show direction only. Both eta and phi are required.";
+        }
+        ImGui::SetTooltip("%s\n%zu rows, %zu drawable%s", layer.name.c_str(), layer.rows,
+                          layer.drawable_rows, description);
     }
     if (layer.inspect_only) {
         ImGui::TextDisabled("%s  %zu rows, inspect only", eventKindName(layer.kind), layer.rows);

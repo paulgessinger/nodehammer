@@ -67,6 +67,28 @@ TEST_CASE("event picking keeps row identity across missing geometry and energy c
     CHECK((scene.pick() == EventSelection{0, 1}));
 }
 
+TEST_CASE("Both parts of a direction arrow pick the same visible source row",
+          "[viewer][event_pick]") {
+    nodehammer::EventBuilder builder{"arrows"};
+    auto met = builder.missingEnergy("MET");
+    met.add({});
+    met.add({.etx = 50.});
+    builder.photons("P").add({.eta = 0., .phi = 0.});
+    PickScene scene;
+    scene.event = prepareEvent(builder.finish(), {.world_scale = 0.1f, .barrel_radius = 1000.f});
+    scene.camera.distance = 500.f;
+    for (const float x : {20.f, 51.f}) {
+        scene.camera.target.x = x;
+        CHECK((scene.pick() == EventSelection{0, 1}));
+    }
+    scene.event.layers.at(0).visible = false;
+    CHECK_FALSE(scene.pick());
+    for (const float x : {85.f, 96.f}) {
+        scene.camera.target.x = x;
+        CHECK((scene.pick() == EventSelection{1, 0}));
+    }
+}
+
 TEST_CASE("event picking follows the capped outward tower in detector world units",
           "[viewer][event_pick]") {
     nodehammer::EventBuilder event{"calo"};

@@ -88,13 +88,18 @@ struct TrackDisplay {
     float log_momentum{}; // log10(p / GeV) clamped to [-1, 2], or -2 when unknown
 };
 
+struct EventBounds {
+    glm::vec3 min{}, max{};
+};
+
 struct EventLayer {
     EventKind kind{};
     std::string name;
     std::size_t collection{}; // index within this kind in the source event
     std::size_t rows{};
     std::size_t drawable_rows{};
-    bool inspect_only{}; // typed collection without a drawing layer
+    bool inspect_only{};  // source-only collection or arrow collection with no drawable rows
+    EventBounds bounds{}; // valid once the layer has at least one instance
     bool visible{true};
     glm::vec3 color{1.f};
     bool has_energy{};
@@ -128,6 +133,8 @@ struct EventRenderData {
 
     [[nodiscard]] EventBatchStyle batchStyle(std::size_t layer, const EventBatch &batch) const;
     [[nodiscard]] EventVisibility rowVisibility(std::size_t layer) const;
+    // Frame enabled layers. Keep the full event bounds for depth clipping.
+    [[nodiscard]] std::optional<EventBounds> visibleLayerBounds() const;
 };
 
 // Display policy only. Distances in detector-world mm, energies in GeV.

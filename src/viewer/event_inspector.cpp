@@ -147,6 +147,11 @@ template <class T> std::string summary(const T &row) {
             return std::format("pT {:.4g} GeV/c", *row.pt);
         }
     }
+    if constexpr (std::is_same_v<T, EventParticle>) {
+        if (row.eta && row.phi) {
+            return std::format("eta {:.4g}, phi {:.4g}", *row.eta, *row.phi);
+        }
+    }
     return {};
 }
 
@@ -311,9 +316,18 @@ struct Inspector {
     void read(const EventMissingEnergy &row) {
         number("ET x", row.etx, " GeV");
         number("ET y", row.ety, " GeV");
+        const double magnitude = std::hypot(row.etx, row.ety);
+        number("Missing ET", magnitude, " GeV");
+        if (magnitude > 0.) {
+            fields.emplace_back("Display", "Transverse vector from the origin");
+            number("Phi", std::atan2(row.ety, row.etx), " rad");
+        }
     }
 
     void read(const EventParticle &row) {
+        if (row.eta && row.phi) {
+            fields.emplace_back("Display", "Direction only, on the nominal detector surface");
+        }
         number("Energy", row.energy, " GeV");
         number("Transverse momentum", row.pt, " GeV/c");
         number("Eta", row.eta);
@@ -522,7 +536,10 @@ EventRows selectedEventRows(const EventRenderData &data, bool include_links) {
 
 bool eventRowVisible(const EventRenderData &data, EventSelection selection) {
     const auto *layer = selectedLayer(data, selection);
-    if (!layer || data.rowVisibility(selection.layer) == EventVisibility::Hidden) {
+    // A previous event may have hidden this collection while it had geometry.
+    // An inspect-only layer has no visibility toggle to restore its rows.
+    if (!layer ||
+        (!layer->inspect_only && data.rowVisibility(selection.layer) == EventVisibility::Hidden)) {
         return false;
     }
     if (!layer->has_energy || layer->energy_cut <= 0.f) {

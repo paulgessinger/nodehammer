@@ -259,8 +259,8 @@ nodehammer viewer open --event-file atlas.json --event-energy-scale 0.001 \
 nodehammer viewer open --event-file events.json --event-format edm4hep
 ```
 
-Without an event key the viewer opens the first event. Each collection has
-visibility and colour controls. Cell and cluster thresholds apply to the
+Without an event key the viewer opens the first event. Each drawable collection
+has visibility and colour controls. Cell and cluster thresholds apply to the
 absolute energy in GeV. Negative deposits are blue. The command-line cut
 initializes the cell thresholds. The counts show how many source rows have
 display geometry before filtering. Changing events preserves controls for
@@ -400,10 +400,12 @@ every step. The two modes cannot run concurrently in one viewer.
 
 Expand a collection in **Events** to browse the original rows. Scroll the
 list inside a large collection to reach later rows. Dimmed rows are hidden by
-visibility or energy controls. **Inspect only** marks collections with no
-drawing layer. Select a row to inspect its source values.
+visibility or energy controls. **Inspect only** marks source-only collections
+and arrow collections with no drawable rows. Select a row to inspect its
+source values. Hide a collection and use **Frame event** to fit the remaining
+layers in view.
 
-You can also click a track, hit, vertex, cell, cluster or jet in the scene.
+You can also click a track, hit, vertex, cell, cluster, jet or arrow in the scene.
 The tree opens the corresponding collection. The viewer highlights the
 whole source row in white, including every segment of a selected track.
 **Events** shows the collection name, zero-based row and original values in
@@ -468,6 +470,37 @@ The viewer uses the following order and leaves the recording unchanged.
 Hit links never supply a fitted position. A local helix pivot or Phoenix
 `dparams` alone cannot place a track in the detector.
 
+## Missing transverse energy and particle directions
+
+Look along Z to see the magenta missing transverse energy (MET) arrow.
+It starts at the origin and points along `(etx, ety)` in the XY plane.
+Click the shaft or tip to inspect the components, magnitude and azimuth.
+The length uses the same nonlinear scale across events. For a magnitude
+`E` in GeV the arrow spans `0.1 + 0.9 × E / (E + 50)` of the nominal
+barrel radius. This keeps small vectors visible and puts 50 GeV at 55%
+of the radius. A zero vector has no direction and stays in the list.
+
+Short arrows mark muons in green, electrons in blue and photons in yellow
+by default. Their tips lie on the nominal barrel or endcap in the supplied
+`(eta, phi)` direction. These fixed-length markers convey direction only.
+They give no information about the particle's path, position or energy.
+Rows missing either angle remain available in the event tree. If no row
+in a collection can be drawn, the collection shows **Inspect only**.
+
+Try this example with **Phoenix (GeV)**. The second muon has only a
+transverse momentum, so only the first muon has an arrow.
+
+```json
+{
+  "example": {
+    "MissingEnergy": {"MET": [{"etx": -30, "ety": 40}]},
+    "Muons": {"M": [{"eta": 0.2, "phi": 0}, {"pt": 8}]},
+    "Electrons": {"E": [{"eta": -1.7, "phi": -1.5}]},
+    "Photons": {"P": [{"eta": 0, "phi": 3.14}]}
+  }
+}
+```
+
 ## What the display represents
 
 - Hits and vertices use their supplied positions or shapes. An element ID
@@ -475,9 +508,8 @@ Hit links never supply a fitted position. A local helix pivot or Phoenix
 - Calorimeter deposits and clusters use display towers. Direction-only data
   uses a nominal barrel and endcap envelope. Irregular cells use bounding
   boxes. Jets use cones. These approximations are for visual inspection.
-- Muons, electrons, photons, missing energy and particle collections have
-  no drawing layer yet. Their data stays in the event, as do rows without
-  drawable coordinates.
+- Calorimeter contributions, generic reconstructed particles and Monte
+  Carlo particles are available for inspection in the event tree.
 - **Import notes** shows the first 100 diagnostics for the file. The
   EDM4hep reader groups repeated missing links by collection and relation.
 

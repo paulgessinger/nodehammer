@@ -359,10 +359,10 @@ TEST_CASE("Event tree labels identify source rows independent of display geometr
     CHECK(eventRowLabel({}, {0, 0}).empty());
 }
 
-TEST_CASE("Event tree exposes typed source collections without generating display geometry") {
+TEST_CASE("Event tree keeps source rows inspectable when no geometry can be drawn") {
     EventBuilder event{"source"};
     event.caloContributions("C").add({.energy = 5.});
-    event.missingEnergy("MET").add({.etx = 1., .ety = -2.});
+    event.missingEnergy("MET").add({});
     event.muons("M").add({.pt = 3.});
     event.electrons("E").add({.energy = 4.});
     event.photons("P").add({.energy = 5.});
@@ -384,4 +384,20 @@ TEST_CASE("Event tree exposes typed source collections without generating displa
         REQUIRE_FALSE(view.fields.empty());
     }
     CHECK(view.fields.front().second == "1000020040");
+}
+
+TEST_CASE("An inspect-only event keeps the hidden style for the next drawable collection") {
+    EventView view;
+    view.source = loadEvents(R"({"one":{"Muons":{"M":[{"eta":0,"phi":0}]}},
+                                 "two":{"Muons":{"M":[{"pt":3}]}}})",
+                             "phoenix");
+    view.current = view.prepare(0, {});
+    REQUIRE_FALSE(view.current.layers.at(0).inspect_only);
+    view.current.layers.at(0).visible = false;
+    CHECK_FALSE(eventRowVisible(view.current, {0, 0}));
+    view.current = view.prepare(1, {});
+    REQUIRE(view.current.layers.at(0).inspect_only);
+    CHECK(eventRowVisible(view.current, {0, 0}));
+    view.current = view.prepare(0, {});
+    CHECK_FALSE(view.current.layers.at(0).visible);
 }
