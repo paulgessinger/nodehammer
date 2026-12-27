@@ -1137,15 +1137,8 @@ float App::Impl::frameMargin(float margin) const {
 }
 
 void App::Impl::frameEvent() {
-    const bool has_outlines = outlines && outlines->size() && events.show_outlines;
-    auto bounds = events.current.visibleLayerBounds();
-    if (has_outlines) {
-        bounds = EventBounds{bounds ? glm::min(bounds->min, outlines->min()) : outlines->min(),
-                             bounds ? glm::max(bounds->max, outlines->max()) : outlines->max()};
-    } else if (!bounds && events.current.instance_count) {
-        bounds = EventBounds{events.current.min, events.current.max};
-    }
-    if (bounds) {
+    const auto *sensors = outlines && events.show_outlines ? &*outlines : nullptr;
+    if (const auto bounds = eventFrameBounds(events.current, sensors)) {
         scene_radius = camera.frameBounds(bounds->min, bounds->max, frameMargin(1.35f));
         camera_framed = true;
         ++scene_revision_;

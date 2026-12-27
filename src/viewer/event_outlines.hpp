@@ -45,6 +45,7 @@ class EventOutlines {
         return &catalog_.scene() == &scene;
     }
     [[nodiscard]] std::vector<OutlineInstance> visible(const EventRenderData &data) const;
+    [[nodiscard]] std::optional<EventBounds> visibleBounds(const EventRenderData &data) const;
     [[nodiscard]] std::span<const EventSelection> contributors(std::uint64_t ordinal) const;
     /// Direct element of a hit, cell or one specific track state in the prepared event.
     [[nodiscard]] std::optional<std::uint64_t>
@@ -62,8 +63,10 @@ class EventOutlines {
   private:
     struct Target {
         OutlineInstance instance;
+        EventBounds bounds;
         std::vector<EventSelection> contributors;
     };
+    template <class Visit> void visitVisible(const EventRenderData &data, Visit visit) const;
     [[nodiscard]] const EventLayer *linkedLayer(const EventRenderData &data,
                                                 EventSelection row) const;
     [[nodiscard]] std::optional<std::uint64_t>
@@ -77,5 +80,9 @@ class EventOutlines {
     std::size_t unresolved_{};
     glm::vec3 min_{}, max_{};
 };
+
+/// Frame visible layers and contributing sensors, or the full event when all are hidden.
+[[nodiscard]] std::optional<EventBounds> eventFrameBounds(const EventRenderData &data,
+                                                          const EventOutlines *outlines);
 
 } // namespace nodehammer::viewer

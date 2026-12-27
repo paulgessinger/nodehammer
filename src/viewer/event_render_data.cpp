@@ -461,6 +461,11 @@ EventBatchStyle EventRenderData::batchStyle(std::size_t index, const EventBatch 
         result.scale = style.track_scale;
         result.min_pixels = style.min_track_pixels * (batch.state_markers ? 3.f : 1.f);
         result.opacity = style.track_opacity;
+    } else if (batch.shape == EventShape::Cylinder &&
+               (kind == EventKind::MissingEnergy || kind == EventKind::Muon ||
+                kind == EventKind::Electron || kind == EventKind::Photon)) {
+        // Keep thin shafts legible at detector scale without extending the arrow.
+        result.min_pixels = 1.5f;
     }
     return result;
 }

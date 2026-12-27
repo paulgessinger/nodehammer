@@ -89,6 +89,28 @@ TEST_CASE("Both parts of a direction arrow pick the same visible source row",
     }
 }
 
+TEST_CASE("Arrow shafts retain a 1.5 pixel pick diameter at detector scale",
+          "[viewer][event_pick]") {
+    nodehammer::EventBuilder builder{"arrows"};
+    builder.missingEnergy("MET").add({.etx = 50.});
+    builder.photons("P").add({.eta = 0., .phi = 0.});
+    PickScene scene;
+    scene.event = prepareEvent(builder.finish(), {.world_scale = 0.1f, .barrel_radius = 1000.f});
+    scene.camera.distance = 500.f;
+    scene.camera.fov_deg = 90.f; // five world units per pixel at the target
+    for (auto projection : {ProjectionMode::Perspective, ProjectionMode::Orthographic}) {
+        scene.camera.projection = projection;
+        for (std::size_t layer : {0u, 1u}) {
+            scene.camera.target.x = layer == 0 ? 20.f : 85.f;
+            const auto &batches = scene.event.layers.at(layer).batches;
+            CHECK(scene.event.batchStyle(layer, batches.at(0)).min_pixels == 1.5f);
+            CHECK(scene.event.batchStyle(layer, batches.at(1)).min_pixels == 0.f);
+            CHECK((scene.pick({200.f, 100.5f}) == EventSelection{layer, 0}));
+            CHECK_FALSE(scene.pick({200.f, 101.f}));
+        }
+    }
+}
+
 TEST_CASE("event picking follows the capped outward tower in detector world units",
           "[viewer][event_pick]") {
     nodehammer::EventBuilder event{"calo"};

@@ -98,7 +98,7 @@ void EventOutlines::prepare(const EventRenderData &data) {
         min_ = glm::min(lo, min_);
         max_ = glm::max(hi, max_);
         const auto index = targets_.size();
-        targets_.push_back({{world, mesh->second, false}, {}});
+        targets_.push_back({{world, mesh->second, false}, {lo, hi}, {}});
         placements_.emplace(p->ordinal, index);
         return index;
     };
@@ -215,10 +215,10 @@ std::optional<std::size_t> EventOutlines::stateAt(const EventRenderData &data, E
     return {};
 }
 
-std::vector<OutlineInstance> EventOutlines::visible(const EventRenderData &data) const {
-    std::vector<OutlineInstance> result;
+template <class Visit>
+void EventOutlines::visitVisible(const EventRenderData &data, Visit visit) const {
     if (targets_.empty()) {
-        return result;
+        return;
     }
     const auto selected = selectedEventRows(data, true);
     for (const auto &target : targets_) {
@@ -238,10 +238,52 @@ std::vector<OutlineInstance> EventOutlines::visible(const EventRenderData &data)
             }
         }
         if (shown) {
-            result.push_back(instance);
+            visit(instance, target.bounds);
         }
     }
+}
+
+std::vector<OutlineInstance> EventOutlines::visible(const EventRenderData &data) const {
+    std::vector<OutlineInstance> result;
+    visitVisible(data, [&](const auto &instance, const auto &) { result.push_back(instance); });
     return result;
+}
+
+namespace {
+void includeBounds(std::optional<EventBounds> &bounds, const EventBounds &other) {
+    if (bounds) {
+        bounds->min = glm::min(bounds->min, other.min);
+        bounds->max = glm::max(bounds->max, other.max);
+    } else {
+        bounds = other;
+    }
+}
+} // namespace
+
+std::optional<EventBounds> EventOutlines::visibleBounds(const EventRenderData &data) const {
+    std::optional<EventBounds> bounds;
+    visitVisible(data, [&](const auto &, const auto &box) { includeBounds(bounds, box); });
+    return bounds;
+}
+
+std::optional<EventBounds> eventFrameBounds(const EventRenderData &data,
+                                            const EventOutlines *outlines) {
+    auto bounds = data.visibleLayerBounds();
+    if (outlines) {
+        if (const auto sensors = outlines->visibleBounds(data)) {
+            includeBounds(bounds, *sensors);
+        }
+    }
+    // Preserve a useful reset pose if every collection is switched off.
+    if (!bounds) {
+        if (data.instance_count) {
+            bounds = EventBounds{data.min, data.max};
+        }
+        if (outlines && outlines->size()) {
+            includeBounds(bounds, {outlines->min(), outlines->max()});
+        }
+    }
+    return bounds;
 }
 
 } // namespace nodehammer::viewer
