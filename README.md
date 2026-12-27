@@ -45,67 +45,67 @@ detector" to "just the Pixel barrel" without touching code.
 
 ## Status
 
-nodehammer is under active, pre-1.0 development. Here's what's real today
-versus what's on the roadmap.
-
 ### ✅ Implemented
 
-- **Importers**: ROOT/TGeo, DD4hep, and GDML through Geant4, switchable at
+- **Importers** include ROOT/TGeo, DD4hep and GDML through Geant4, switchable at
   build time (`NODEHAMMER_WITH_TGEO`, `NODEHAMMER_WITH_DD4HEP`,
-  `NODEHAMMER_WITH_GEANT4`). See [GDML import](docs/gdml-import.md) for coverage
+  `NODEHAMMER_WITH_GEANT4`). Enable `NODEHAMMER_WITH_GEOMODEL` to snapshot
+  [live GeoModel geometry](docs/geomodel-import.md) or import SQLite databases
+  in a full build. See [GDML import](docs/gdml-import.md) for coverage
   and Homebrew build instructions. The [CMS benchmark](docs/cms.md) compares
   the TGeo and GDML importers on the same detector.
 - **Exporters**: glTF/GLB and OBJ (render IR), plus the native `.nhb`/`.nhb.zst`
   FlatBuffers semantic-scene container — a documented, zstd-compressible
-  [on-disk format](docs/nhb-format.txt).
+  [on-disk format](docs/nhs9-current.txt).
 - **Analytical geometry surgery**: semantic-level azimuthal wedge cuts and
   boolean operations via [manifold](https://github.com/elalish/manifold),
   correct on non-manifold swept primitives, cooperative with UI progress.
-- **CLI**: `convert`, `inspect`, `config`, `project`, `viewer`.
-- **Viewer rendering pipeline**, live today:
+- **Projects** support opening and saving `.nhproj` archives, automatic browser
+  persistence in IndexedDB and sharing views by URL. Publish a static site
+  with `nodehammer project publish` or **File > Publish package** in the web viewer.
+  See the [web runtime contents](docs/viewer-project-strategy.md#66-the-publish-package)
+  for the files needed on the server.
+- **[Event display](docs/event-viewer.md)** supports local files, indexed replay,
+  live debugging and monitoring in the native and web viewers.
+- **Viewer rendering pipeline**
   - Full offscreen HDR pipeline with ACES / Reinhard / AgX tonemapping and
     exposure control
-  - GTAO screen-space ambient occlusion, with selectable quality presets
+  - GTAO screen-space ambient occlusion with selectable quality presets
+    on all backends except WebGL2
   - Nishita single-scattering atmospheric sky (real Rayleigh + Mie, a real
     sun disc) baked into the IBL pipeline, plus a visible background dome
   - Adjustable Studio lighting, a cut-following wedge light and optional
     directional shadows
   - FXAA 3.11 antialiasing with adjustable edge search and subpixel blending
   - Progressive antialiasing for still views, with up to 32 samples
+  - [Calorimeter hull LOD](docs/calo-moire-plan.md) that switches between
+    detailed layers and a convex hull based on each stack's size on screen
   - Dynamic, GPU-load-adaptive render scale with a power-saving idle
     profile — renders on demand and caps the idle frame rate
   - Live ImPlot performance graphs in the debug panel
-  - High-resolution, supersampled PNG screenshot export
-    (`nodehammer viewer shot -o out.png ...`) — **verified on Metal**;
-    the WebGL2/GLES3 and WebGPU readback paths compile and link but are not
-    yet verified in-browser
+  - High-resolution, supersampled [PNG export](docs/png-export.md) on all
+    five backends, with runtime checks recorded for Metal and D3D11
 - **Builds on macOS, Linux, and Windows** natively (Metal, GLCORE, and D3D11
   respectively), plus a wasm build targeting both GLES3 and WebGPU from one
   configure, with the browser shell auto-picking the right bundle via
   `navigator.gpu`. All five configurations build and pass the (headless)
-  test suite in CI. A headless compute-worker wasm module
-  (`nodehammer-compute`) runs tessellation and boolean cuts off the main
-  thread. macOS is the primary hand-verified target for the interactive
-  viewer itself — see below for what's untested elsewhere.
+  test suite in CI. When the [compute worker](docs/viewer-project-strategy.md#66-the-publish-package)
+  is available, the browser runs tessellation and boolean cuts off the main thread.
 - **Modern C++**: C++23 throughout (`<print>`, the works); requires
   GCC ≥ 14, Clang ≥ 18/libc++, or MSVC ≥ 19.37.
 
 ### 🚧 Planned / in progress
 
-- **GeoModel** — snapshot live geometry or import SQLite databases in a full build. See [fidelity and limitations](docs/geomodel-import.md).
-- **Windows viewer verification** — the D3D11 backend builds and passes CI's
-  headless tests, but the maintainer has no Windows machine to manually
-  verify interactive rendering; the PNG-export readback for D3D11 is a
-  build-time `#error` stub for now.
-- **Bloom** and **IBL-quality levels** — UI controls exist and are wired
-  through `RenderQualitySettings`, but both are no-ops for now.
-- **Project save/export system** — the archive-as-project model below is
-  landing now (working set, IndexedDB persistence, sidecar viewer mode,
-  layered steer, Publish package); in-viewer editor windows and a named
-  multi-document switcher are still to come. See
-  [docs/viewer-project-strategy.md](docs/viewer-project-strategy.md).
-- **Single-instance enforcement + a real macOS `.app` bundle** — designed,
-  not implemented; see [docs/viewer-single-instance.md](docs/viewer-single-instance.md).
+- **Pending verification** includes [visual inspection of full-detector and LAr GeoModel
+  imports](docs/geomodel-import.md#prototype-result-2026-10-16) and
+  [PNG checks](docs/png-export.md#remaining-verification) on Windows,
+  Linux OpenGL, WebGL2 and WebGPU.
+- **[Rendering proposals](docs/viewer-rendering-fidelity-strategy.md)** include
+  HDR environments from files, bloom and additional material properties.
+- **[Project editing](docs/viewer-project-strategy.md)** includes planned
+  editor windows, per-file saves and switching between named projects.
+- **[Single-instance viewing](docs/viewer-single-instance.md)** and a macOS
+  `.app` bundle are still at the design stage.
 
 ## Project model: the archive is the project
 
@@ -147,15 +147,17 @@ Full design of record, including backend mapping and mode transitions:
 
 ```
 nodehammer convert   # geometry in, anything out — the pipeline
+nodehammer upgrade   # rewrite an NHB geometry in the current format
 nodehammer inspect   # summary | tree | tags — ask about a scene
 nodehammer config    # validate | flatten — TOML and Lua configs
 nodehammer project   # pack | publish | info — .nhproj archives
+nodehammer events    # pack | list | extract | recover — NHE recordings
 nodehammer viewer    # open | serve | shot | bench — the app
 nodehammer skills    # list | install — the agent skills shipped in the binary
 ```
 
-Five nouns and one verb. The design of record, including the vocabulary and why
-each old name went, is [docs/cli-design.md](docs/cli-design.md).
+See the [CLI design](docs/cli-design.md) for the original command structure
+and the [recording guide](docs/events-cli.md) for `nodehammer events`.
 
 `convert` spans the whole pipeline, and **the output format decides how far it
 runs**: `-o scene.nhb` stops at the semantic scene, `-o scene.glb` tessellates
@@ -422,8 +424,8 @@ It leaves individually resolved layers and untagged meshes unchanged.
 ### Event display
 
 Open **View > Events** and choose **Open events…** in the native or web viewer
-to overlay Phoenix JSON, EDM4hep JSON or an experimental NHE recording
-without adding it to the detector project.
+to overlay Phoenix JSON, EDM4hep JSON, [ATLAS JiveXML](docs/event-viewer.md#load-jivexml)
+or an experimental NHE recording without adding it to the detector project.
 The viewer detects the format. Use the arrow beside the button to choose a
 reader or select Phoenix input in MeV. You can also start with events alone
 or try a [synthetic collision over the ODD tracker](docs/event-viewer.md).

@@ -1,5 +1,8 @@
 # NHS9 size follow-up investigation
 
+> Historical study. See the [current NHS9 encoding](docs/nhs9-current.txt)
+> for the implemented layout, compatibility rules and measurements.
+
 Investigation of commit e7ce77b; no production changes or proposed wire contract committed. Scripts parse existing FlatBuffers directly without constructing the canonical scene or expanding occurrences. Source files under the main worktree's analysis/fccee/flatbuffers-full were read only. Whole-file zstd remains the container.
 
 ## Baseline measured on full detector files

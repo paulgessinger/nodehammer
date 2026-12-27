@@ -148,11 +148,11 @@ still copy the source. Exact catalog reservation, omission of empty leaf-offset
 entries and reuse of validation stacks reduce allocations. WASM dense tables
 hash strong IDs directly into 64 bits; subtree-drop proofs use a dense table.
 
-All fresh/cached render hashes match the previous baseline. The wedge test uses
-an explicit `fallback = "skip"` config and omits eight problematic shield nodes,
-as in the baseline. The strict config's non-manifold shield failure remains
-unresolved. These results describe the simplified display, not tessellation of
-every calorimeter fiber.
+All fresh/cached render hashes match the previous baseline. Both wedge runs
+used `fallback = "skip"` and omitted eight shield nodes. A subsequent fix closed
+the missing radial faces of partial cones. The [IDEA shield regression test](../tests/tessellation/test_boolean_tessellator.cpp)
+checks that these sectors form watertight solids. The timings above still
+describe the simplified display with the fallback enabled.
 
 ODD output hashes also remain identical. Its fresh times are now 4.243 s uncut
 and 5.484 s with the wedge; cached medians over three runs are 3.364 s and

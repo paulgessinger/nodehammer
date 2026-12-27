@@ -1,13 +1,14 @@
 Shared occurrence selection: implementation status
 ==================================================
 
-Status (2026-10-08)
--------------------
+Selection and rendering
+-----------------------
 The shared selector evaluates existing selection rules without building expanded
 Node objects. Standard import returns the canonical source graph. Selection
-projects retained occurrences into another canonical scene; tessellation and
-JSON/wedge processing explicitly expand it. Regression tests compare against the
-old physical selector, including successive pruning and rotated-parent hoisting.
+projects retained occurrences into another canonical scene. Tessellation and
+viewer wedge cuts operate on that scene directly. Semantic JSON export and
+convert --wedge-cut still expand it. Regression tests compare against the old
+physical selector, including successive pruning and rotated-parent hoisting.
 
 Source representation and lazy snapshots
 ----------------------------------------
@@ -64,10 +65,10 @@ src/selection/occurrence_selector.hpp/.cpp provides SelectedOccurrences:
   local transform while preserving original path and world transform. Eviction
   cannot resurrect removed nodes; repeated filters start from current topology.
 
-The mask is compact but still linear in physical occurrences. Traversal remains
-linear in the visited source occurrences times rule count; no cross-instance
-predicate-result memoization is implemented. An arbitrary filter over 260 million
-placements is not promised to finish within three seconds.
+The mask scales linearly with physical occurrence count. On scenes with
+repeated definitions, the evaluator caches name, material and tag matches
+and skips subtrees it can prove are dropped. Path and leaf predicates still
+depend on the individual occurrence. See selection-evaluation.txt.
 
 Shared selection retains at most 1,024 detailed orphan warnings by default,
 plus one explicit summary of omitted details and total warnings. Configure
@@ -111,7 +112,8 @@ source copying and correctness checks are outside timers. The prune timer includ
 selection again: it is not a pure mutation measurement. The shared prune does not
 yet produce an expanded export or garbage-collect the borrowed prototype catalogs,
 so its downstream work is different from production. dryRun is the closest paired
-comparison of filter execution. End-to-end export remains to be benchmarked.
+comparison of filter execution. See selection-export.txt for the separate
+IDEA o2 export comparison.
 
 Reusable metadata measurements (same Release environment, 1,049,601 nodes,
 three runs after one warmup):
@@ -127,14 +129,13 @@ restoration, pinned old metadata, renamed-root errors, raw paths versus display
 names, detail limits 0/1/exact/unlimited, and 10,000 forced orphan warnings with
 bounded retained diagnostics.
 
-Follow-up work
---------------
+Follow-up work and results
+--------------------------
 - Continue checking source fidelity on additional detector families. Exact pointer
   routes anchored by placed DetElements resolve metadata without expanding the
   physical tree; ambiguity fails explicitly.
-- Make tessellation/rendering consume selected occurrences without expanding every
-  survivor. Instancing, batching and picking identities need a separate design.
-- Measure end-to-end import/select/render memory and latency on real geometries,
-  and validate WASM where the SDK is available. The native benchmark is a proxy.
-- Accelerate selection over very large repeated structures. The current masks and
-  traversal remain proportional to physical occurrence count.
+- See canonical-tessellation.txt and canonical-wedge-cut.txt for the viewer's
+  handling of selected occurrences and cuts.
+- wasm-profiling.md reports compute time and memory for ODD and IDEA under
+  Node. Whole-browser memory and time to first displayed frame remain separate
+  measurements.

@@ -1,11 +1,7 @@
 # Viewer `App::Impl` decomposition
 
-Plan for breaking the viewer's `App::Impl` god object into four owned
-controller types, shrinking `render()` and `onFrame()` to thin drivers.
-
-This document is forward-looking: it describes a target shape and a
-commit-by-commit order, not an implementation record. It is the follow-on to
-the *bounded* slice landed in the 2026-07 maintainability series (commit
+This historical plan records the completed [Stage 6 refactor](maintainability-stage-6-7-plan.md).
+It follows the first changes in the July 2026 maintainability series (commit
 `0412382`), which extracted `jobsRunning()`, `iblDirty()`, and
 `clampRenderScaleToMemoryBudget()` and left the four large clusters inline.
 

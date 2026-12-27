@@ -1,11 +1,7 @@
 # Build-pipeline deduplication
 
-Plan for collapsing the four hand-written copies of the
-`prep → wedge → tessellate` build sequence onto a single reusable core
-primitive, `BuildPipeline`.
-
-This document is forward-looking: it describes a target shape and a
-commit-by-commit implementation order, not an implementation record.
+This historical plan records the design and implementation order for the
+completed [Stage 7 refactor](maintainability-stage-6-7-plan.md).
 
 ## Status
 
