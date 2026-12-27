@@ -16,9 +16,26 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodehammer::web {
+
+/// The native runtime check and the browser's Publish package download must
+/// agree on the files needed to serve the viewer on a different host.
+inline constexpr std::string_view kStampFile = "nh_runtime.json";
+inline constexpr std::string_view kShellFile = "index.html";
+inline constexpr std::string_view kRuntimeFiles[] = {
+    kStampFile,
+    kShellFile,
+    "compute_worker.js",
+    "nodehammer-gles3.js",
+    "nodehammer-gles3.wasm",
+    "nodehammer-wgpu.js",
+    "nodehammer-wgpu.wasm",
+    "nodehammer-compute.js",
+    "nodehammer-compute.wasm",
+};
 
 /// Where a candidate directory came from. The order is the precedence.
 enum class RuntimeRung {

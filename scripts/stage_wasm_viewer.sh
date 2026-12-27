@@ -120,7 +120,7 @@ stage_file "$src/nh_runtime.json" "$out/nh_runtime.json"
 # by glob is how 900 KB of nothing gets deployed to Pages and published in a
 # wheel. The runtime's contents are a contract, so this states them.
 #
-# Keep in step with kRequiredFiles (src/web/runtime_locator.cpp) and
+# Keep in step with kRuntimeFiles (src/web/runtime_locator.hpp) and
 # RUNTIME_FILES (scripts/check_pages_site.py), which are the same list read by
 # the code that serves it and the check that inspects it.
 for bundle in nodehammer-gles3.js nodehammer-gles3.wasm \

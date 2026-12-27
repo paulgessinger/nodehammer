@@ -57,6 +57,7 @@
 #include <viewer/project_fs.hpp>
 #include <viewer/scene_present_gate.hpp>
 #include <viewer/viewer_connection.hpp>
+#include <web/runtime_locator.hpp>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -602,7 +603,7 @@ struct App::Impl {
     // async runtime fetch fills in the rest before finalize downloads it.
     void publishPackage();
     void addPackageFile(const std::string &name, std::span<const std::byte> bytes);
-    void finalizePackage();
+    void finalizePackage(std::string_view error);
 
     // Web application-mode project persistence (IndexedDB). No-ops on native and
     // in web viewer mode; see the strategy doc §3.2 / R2.
@@ -3371,9 +3372,13 @@ void App::Impl::restoreWebProjectFromIdb() {
     platform_->loadProjectBlob();
 }
 
-void App::Impl::publishPackage() {
+void App::Impl::publishPackage() try {
     if (!platform::kIsWeb) {
         notifications.info("Publish package is currently web-only");
+        return;
+    }
+    if (package_ws_) {
+        notifications.info("A package is already being published");
         return;
     }
     auto *ar = dynamic_cast<ArchiveProjectFs *>(project_.get());
@@ -3388,24 +3393,43 @@ void App::Impl::publishPackage() {
     package_ws_ = ZipWorkingSet::create();
     package_ws_->writeEntry("nh_manifest.json", stringToBytes(sidecar));
     package_ws_->writeEntry(name, std::move(archive_bytes));
-    // Async: the runtime fetch adds index.html + the js/wasm, then finalize().
     platform_->fetchRuntimeForPublish();
+} catch (const std::exception &error) {
+    package_ws_.reset();
+    notifications.error(std::format("Could not publish package: {}", error.what()));
 }
 
-void App::Impl::addPackageFile(const std::string &name, std::span<const std::byte> bytes) {
+void App::Impl::addPackageFile(const std::string &name, std::span<const std::byte> bytes) try {
     if (package_ws_) {
         package_ws_->writeEntry(name, std::vector<std::byte>(bytes.begin(), bytes.end()));
     }
+} catch (const std::exception &error) {
+    finalizePackage(error.what());
 }
 
-void App::Impl::finalizePackage() {
+void App::Impl::finalizePackage(std::string_view error) try {
     if (!package_ws_) {
         return;
+    }
+    if (!error.empty()) {
+        package_ws_.reset();
+        notifications.error(std::format("Could not publish package: {}", error));
+        return;
+    }
+    for (const auto file : web::kRuntimeFiles) {
+        if (!package_ws_->contains(file)) {
+            package_ws_.reset();
+            notifications.error(std::format("Cannot publish without {}", file));
+            return;
+        }
     }
     auto zip = package_ws_->serialize();
     package_ws_.reset();
     platform_->downloadArchive("nodehammer-package.zip", zip);
-    notifications.info("Published package downloaded — unzip onto any static host");
+    notifications.info("Package download started. Unzip it onto any static host.");
+} catch (const std::exception &e) {
+    package_ws_.reset();
+    notifications.error(std::format("Could not publish package: {}", e.what()));
 }
 
 void App::Impl::createArchiveFromScene() {
@@ -3965,7 +3989,11 @@ void App::Impl::onFrame() {
 #endif
         } else {
 #ifdef __EMSCRIPTEN__
-            platform_->downloadArchive("project.nhproj", archive->serialize());
+            try {
+                platform_->downloadArchive("project.nhproj", archive->serialize());
+            } catch (const std::exception &error) {
+                notifications.error(std::format("Could not download archive: {}", error.what()));
+            }
 #else
             // Unbound: pick a path, then saveActiveArchiveTo binds + writes.
             platform_->saveArchivePicker();
@@ -4317,7 +4345,7 @@ void App::addPackageFile(const std::string &name, std::span<const std::byte> byt
     impl_->addPackageFile(name, bytes);
 }
 
-void App::finalizePackage() { impl_->finalizePackage(); }
+void App::finalizePackage(std::string_view error) { impl_->finalizePackage(error); }
 
 void App::onProjectBlobLoaded(std::span<const std::byte> bytes) {
     impl_->onProjectBlobLoaded(bytes);

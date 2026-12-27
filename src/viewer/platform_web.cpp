@@ -9,8 +9,10 @@
 #include <viewer/platform.hpp>
 #include <viewer/project_fs.hpp>
 #include <viewer/zip_working_set.hpp>
+#include <web/runtime_locator.hpp>
 
 #include <emscripten/emscripten.h>
+#include <nlohmann/json.hpp>
 #include <sokol_app.h>
 
 #include <cstddef>
@@ -92,20 +94,28 @@ EM_JS(void, nh_viewer_open_url, (const char *url), {
 // type `mime`. Copies the bytes out of the wasm heap (it can move/detach) into a
 // Blob, then clicks a transient <a download>. Used by the PNG screenshot export
 // and the archive "Download" persistence path.
-EM_JS(void, nh_viewer_download_bytes,
+EM_JS(int, nh_viewer_download_bytes,
       (const char *filename, const char *mime, const uint8_t *data, int size), {
-    var name = UTF8ToString(filename);
-    var copy = new Uint8Array(HEAPU8.subarray(data, data + size));
-    var blob = new Blob([copy], { type: UTF8ToString(mime) });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement("a");
-    a.href = url;
-    a.download = name;
-    a.style.display = "none";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+    var url, a;
+    try {
+        // Blob takes its own copy synchronously. A second full-sized copy
+        // can exhaust memory for a ZIP containing all three wasm bundles.
+        var blob = new Blob([HEAPU8.subarray(data, data + size)], { type: UTF8ToString(mime) });
+        url = URL.createObjectURL(blob);
+        a = document.createElement("a");
+        a.href = url;
+        a.download = UTF8ToString(filename);
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+        return 1;
+    } catch (error) {
+        console.error('Could not start download', error);
+        return 0;
+    } finally {
+        if (a) { a.remove(); }
+        if (url) { setTimeout(function() { URL.revokeObjectURL(url); }, 1000); }
+    }
 });
 // clang-format on
 
@@ -186,35 +196,77 @@ static constexpr const char *kProjectBlobKey = "project/default";
 // back to C++ (App::addPackageFile), then finalize. The archive + sidecar were
 // already written into the pending package working set by App::publishPackage.
 // clang-format off
-EM_JS(void, nh_viewer_publish_fetch_runtime, (), {
+EM_JS(void, nh_viewer_publish_fetch_runtime, (const char *files, int schema), {
     var path = window.location.pathname;
     var base = path.slice(0, path.lastIndexOf('/') + 1);
-    var names = ['index.html',
-                 'nodehammer-gles3.js', 'nodehammer-gles3.wasm',
-                 'nodehammer-wgpu.js',  'nodehammer-wgpu.wasm',
-                 'nodehammer-compute.js', 'nodehammer-compute.wasm'];
-    var enc = new TextEncoder();
-    Promise.all(names.map(function(n) {
-        return fetch(base + n, { cache: 'no-store' }).then(function(r) {
-            return r.ok ? r.arrayBuffer().then(function(buf) { return { name: n, buf: buf }; })
-                        : null;
-        }).catch(function() { return null; });
-    })).then(function(results) {
-        for (var i = 0; i < results.length; ++i) {
-            var e = results[i];
-            if (!e) { continue; } // a missing backend variant is tolerated
-            var bytes = new Uint8Array(e.buf);
-            var data_ptr = Module['_malloc'](bytes.length);
-            Module['HEAPU8'].set(bytes, data_ptr);
-            var name_utf8 = enc.encode(e.name);
-            var name_ptr = Module['_malloc'](name_utf8.length + 1);
-            Module['HEAPU8'].set(name_utf8, name_ptr);
-            Module['HEAPU8'][name_ptr + name_utf8.length] = 0;
-            Module['_nh_viewer_publish_add_file'](name_ptr, data_ptr, bytes.length);
-            Module['_free'](name_ptr);
-            Module['_free'](data_ptr);
+    var names = JSON.parse(UTF8ToString(files));
+    var batch = new AbortController(), stalledFile;
+    // Keep callbacks out of the individual fetches. A failed batch may have
+    // outstanding requests by the time the user starts another publication.
+    Promise.all(names.map(async function(name) {
+        // Give a slow link time to finish, but let the user retry a stalled
+        // transfer without reloading and losing their current edits.
+        var timer;
+        function progress() {
+            clearTimeout(timer);
+            timer = setTimeout(function() {
+                stalledFile = name;
+                batch.abort();
+            }, 60000);
         }
-        Module['_nh_viewer_publish_finalize']();
+        try {
+            progress();
+            var response = await fetch(base + name, { cache: 'no-store', signal: batch.signal });
+            if (response.status !== 200) { throw new Error('HTTP ' + response.status); }
+            if (response.body && typeof TransformStream !== 'undefined') {
+                response = new Response(response.body.pipeThrough(new TransformStream({
+                    transform: function(chunk, sink) {
+                        progress();
+                        sink.enqueue(chunk);
+                    }
+                })));
+            }
+            var bytes = new Uint8Array(await response.arrayBuffer());
+            if (!bytes.length) { throw new Error('empty file'); }
+            if (name === 'nh_runtime.json') {
+                var stamp = JSON.parse(new TextDecoder().decode(bytes));
+                if (stamp['schema'] !== schema || typeof stamp['version'] !== 'string') {
+                    throw new Error('incompatible runtime stamp');
+                }
+            }
+            // Some static hosts return their HTML fallback with HTTP 200.
+            if (name.endsWith('.js') &&
+                new TextDecoder().decode(bytes.subarray(0, 256)).trimStart().startsWith('<')) {
+                throw new Error('expected JavaScript, received HTML');
+            }
+            if (name.endsWith('.wasm') &&
+                (bytes.length < 8 || new DataView(bytes.buffer).getUint32(0) !== 0x0061736d)) {
+                throw new Error('invalid WebAssembly module');
+            }
+            return bytes;
+        } catch (error) {
+            if (stalledFile) { throw new Error(stalledFile + ': download stalled'); }
+            throw new Error(name + ': ' + (error instanceof Error ? error.message : String(error)));
+        } finally {
+            clearTimeout(timer);
+        }
+    })).then(function(results) {
+        results.forEach(function(bytes, i) {
+            var ptr = Module['_malloc'](bytes.length);
+            if (!ptr) { throw new Error('out of memory copying ' + names[i]); }
+            try {
+                Module['HEAPU8'].set(bytes, ptr);
+                Module['ccall']('nh_viewer_publish_add_file', null,
+                                ['string', 'number', 'number'], [names[i], ptr, bytes.length]);
+            } finally {
+                Module['_free'](ptr);
+            }
+        });
+        Module['_nh_viewer_publish_finalize'](0);
+    }).catch(function(error) {
+        batch.abort();
+        Module['ccall']('nh_viewer_publish_finalize', null, ['string'],
+                        [error instanceof Error ? error.message : String(error)]);
     });
 });
 // clang-format on
@@ -633,16 +685,20 @@ void Platform::openUrl(const std::string &url) { nh_viewer_open_url(url.c_str())
 
 std::optional<std::string> Platform::saveExportedImage(const std::string &filename,
                                                        std::span<const std::byte> bytes) {
-    nh_viewer_download_bytes(filename.c_str(), "image/png",
-                             reinterpret_cast<const std::uint8_t *>(bytes.data()),
-                             static_cast<int>(bytes.size()));
+    if (!nh_viewer_download_bytes(filename.c_str(), "image/png",
+                                  reinterpret_cast<const std::uint8_t *>(bytes.data()),
+                                  static_cast<int>(bytes.size()))) {
+        return std::nullopt;
+    }
     return filename;
 }
 
 void Platform::downloadArchive(const std::string &filename, std::span<const std::byte> bytes) {
-    nh_viewer_download_bytes(filename.c_str(), "application/zip",
-                             reinterpret_cast<const std::uint8_t *>(bytes.data()),
-                             static_cast<int>(bytes.size()));
+    if (!nh_viewer_download_bytes(filename.c_str(), "application/zip",
+                                  reinterpret_cast<const std::uint8_t *>(bytes.data()),
+                                  static_cast<int>(bytes.size()))) {
+        throw std::runtime_error("Browser could not start the download");
+    }
 }
 
 void Platform::loadProjectBlob() { nh_viewer_idb_get(kProjectBlobKey); }
@@ -654,7 +710,10 @@ void Platform::saveProjectBlob(std::span<const std::byte> bytes) {
 
 void Platform::clearProjectBlob() { nh_viewer_idb_delete(kProjectBlobKey); }
 
-void Platform::fetchRuntimeForPublish() { nh_viewer_publish_fetch_runtime(); }
+void Platform::fetchRuntimeForPublish() {
+    const auto files = nlohmann::json(web::kRuntimeFiles).dump();
+    nh_viewer_publish_fetch_runtime(files.c_str(), web::compiledSchema());
+}
 
 void Platform::openFilePicker() { nh_viewer_open_file_picker(); }
 void Platform::openEventPicker(std::uint32_t request_id) {
@@ -847,10 +906,10 @@ void nh_viewer_publish_add_file(const char *name, const std::uint8_t *data, std:
 }
 
 EMSCRIPTEN_KEEPALIVE
-void nh_viewer_publish_finalize() {
+void nh_viewer_publish_finalize(const char *error) {
     auto *app = nodehammer::viewer::App::instance();
     if (app != nullptr) {
-        app->finalizePackage();
+        app->finalizePackage(error ? error : "");
     }
 }
 
