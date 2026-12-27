@@ -1,30 +1,42 @@
 # Work with NHE recordings
 
-Use the native `nodehammer events` commands to turn a JSON event map into
-one indexed file, inspect its contents and extract a single event. The
-experimental recording stores independent [NHE records](event-record.md)
+Use the native `nodehammer events` commands to pack JiveXML or JSON files
+into one indexed recording, inspect its contents and extract a single event.
+The experimental recording stores independent [NHE records](event-record.md)
 followed by an index and footer. Detector geometry stays separate.
 
-## Pack a JSON event map
+## Pack event files
 
 ```bash
 nodehammer events pack -i events.json -o run.nhe
+nodehammer events pack -i first.xml -i second.xml --event-format jivexml -o atlas.nhe
 nodehammer events list -i run.nhe
 nodehammer viewer open --event-file run.nhe --event-index 0
 ```
 
-The input is one object keyed by event name. Packing keeps the input order.
-The default `--event-format auto` checks collection structure inside events.
-Choose `--event-format phoenix` or `--event-format edm4hep` if detection is
-inconclusive. Conflicting signatures in the same file are an error.
+Repeat `-i` to append files in order. With the default `--event-format auto`,
+the reader checks each file separately, so a recording can combine input
+formats. An explicit format applies to every file. Warnings identify the
+input path. If reading or encoding an event fails, the command reports
+the affected file and leaves no partial recording.
+
+- **JiveXML** (`jivexml`) expects one `<Event>` per file. The event key is
+  `runNumber/eventNumber`, with `unknown` for each missing number. Repeated
+  keys are valid. Use `--event-index` to select a particular occurrence.
+- **Phoenix** (`phoenix`) and **EDM4hep** (`edm4hep`) expect a JSON object
+  keyed by event name. Packing keeps the order of the map entries. Auto
+  detection checks collection structure. Choose the format explicitly if
+  detection is inconclusive. Conflicting signatures in one map are an error.
 
 Energy units are independent of detection. For Phoenix input in MeV, add
 `--event-energy-scale 0.001` to convert energies to GeV. The scale must
-be finite and positive. EDM4hep uses GeV and rejects a scale override.
+be finite and positive. Every input must be Phoenix when specifying a scale,
+even if the scale is 1.
 Each event is compressed independently with zstd by default. Add `--raw`
 for uncompressed records.
 
-Packing reads the whole JSON file and keeps the decoded scenes in memory.
+Packing reads one whole input at a time and keeps that file's decoded scenes
+in memory while writing its records.
 For long jobs, write events as they are produced with
 [`EventRecordingWriter`](../include/nodehammer/event_recording.hpp).
 The [Geant4 example](framework-events.md) also demonstrates live inspection.

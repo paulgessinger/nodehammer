@@ -79,8 +79,8 @@ std::vector<std::byte> encodeEventRecord(const EventScene &scene, bool compress)
         throw Error(codes::kFatalEmptyEventScene, "Cannot encode an empty EventScene", "NHE1");
     }
     const auto &event = EventAccess::get(scene);
-    validateEvent(event);
-    auto payload = encodeEventFlatBuffer(event);
+    const auto required_features = validateEvent(event);
+    auto payload = encodeEventFlatBuffer(event, required_features);
     Bytes data = std::as_bytes(std::span{payload.data(), payload.size()});
     if (data.size() > maxPayload) {
         malformed("Event payload exceeds the size limit");

@@ -6,6 +6,11 @@ integers are little-endian. The zero-based position in the index identifies
 an event even when keys repeat. See the [CLI guide](events-cli.md) for
 packing, listing, extraction and recovery.
 
+For example, `nodehammer events pack -i first.xml -i second.xml -o run.nhe`
+stores two JiveXML events at ordinals 0 and 1. Each XML file supplies one
+`Event`. The index preserves run and event numbers as strings, including
+leading zeros. A JSON map contributes one record per entry in source order.
+
 ## Seek from the end
 
 Read the final 32 bytes first. Offsets count bytes from the start of the file.

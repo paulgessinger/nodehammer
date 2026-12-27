@@ -161,12 +161,15 @@ class EventWriter {
         std::optional<fb::Vec3> position;
         std::optional<fb::Segment> segment;
         std::optional<fb::Box> box;
+        std::optional<fb::DriftCircle> circle;
         if (const auto *p = std::get_if<Vec3>(&h.shape)) {
             position = point(*p);
         } else if (const auto *s = std::get_if<EventSegment>(&h.shape)) {
             segment.emplace(point(s->start), point(s->end));
         } else if (const auto *b = std::get_if<EventBox>(&h.shape)) {
             box.emplace(point(b->center), point(b->dimensions));
+        } else if (const auto *c = std::get_if<EventDriftCircle>(&h.shape)) {
+            circle.emplace(point(c->center), c->radius, point(c->axis));
         }
         const auto channel = pack(h.channelId);
         const auto element = pack(h.element, ids);
@@ -174,7 +177,8 @@ class EventWriter {
         const auto particle = pack(h.particle, ids.link);
         return fb::CreateHit(builder_, ptr(position), ptr(segment), ptr(box), channel, element,
                              source, h.time, h.energyDeposit, particle, h.circular,
-                             nonEmpty(h.attributes), ids.cell.encode(h.channelId.number()));
+                             nonEmpty(h.attributes), ids.cell.encode(h.channelId.number()),
+                             ptr(circle));
     }
 
     Offset<fb::Parameters> pack(const TrackParameters &p) {
@@ -409,7 +413,7 @@ class EventWriter {
     }
 
   public:
-    flatbuffers::DetachedBuffer encode(const EventData &event) {
+    flatbuffers::DetachedBuffer encode(const EventData &event, std::uint64_t required_features) {
         // Omitting a double equal to the schema default would turn -0.0 into +0.0.
         builder_.ForceDefaults(true);
         // Local vtables and strings keep offsets repeatable across similar
@@ -439,9 +443,9 @@ class EventWriter {
             collections(event.reconstructedParticles, fb::CreateReconstructedParticles);
         const auto mc = collections(event.mcParticles, fb::CreateMCParticles);
         const auto root = fb::CreateEvent(
-            builder_, 0, key, run, number, event.timeStamp, revision, header, attributes, sources,
-            hits, tracks, vertices, clusters, cells, contributions, planes, irregular, jets,
-            missingEnergy, muons, electrons, photons, reconstructed, mc);
+            builder_, required_features, key, run, number, event.timeStamp, revision, header,
+            attributes, sources, hits, tracks, vertices, clusters, cells, contributions, planes,
+            irregular, jets, missingEnergy, muons, electrons, photons, reconstructed, mc);
         fb::FinishSizePrefixedEventBuffer(builder_, root);
         return builder_.Release();
     }
@@ -449,8 +453,9 @@ class EventWriter {
 
 } // namespace
 
-flatbuffers::DetachedBuffer encodeEventFlatBuffer(const EventData &event) {
-    return EventWriter{}.encode(event);
+flatbuffers::DetachedBuffer encodeEventFlatBuffer(const EventData &event,
+                                                  std::uint64_t required_features) {
+    return EventWriter{}.encode(event, required_features);
 }
 
 } // namespace nodehammer::detail

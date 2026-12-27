@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string_view>
 #include <type_traits>
 
@@ -16,6 +17,9 @@ inline constexpr std::size_t maxDepth = 128;
 [[noreturn]] void unsupported(std::string_view message);
 
 namespace event_record {
+
+inline constexpr std::uint64_t driftCircles = 1;
+inline constexpr std::uint64_t supportedFeatures = driftCircles;
 
 template <class T, template <class...> class Family> constexpr bool instanceOf = false;
 template <template <class...> class Family, class... Args>
@@ -79,6 +83,7 @@ class EventBudget {
     std::size_t used_{event_record::eventCost};
 };
 
-void validateEvent(const EventData &event);
+// Derive the required feature mask while validating the rows on either side of the codec.
+[[nodiscard]] std::uint64_t validateEvent(const EventData &event);
 
 } // namespace nodehammer::detail

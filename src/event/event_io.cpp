@@ -1,4 +1,5 @@
 #include "diagnostic_codes.hpp"
+#include "event_input.hpp"
 #include "event_json.hpp"
 #include <array>
 #include <nodehammer/event_io.hpp>
@@ -32,6 +33,22 @@ constexpr Reader readers[] = {
      [](std::string_view input, EventReadOptions) { return fromJiveXml(input); }},
 };
 } // namespace
+
+EventReadResult detail::readTextEvents(std::string_view input, std::string_view format,
+                                       std::optional<double> energyScale) {
+    if (format == "auto") {
+        const auto start =
+            input.find_first_not_of(" \r\n\t", input.starts_with("\xef\xbb\xbf") ? 3 : 0);
+        if (start == std::string_view::npos || input[start] != '<') {
+            return readJson(input, format, energyScale);
+        }
+        format = "jivexml";
+    }
+    if (energyScale && format != "phoenix") {
+        throw Error(codes::kFatalCliUsage, "--event-energy-scale applies only to Phoenix JSON");
+    }
+    return fromEventData(input, format, {.energyToGeV = energyScale.value_or(1.)});
+}
 
 std::span<const EventFormat> eventReadFormats() noexcept {
     static constexpr auto formats = [] {

@@ -70,22 +70,27 @@ void test() {
         check(event.diags.size() == 1 && event.diags.begin()->code == "NH1403",
               "bad links diagnostic");
     }
-    auto endcap = fromJiveXml(R"(<Event><TRT count="2"><phi>0 0</phi><rhoz>-281 280</rhoz>
-        <sub>0 3</sub><driftR>0.15 0</driftR></TRT></Event>)");
-    const auto &circles = EventAccess::get(endcap.events.front()).hits.at(0).rows;
+    auto trt = fromJiveXml(R"(<Event>
+        <Track count="1"><pt>1</pt><numHits>3</numHits><hits>9 8 7</hits></Track>
+        <TRT count="3"><phi>0 0 0</phi><rhoz>-281 280 61</rhoz>
+        <sub>0 3 1</sub><driftR>0.15 0 0.15</driftR><id>7 8 9</id></TRT></Event>)");
+    const auto replay = decodeEventRecord(encodeEventRecord(trt.events.front()));
+    const auto &record = EventAccess::get(replay);
+    const auto &circles = record.hits.at(0).rows;
     const auto &far = std::get<EventDriftCircle>(circles.at(0).shape);
     const auto &near = std::get<EventDriftCircle>(circles.at(1).shape);
     check(far.center == Vec3{700, 0, -2810} && far.axis == Vec3{1, 0, 0} && far.radius == 1.5,
           "far endcap wire");
     check(near.center == Vec3{810, 0, 2800} && near.radius == 0, "near endcap wire");
-    auto trt = fromJiveXml(R"(<Event><TRT count="1"><phi>0</phi><rhoz>61</rhoz>
-        <sub>1</sub><driftR>0.15</driftR></TRT></Event>)");
-    try {
-        (void)encodeEventRecord(trt.events.front());
-        check(false, "NHE silently lost drift circle");
-    } catch (const Error &e) {
-        check(e.code() == "NH1412", "unsupported NHE shape diagnostic");
-    }
+    const auto &barrel = record.hits.at(1).rows.at(0);
+    const auto &wire = std::get<EventDriftCircle>(barrel.shape);
+    check(wire.center == Vec3{610, 0, 0} && wire.axis == Vec3{0, 0, 1} && wire.radius == 1.5,
+          "barrel wire");
+    const auto &links = record.tracks.at(0).rows.at(0).hits.value();
+    check(links.size() == 3 && resolve(record.hits, links.at(0)) == &barrel &&
+              resolve(record.hits, links.at(1)) == &circles.at(1) &&
+              resolve(record.hits, links.at(2)) == &circles.at(0),
+          "NHE drift-circle links across projected collections");
     auto result = fromEventData(sample, "jivexml");
     check(result.events.size() == 1, "one event");
     auto &scene = result.events.front();

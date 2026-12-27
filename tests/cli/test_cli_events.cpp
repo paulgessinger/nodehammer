@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <variant>
 
 namespace {
 namespace fs = std::filesystem;
@@ -85,6 +86,109 @@ TEST_CASE("events CLI supports explicit readers and uncompressed records", "[cli
                 .code == 0);
     const EventRecording recording(files.recording);
     CHECK(recording.record(0) == encodeEventRecord(recording.read(0), false));
+}
+
+TEST_CASE("events CLI packs JiveXML files in argument order, including repeated keys",
+          "[cli][event]") {
+    const Files files;
+    const auto second = (files.directory / "another.xml").string();
+    // Detection follows content even with a UTF-8 BOM, whitespace and a .json suffix.
+    std::ofstream(files.input) << "\xef\xbb\xbf \n\t" << R"(<Event runNumber="007" eventNumber="90">
+        <S3D count="1"><x>1</x><y>2</y><z>3</z></S3D>
+    </Event>)";
+    std::ofstream(second) << R"(<Event runNumber="007" eventNumber="2"><Unsupported/></Event>)";
+    const auto pack = runCaptured({"events", "pack", "-i", files.input, "--input", second, "-i",
+                                   files.input, "-o", files.recording});
+    INFO(pack.err);
+    REQUIRE(pack.code == 0);
+    CHECK(pack.mentions("NH1415"));
+    CHECK(pack.mentions(second));
+    const EventRecording recording(files.recording);
+    REQUIRE(recording.index().size() == 3);
+    CHECK(recording.index().at(0).runNumber == "007");
+    CHECK(recording.index().at(0).eventNumber == "90");
+    CHECK(recording.index().at(1).key == "007/2");
+    CHECK(recording.index().at(2).key == "007/90");
+    const auto scene = recording.read(0);
+    const auto &hit = detail::EventAccess::get(scene).hits.at(0).rows.at(0);
+    CHECK(std::get<detail::EventPoint>(hit.shape).at(2) == 30.);
+}
+
+TEST_CASE("events CLI preserves JiveXML TRT circles and track associations", "[cli][event]") {
+    const Files files;
+    std::ofstream(files.input) << R"(<Event runNumber="1" eventNumber="20">
+        <Track count="1"><pt>4</pt><numHits>1</numHits><hits>42</hits></Track>
+        <TRT count="1"><phi>0</phi><rhoz>-281</rhoz><sub>0</sub>
+        <driftR>0.15</driftR><id>42</id></TRT>
+    </Event>)";
+    const auto pack = runCaptured({"events", "pack", "-i", files.input, "-o", files.recording,
+                                   "--event-format", "jivexml", "--raw"});
+    INFO(pack.err);
+    REQUIRE(pack.code == 0);
+    const EventRecording recording(files.recording);
+    const auto scene = recording.read(0);
+    const auto &event = detail::EventAccess::get(scene);
+    const auto &circle = std::get<EventDriftCircle>(event.hits.at(0).rows.at(0).shape);
+    CHECK(circle.center.at(2) == -2810.);
+    CHECK(circle.radius == 1.5);
+    CHECK(circle.axis.at(0) == 1.);
+    const auto &link = event.tracks.at(0).rows.at(0).hits.value().at(0);
+    CHECK(detail::resolve(event.hits, link) == &event.hits.at(0).rows.at(0));
+    CHECK(recording.record(0) == encodeEventRecord(scene, false));
+}
+
+TEST_CASE("events CLI detects each input independently and never publishes a partial recording",
+          "[cli][event]") {
+    const Files files;
+    const auto xml = (files.directory / "event.xml").string();
+    std::ofstream(files.input) << phoenix;
+    std::ofstream(xml) << R"(<Event runNumber="3" eventNumber="7"/>)";
+    SECTION("JiveXML and JSON in one recording") {
+        const auto pack = runCaptured({"events", "pack", "-i", files.input, "-i", xml, "-o",
+                                       files.recording, "--event-format", "auto"});
+        INFO(pack.err);
+        REQUIRE(pack.code == 0);
+        const EventRecording recording(files.recording);
+        REQUIRE(recording.index().size() == 3);
+        CHECK(recording.index().at(0).key == "z");
+        CHECK(recording.index().at(1).key == "a");
+        CHECK(recording.index().at(2).key == "3/7");
+    }
+    SECTION("Invalid second file") {
+        for (const auto *invalid : {"<Event>", "<geometry/>", "<Event/><Event/>"}) {
+            std::ofstream(xml) << invalid;
+            const auto pack = runCaptured(
+                {"events", "pack", "-i", files.input, "-i", xml, "-o", files.recording});
+            CHECK(pack.code != 0);
+            CHECK(pack.mentions("NH1414"));
+            CHECK(pack.mentions(xml));
+            CHECK_FALSE(fs::exists(files.recording));
+        }
+        for (const auto &entry : fs::directory_iterator(files.directory)) {
+            CHECK(entry.is_regular_file());
+        }
+    }
+    SECTION("An invalid identity fails at encode time and identifies the second input") {
+        const auto bad = (files.directory / "bad.json").string();
+        std::ofstream(bad) << R"({"":{"Hits":{"H":[]}}})";
+        const auto pack =
+            runCaptured({"events", "pack", "-i", files.input, "-i", bad, "-o", files.recording});
+        CHECK(pack.code != 0);
+        CHECK(pack.mentions("NH1411"));
+        CHECK(pack.mentions(bad));
+        CHECK_FALSE(fs::exists(files.recording));
+    }
+    SECTION("Energy overrides require Phoenix for every input") {
+        for (const auto *scale : {"1", "0.001"}) {
+            CHECK(runCaptured({"events", "pack", "-i", xml, "-o", files.recording, "--event-format",
+                               "jivexml", "--event-energy-scale", scale})
+                      .code != 0);
+            CHECK(runCaptured({"events", "pack", "-i", files.input, "-i", xml, "-o",
+                               files.recording, "--event-energy-scale", scale})
+                      .code != 0);
+            CHECK_FALSE(fs::exists(files.recording));
+        }
+    }
 }
 
 TEST_CASE("events CLI refuses mixed input, bad units and invalid ordinals", "[cli][event]") {

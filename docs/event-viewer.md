@@ -223,6 +223,15 @@ For a native event-only session, run
 nodehammer viewer open --event-file event.xml --event-format jivexml
 ```
 
+To replay several events, pack their XML files in the order you want to
+browse them. The recording preserves the projected circles and track-to-hit
+links. The second command opens the second event.
+
+```bash
+nodehammer events pack -i first.xml -i second.xml -o run.nhe
+nodehammer viewer open --event-file run.nhe --event-index 1
+```
+
 ## Load JSON
 
 Open **View > Events** and choose **Open events…**. In the native and web
@@ -268,7 +277,7 @@ collections with the same kind and name.
 
 ## Open or publish a recording
 
-[Pack a JSON map](events-cli.md) once, or take an indexed recording from
+[Pack JSON or JiveXML files](events-cli.md), or take an indexed recording from
 [ACTS reconstruction](acts-events.md) or a [Geant4 run](framework-events.md).
 An NHE recording contains independent
 events, an index and a footer. The format is experimental. It preserves
