@@ -8,7 +8,6 @@
 #include <toml++/toml.hpp>
 
 #include <algorithm>
-#include <array>
 #include <deque>
 #include <optional>
 #include <span>
@@ -195,62 +194,98 @@ std::size_t manifestOffset(std::string_view text, toml::source_position target) 
     return offset;
 }
 
-void refreshLooseRoots(ZipWorkingSet &ws, std::string_view config_key,
+// Locate each key in the current text so either edit can add a missing value.
+// Keep the original comments, view and unrecognised keys byte for byte.
+bool setLooseRoot(std::string &text, std::string_view key, std::string_view path) {
+    const auto table = toml::parse(text);
+    const auto *project = table["project"].as_table();
+    if (!project && (table.contains("project") || !table["view"].is_table())) {
+        return false;
+    }
+    const auto value = table["project"][key];
+    std::ostringstream quoted;
+    quoted << toml::value{std::string{path}};
+    if (value) {
+        if (!value.is_string()) {
+            return false;
+        }
+        if (value.as_string()->get() != path) {
+            const auto &source = value.node()->source();
+            const auto start = manifestOffset(text, source.begin);
+            text.replace(start, manifestOffset(text, source.end) - start, quoted.str());
+        }
+        return true;
+    }
+
+    const std::string line = std::string{key} + " = " + quoted.str();
+    const std::string newline = text.contains("\r\n") ? "\r\n" : "\n";
+    if (!project) {
+        text += newline + "[project]" + newline + line + newline;
+    } else {
+        const auto start = manifestOffset(text, project->source().begin);
+        if (project->is_inline()) {
+            text.insert(start + 1, line + (project->empty() ? "" : ", "));
+        } else if (text.at(start) == '[') {
+            const auto next = text.find('\n', start);
+            if (next == std::string::npos) {
+                text += newline + line + newline;
+            } else {
+                text.insert(next + 1, line + newline);
+            }
+        } else {
+            // A dotted key such as project.config implicitly creates the table.
+            text.insert(start, "project." + line + newline);
+        }
+    }
+    return true;
+}
+
+bool refreshLooseRoots(ZipWorkingSet &ws, std::string_view config_key,
                        std::string_view geometry_key) {
     if (config_key.empty() || geometry_key.empty()) {
-        return;
+        return true;
     }
     const auto file = ws.read(kProjectManifestKey);
     if (!file) {
         stampRoots(ws, config_key, geometry_key);
-        return;
+        return true;
     }
-    // A loose file named nodehammer.toml may itself be the scene config.
+    if (config_key == kProjectManifestKey || geometry_key == kProjectManifestKey) {
+        return false;
+    }
     const auto bytes = file->span();
-    const auto old = parseProjectManifest(bytes);
-    if (!old || (old->config_key == config_key && old->geometry_key == geometry_key)) {
-        return;
-    }
-
-    // Replace only the two string tokens so comments, view settings and any
-    // unrecognized content survive. Edit from the end to keep positions valid.
     std::string text{reinterpret_cast<const char *>(bytes.data()), bytes.size()};
-    const auto table = toml::parse(text);
-    const auto project = table["project"];
-    std::array edits{std::pair{project["config"].as_string(), config_key},
-                     std::pair{project["geometry"].as_string(), geometry_key}};
-    if (edits[0].first->source().begin < edits[1].first->source().begin) {
-        std::swap(edits[0], edits[1]);
-    }
-    for (const auto &[value, key] : edits) {
-        if (value->get() == key) {
-            continue;
+    try {
+        if (!setLooseRoot(text, "config", config_key) ||
+            !setLooseRoot(text, "geometry", geometry_key)) {
+            return false;
         }
-        const auto start = manifestOffset(text, value->source().begin);
-        const auto end = manifestOffset(text, value->source().end);
-        std::ostringstream quoted;
-        quoted << toml::value{std::string{key}};
-        text.replace(start, end - start, quoted.str());
+    } catch (const toml::parse_error &) {
+        return false;
     }
     const auto updated = std::as_bytes(std::span{text});
     const auto roots = parseProjectManifest(updated);
     if (!roots || roots->config_key != config_key || roots->geometry_key != geometry_key) {
-        throw std::runtime_error("Could not update project roots in nodehammer.toml");
+        return false;
     }
     ws.writeEntry(kProjectManifestKey, std::vector<std::byte>(updated.begin(), updated.end()));
+    return true;
 }
 
 } // namespace
 
 ZipWorkingSet buildLooseArchive(const ProjectFs &bag, std::string_view config_key,
-                                std::string_view geometry_key) {
+                                std::string_view geometry_key, bool *roots_omitted) {
     auto ws = ZipWorkingSet::create();
     for (const auto &file : bag.progress()) {
         if (!takeInto(bag, ws, file.url, nullptr)) {
             throw std::runtime_error("could not read " + file.url);
         }
     }
-    refreshLooseRoots(ws, config_key, geometry_key);
+    const bool saved = refreshLooseRoots(ws, config_key, geometry_key);
+    if (roots_omitted) {
+        *roots_omitted = !saved;
+    }
     return ws;
 }
 

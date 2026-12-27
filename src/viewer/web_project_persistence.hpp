@@ -1,5 +1,7 @@
 #pragma once
 
+#include <viewer/project_manifest.hpp>
+
 #include <chrono>
 #include <cstdint>
 
@@ -41,6 +43,15 @@ class WebProjectPersistence {
 
     bool unsaved(std::uint64_t generation) const { return generation != saved_; }
     bool writable() const { return restore_ == Restore::Ready; }
+
+    // localStorage is flushed even when the IndexedDB read is still pending.
+    // Its selection must stay with the protected project until that read succeeds.
+    ProjectManifest rootsForSave(const ProjectManifest &stored, ProjectManifest current) const {
+        if (!writable()) {
+            return stored;
+        }
+        return current;
+    }
 
     bool due(std::uint64_t generation, Clock::time_point now) {
         if (generation != seen_) {

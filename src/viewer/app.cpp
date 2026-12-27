@@ -99,6 +99,10 @@ namespace {
 
 enum class ScrollInputMode { Wheel, Trackpad };
 
+constexpr std::string_view kRootsOmittedWarning =
+    "Kept nodehammer.toml unchanged. You may need to select the config and geometry again "
+    "when reopening the archive.";
+
 struct RetainedModal {
     std::uint64_t id{0};
     std::string title;
@@ -413,8 +417,7 @@ struct App::Impl {
     /// from persisted viewer state at startup and re-applied once the web
     /// app-mode project is restored (see applyRestoredRootKeys). Empty when the
     /// user has never made an explicit choice — the archive manifest wins then.
-    std::string persisted_root_config_key_;
-    std::string persisted_root_geometry_key_;
+    ProjectManifest persisted_roots_;
     /// One-shot latch: the persisted root selection has been applied to the
     /// current web app-mode project session. Keeps the frame-tick safety net
     /// (applyPersistedRootKeyOverride) from re-imposing the selection after the
@@ -694,8 +697,7 @@ void App::Impl::loadViewerConfigState() {
     // Stash the persisted build-root selection; it can't be applied yet because
     // the (web) project is restored asynchronously — applyRestoredRootKeys does
     // it once the working set is in hand.
-    persisted_root_config_key_ = state->root_config_key;
-    persisted_root_geometry_key_ = state->root_geometry_key;
+    persisted_roots_ = {state->root_config_key, state->root_geometry_key};
 
     const bool keep_launch_camera = launch_had_initial_camera || events.current.source.valid();
     applyViewerConfigState(*state, cfg, keep_launch_camera ? nullptr : &camera);
@@ -753,8 +755,11 @@ std::string App::Impl::currentViewerConfigStateToml() const {
     // The browser stores selection alongside its IDB project. Native loose
     // projects store the same keys in their own recovery directory.
     if (webAppModeProject()) {
-        state.root_config_key = build_controller_.rootConfigKey();
-        state.root_geometry_key = build_controller_.rootGeometryKey();
+        auto roots =
+            web_persistence_.rootsForSave(persisted_roots_, {build_controller_.rootConfigKey(),
+                                                             build_controller_.rootGeometryKey()});
+        state.root_config_key = std::move(roots.config_key);
+        state.root_geometry_key = std::move(roots.geometry_key);
     }
     return viewerConfigStateToToml(state);
 }
@@ -3433,11 +3438,11 @@ void App::Impl::applyPersistedRootKeyOverride() {
     const auto keyResolves = [this](const std::string &key) {
         return !key.empty() && project_->resolve(key).status == ResolveStatus::Ready;
     };
-    if (keyResolves(persisted_root_config_key_)) {
-        build_controller_.setRootConfigKey(persisted_root_config_key_);
+    if (keyResolves(persisted_roots_.config_key)) {
+        build_controller_.setRootConfigKey(persisted_roots_.config_key);
     }
-    if (keyResolves(persisted_root_geometry_key_)) {
-        build_controller_.setRootGeometryKey(persisted_root_geometry_key_);
+    if (keyResolves(persisted_roots_.geometry_key)) {
+        build_controller_.setRootGeometryKey(persisted_roots_.geometry_key);
     }
 }
 
@@ -3547,8 +3552,7 @@ void App::Impl::stashPersistedRootKeys() {
         return;
     }
     if (auto state = viewerConfigStateFromToml(*bytes)) {
-        persisted_root_config_key_ = state->root_config_key;
-        persisted_root_geometry_key_ = state->root_geometry_key;
+        persisted_roots_ = {state->root_config_key, state->root_geometry_key};
     }
 }
 
@@ -3614,8 +3618,9 @@ void App::Impl::createArchiveFromScene() try {
     const std::string geometry_key = build_controller_.rootGeometryKey();
 
     std::vector<std::string> skipped;
+    bool roots_omitted = false;
     auto ws = project_->name() == "bag"
-                  ? buildLooseArchive(*project_, config_key, geometry_key)
+                  ? buildLooseArchive(*project_, config_key, geometry_key, &roots_omitted)
                   : buildArchiveWorkingSet(*project_, config_key, geometry_key, &skipped);
 
     // The scene can be non-null while the build roots are empty (e.g. after
@@ -3640,6 +3645,9 @@ void App::Impl::createArchiveFromScene() try {
     active_modals.clear();
     build_controller_.setRootKeys(config_key, geometry_key);
 
+    if (roots_omitted) {
+        notifications.warning(kRootsOmittedWarning);
+    }
     if (!skipped.empty()) {
         notifications.warning("Archive bundle: " + std::to_string(skipped.size()) +
                               " file(s) could not be read and were omitted");
@@ -3667,12 +3675,13 @@ void App::Impl::saveActiveArchiveTo(const std::filesystem::path &path) {
             pending_change_.reset();
             return;
         }
+        bool roots_omitted = false;
         std::optional<ArchiveProjectFs> exported;
         if (!archive) {
             // A loose project can be incomplete. Export it without promoting
             // or changing the active project if the write fails.
             auto ws = buildLooseArchive(*project_, build_controller_.rootConfigKey(),
-                                        build_controller_.rootGeometryKey());
+                                        build_controller_.rootGeometryKey(), &roots_omitted);
             exported.emplace(std::move(ws));
             exported->setLogSink(&notifications);
             archive = &*exported;
@@ -3682,6 +3691,9 @@ void App::Impl::saveActiveArchiveTo(const std::filesystem::path &path) {
             return;
         }
         notifications.info("Saved archive to " + path.filename().string());
+        if (roots_omitted) {
+            notifications.warning(kRootsOmittedWarning);
+        }
         if (pending_change_) {
             // The incoming archive was read before we saved. Reopening the
             // same file must present the saved contents, never its old bytes.

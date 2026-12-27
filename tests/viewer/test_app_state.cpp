@@ -45,6 +45,26 @@ TEST_CASE("A delayed or failed browser restore protects the previous project") {
     }
 }
 
+TEST_CASE("Unloading while browser recovery is blocked preserves the saved build roots") {
+    WebProjectPersistence slot;
+    const ProjectManifest saved{"detector.toml", "detector.nhb"};
+    slot.beginRestore(1);
+    CHECK(slot.rootsForSave(saved, {}).config_key == saved.config_key);
+    slot.finishRestore(false);
+    const ProjectManifest other{"other.toml", "other.nhb"};
+    const auto kept = slot.rootsForSave(saved, other);
+    ViewerConfigState state;
+    state.root_config_key = kept.config_key;
+    state.root_geometry_key = kept.geometry_key;
+    const auto restored = viewerConfigStateFromToml(viewerConfigStateToToml(state));
+    REQUIRE(restored);
+    CHECK(restored->root_config_key == saved.config_key);
+    CHECK(restored->root_geometry_key == saved.geometry_key);
+    slot.beginRestore(1);
+    slot.finishRestore(true);
+    CHECK(slot.rootsForSave(saved, other).config_key == other.config_key);
+}
+
 TEST_CASE("Browser autosave waits for a successful commit of the current project") {
     using namespace std::chrono_literals;
     WebProjectPersistence state;

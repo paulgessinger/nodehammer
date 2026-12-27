@@ -672,7 +672,9 @@ Opening an invalid archive also leaves it in place.
 | Locked publication | The project is read-only. | Reloading fetches it again. |
 
 If a browser storage read fails or the archive cannot be opened, autosave
-pauses. Reload to retry. **File > Replace saved copy** asks for confirmation
+pauses. The saved config and geometry selection stays with the protected
+copy, even if you edit another project. Reload to retry.
+**File > Replace saved copy** asks for confirmation
 before resuming autosave with the current project. An empty project clears
 the slot. The action stays unavailable while the initial read is pending.
 
@@ -684,6 +686,12 @@ claim the recovery slot, it uses temporary storage and warns when the user
 starts a loose project. Creating an archive from a recoverable project keeps
 the original loose files until the archive is saved or explicitly discarded.
 Subsequent archive edits require a save.
+
+When both roots are selected, loose-file export records them in the archived
+`nodehammer.toml` and preserves the existing view settings. If that file
+is itself the selected scene config or cannot safely hold the roots, the
+viewer keeps it unchanged and warns that you may need to select the files
+again after reopening.
 
 ---
 

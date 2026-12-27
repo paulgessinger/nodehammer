@@ -266,6 +266,49 @@ TEST_CASE("Loose export changes only stale manifest roots", "[viewer][archive_ex
     CHECK(asString(incomplete.read("nodehammer.toml")->span()) == original);
 }
 
+TEST_CASE("Loose export completes view-only and partial manifests", "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    const std::string view = "[view]\nauto_orbit = true # keep this";
+    for (const std::string prefix :
+         {"", "[project] # scene\nconfig = 'old.toml'\n", "[project]\ngeometry = 'old.nhb'\n",
+          "project = { config = 'old.toml' }\n", "project.geometry = 'old.nhb'\n"}) {
+        CAPTURE(prefix);
+        BagProjectFs bag;
+        bag.addBytes("nodehammer.toml", asBytes(prefix + view));
+        bool omitted = true;
+        auto archive = buildLooseArchive(bag, "scene.toml", "det.nhb", &omitted);
+        CHECK_FALSE(omitted);
+        const auto file = archive.read("nodehammer.toml");
+        REQUIRE(file);
+        const auto roots = parseProjectManifest(file->span());
+        REQUIRE(roots);
+        CHECK(roots->config_key == "scene.toml");
+        CHECK(roots->geometry_key == "det.nhb");
+        CHECK(asString(file->span()).contains(view));
+        if (prefix.contains("# scene")) {
+            CHECK(asString(file->span()).contains("[project] # scene\n"));
+        }
+    }
+}
+
+TEST_CASE("Loose export preserves active configs and incompatible TOML",
+          "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    const auto check = [](std::string_view original, std::string_view config) {
+        BagProjectFs bag;
+        bag.addBytes("nodehammer.toml", asBytes(original));
+        bool omitted = false;
+        auto archive = buildLooseArchive(bag, config, "det.nhb", &omitted);
+        CHECK(omitted);
+        CHECK(asString(archive.read("nodehammer.toml")->span()) == original);
+    };
+    check("[view]\nauto_orbit = true\n", "nodehammer.toml");
+    check("[project]\nconfig = 'old'\ngeometry = 'other'\n", "nodehammer.toml");
+    check("custom = 1", "scene.toml");
+    check("[view\n", "scene.toml");
+    check("[project]\ngeometry = 123\n", "scene.toml");
+}
+
 TEST_CASE("Archive save prompts guard dirty working sets and failed writes",
           "[viewer][archive_export]") {
     using namespace nodehammer::viewer;
