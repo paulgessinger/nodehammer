@@ -35,7 +35,7 @@ readers who never open this document — keep the two in sync when a term change
 | **Working set** | the live editable `ZipWorkingSet` that *is* the project (web always; native archive mode). |
 | **Archive** | a serialized **`.nhproj`** (ZIP container; PK magic intact) of a working set — the portable, publishable content unit. No `.zip` projects, no legacy formats. |
 | **Project manifest** | root `nodehammer.toml` *inside* the archive: `[project]` (entry config/geometry keys) + `[view]` (initial steer). Makes an archive self-describing on every platform. |
-| **Sidecar** | the `nh_manifest.json` next to `viewer.html` (already fetched by convention on load; 404 → app mode). Points at archive(s) + carries deployment presentation (lock, steer overrides). |
+| **Sidecar** | the `nh_manifest.json` next to `index.html` (already fetched by convention on load; 404 → app mode). Points at archive(s) + carries deployment presentation (lock, steer overrides). |
 | **Steer** (view-state) | camera / angle-cut / rotation / toggles / selected-archive — the ephemeral per-link layer that lives in the URL query. |
 | **Provenance** | `Empty \| Local(name) \| Remote(url)` — where the working set came from; drives persistence + posture. |
 | **Package** | the self-contained deployable folder emitted by "Publish". |
@@ -285,12 +285,9 @@ not a scratchpad:
   app's saved view and project selection intact when visiting a publication on
   the same origin. A publication waits for the first framed scene before saving
   or syncing its view. Dock layout and render quality remain shared.
-- **Publish package** emits a self-contained static folder (`viewer.html` + the three
-  runtime pairs + `nh_manifest.json` + `project.<hash>.nhproj`), droppable on any
-  static host with zero server code (§6.6). Web app-mode publish fetches its own
-  same-origin runtime siblings and zips them with the generated sidecar + archive into
-  a download; native publish writes the same folder *if* the distribution ships the web
-  runtime (§6.6, feasibility TBD). Content-hashed archive filename = free cache-bust.
+- **Publish package** in the web viewer downloads a ZIP containing the
+  viewer, sidecar and archive. The native CLI writes a directory. See
+  [§6.6](#66-the-publish-package) for runtime contents and archive naming.
 
 ---
 

@@ -200,34 +200,36 @@ EM_JS(void, nh_viewer_publish_fetch_runtime, (const char *files, int schema), {
     var path = window.location.pathname;
     var base = path.slice(0, path.lastIndexOf('/') + 1);
     var names = JSON.parse(UTF8ToString(files));
-    var batch = new AbortController(), stalledFile;
+    var batch = new AbortController(), timer, stalled = false;
+    // Browsers can queue requests behind a large Wasm download. Give the
+    // entire batch one minute without progress before offering a retry.
+    function progress() {
+        if (batch.signal.aborted) { return; }
+        clearTimeout(timer);
+        timer = setTimeout(function() {
+            stalled = true;
+            batch.abort();
+        }, 60000);
+    }
+    progress();
     // Keep callbacks out of the individual fetches. A failed batch may have
     // outstanding requests by the time the user starts another publication.
     Promise.all(names.map(async function(name) {
-        // Give a slow link time to finish, but let the user retry a stalled
-        // transfer without reloading and losing their current edits.
-        var timer;
-        function progress() {
-            clearTimeout(timer);
-            timer = setTimeout(function() {
-                stalledFile = name;
-                batch.abort();
-            }, 60000);
-        }
         try {
-            progress();
             var response = await fetch(base + name, { cache: 'no-store', signal: batch.signal });
             if (response.status !== 200) { throw new Error('HTTP ' + response.status); }
+            progress();
             if (response.body && typeof TransformStream !== 'undefined') {
                 response = new Response(response.body.pipeThrough(new TransformStream({
                     transform: function(chunk, sink) {
-                        progress();
+                        if (chunk.byteLength) { progress(); }
                         sink.enqueue(chunk);
                     }
                 })));
             }
             var bytes = new Uint8Array(await response.arrayBuffer());
             if (!bytes.length) { throw new Error('empty file'); }
+            progress();
             if (name === 'nh_runtime.json') {
                 var stamp = JSON.parse(new TextDecoder().decode(bytes));
                 if (stamp['schema'] !== schema || typeof stamp['version'] !== 'string') {
@@ -245,10 +247,8 @@ EM_JS(void, nh_viewer_publish_fetch_runtime, (const char *files, int schema), {
             }
             return bytes;
         } catch (error) {
-            if (stalledFile) { throw new Error(stalledFile + ': download stalled'); }
+            if (stalled) { throw new Error(name + ': download stalled'); }
             throw new Error(name + ': ' + (error instanceof Error ? error.message : String(error)));
-        } finally {
-            clearTimeout(timer);
         }
     })).then(function(results) {
         results.forEach(function(bytes, i) {
@@ -267,6 +267,8 @@ EM_JS(void, nh_viewer_publish_fetch_runtime, (const char *files, int schema), {
         batch.abort();
         Module['ccall']('nh_viewer_publish_finalize', null, ['string'],
                         [error instanceof Error ? error.message : String(error)]);
+    }).finally(function() {
+        clearTimeout(timer);
     });
 });
 // clang-format on

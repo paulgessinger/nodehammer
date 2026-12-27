@@ -286,6 +286,40 @@ test('Publish package passes every runtime file intact before finishing successf
     }
 });
 
+test('Publish package keeps queued files alive while another file makes progress', async () => {
+    const timers = new Set();
+    let stream, release;
+    const result = publishRuntime({
+        'nodehammer-wgpu.wasm': new Response(new ReadableStream({
+            start(controller) { stream = controller; },
+        })),
+        'compute_worker.js': signal => new Promise((resolve, reject) => {
+            release = () => resolve(new Response(runtime['compute_worker.js']));
+            signal.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    }, {
+        setTimeout(fn, delay) {
+            assert.equal(delay, 60000);
+            timers.add(fn);
+            return fn;
+        },
+        clearTimeout: fn => timers.delete(fn),
+    });
+    await tick();
+    const [initial] = timers;
+    assert.equal(timers.size, 1);
+    stream.enqueue(runtime['nodehammer-wgpu.wasm']);
+    await tick();
+    assert.equal(timers.size, 1);
+    assert.ok(!timers.has(initial));
+    stream.close();
+    release();
+    const { staged, finishes } = await result;
+    assert.deepEqual(finishes, [0]);
+    assert.deepEqual(staged['nodehammer-wgpu.wasm'], runtime['nodehammer-wgpu.wasm']);
+    assert.equal(timers.size, 0);
+});
+
 test('Publish package aborts a stalled transfer so the user can retry', async () => {
     const timers = new Set();
     const result = publishRuntime({
