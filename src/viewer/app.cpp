@@ -11,10 +11,14 @@
 #include "blit_pass.hpp"
 #include "build_controller.hpp"
 #include "composite_pass.hpp"
-#include "detail/file_io.hpp"
 #include "detector_pick.hpp"
 #include "detector_tree.hpp"
 #include "diagnostic_codes.hpp"
+#include "event/event_record_internal.hpp"
+#include "event/event_record_validation.hpp"
+#ifndef __EMSCRIPTEN__
+#include "event_load_job.hpp"
+#endif
 #include "event_outlines.hpp"
 #include "event_pick.hpp"
 #include "event_renderer.hpp"
@@ -251,8 +255,18 @@ struct App::Impl {
     std::shared_ptr<const BrowserRecording> pending_recording;
     std::size_t pending_ordinal{};
     bool initialized{};
-    std::uint32_t requestEvents() {
+#ifndef __EMSCRIPTEN__
+    EventLoadJob event_load;
+    void pollEventLoad();
+#endif
+    void cancelEventRead() {
         pending_recording.reset();
+#ifndef __EMSCRIPTEN__
+        event_load.cancel();
+#endif
+    }
+    std::uint32_t requestEvents() {
+        cancelEventRead();
         return event_session.request();
     }
     void fetchRecord(std::shared_ptr<const BrowserRecording> source, std::size_t ordinal) {
@@ -527,6 +541,7 @@ struct App::Impl {
     void selectEvent(std::size_t index, float scale);
     void frameEvent();
     void resetOutlines();
+    float effectiveEventScale(const EventScene &event, const EventSource &source) const;
     void prepareEventGeometry();
     void outlineError(const std::string &message);
     void clearEvents(bool detach = true);
@@ -566,6 +581,11 @@ struct App::Impl {
     // throttle to a low rate, or hold a cached still. Computed identically at
     // three sites in render()/onFrame(); centralized here.
     [[nodiscard]] bool jobsRunning() const {
+#ifndef __EMSCRIPTEN__
+        if (event_load.busy()) {
+            return true;
+        }
+#endif
         const auto cut = booleanCutStatus();
         return !ibl_baker_.installed() || cut.build_in_progress || cut.cut_upload_pending ||
                cut.rebuild_pending ||
@@ -1088,17 +1108,21 @@ void App::Impl::outlineError(const std::string &message) {
     }
 }
 
+float App::Impl::effectiveEventScale(const EventScene &event, const EventSource &source) const {
+    // The catalog match is local to this event, even within a recording.
+    const auto &sceneSource = build_controller_.sourceScene();
+    if (scene_uploaded && sceneSource && !source.detector && !cfg.event_world_scale_explicit) {
+        return eventDetectorScale(event, *sceneSource).value_or(cfg.event_world_scale);
+    }
+    return cfg.event_world_scale;
+}
+
 void App::Impl::prepareEventGeometry() {
     events.visible_outlines = 0;
     events.outline_note.clear();
     const auto &detector = events.source.detector;
     const auto &sceneSource = build_controller_.sourceScene();
-    // A catalog match is local to this event and detector. Keep the configured
-    // scale for later unbound events, whichever download finishes first.
-    float scale = cfg.event_world_scale;
-    if (scene_uploaded && sceneSource && !detector && !cfg.event_world_scale_explicit) {
-        scale = eventDetectorScale(events.current.source, *sceneSource).value_or(scale);
-    }
+    const float scale = effectiveEventScale(events.current.source, events.source);
     const auto options = eventOptions(scale);
     if (cfg.connection) {
         cfg.connection->setEventOptions(options);
@@ -1173,7 +1197,7 @@ void App::Impl::frameEvent() {
 }
 
 void App::Impl::clearEvents(bool detach) {
-    pending_recording.reset();
+    cancelEventRead();
     undecided_json.clear();
     resetOutlines();
     event_renderer.clear();
@@ -1235,6 +1259,13 @@ void App::Impl::readEvents(std::uint32_t request, std::string_view json, std::st
         return;
     }
     last_activity_time = stm_now();
+#ifndef __EMSCRIPTEN__
+    event_load.start({.request = request,
+                      .input = std::string{json},
+                      .options = eventOptions(cfg.event_world_scale),
+                      .format = std::string{format},
+                      .energy_scale = scale});
+#else
     try {
         openEvents(loadEvents(json, format, scale));
     } catch (const Error &error) {
@@ -1249,7 +1280,56 @@ void App::Impl::readEvents(std::uint32_t request, std::string_view json, std::st
     } catch (const std::exception &error) {
         notifications.error(error.what());
     }
+#endif
 }
+
+#ifndef __EMSCRIPTEN__
+void App::Impl::pollEventLoad() {
+    auto result = event_load.poll();
+    if (!result || !event_session.current(result->request)) {
+        return;
+    }
+    last_activity_time = stm_now();
+    const auto options = eventOptions(effectiveEventScale(result->data.source, result->source));
+    if (!result->error && result->options != options) {
+        // Detector projection, units or track display may have changed. Reuse
+        // the immutable rows, keeping the replacement CPU work off this frame.
+        event_load.start({.request = result->request,
+                          .input = std::move(result->source),
+                          .options = options,
+                          .index = result->index,
+                          .decoded = std::move(result->data.source)});
+        return;
+    }
+    const bool seek = events.loading_index.has_value();
+    events.loading_index.reset();
+    if (!result->undecided_json.empty()) {
+        undecided_json = std::move(result->undecided_json);
+        ui_state.show_events = ui_state.focus_events = true;
+        return;
+    }
+    try {
+        if (result->error) {
+            std::rethrow_exception(result->error);
+        }
+        if (event_session.open(
+                result->request, std::move(result->source), result->index, options,
+                [this](const auto &data) { event_renderer.upload(data); },
+                std::move(result->data))) {
+            eventInstalled();
+            if (!seek) {
+                ui_state.show_events = ui_state.focus_events = true;
+            }
+        }
+    } catch (const Error &error) {
+        notifications.error(error.context().empty()
+                                ? std::string(error.what())
+                                : std::format("{}: {}", error.context(), error.what()));
+    } catch (const std::exception &error) {
+        notifications.error(error.what());
+    }
+}
+#endif
 
 void App::Impl::eventInstalled() {
     pending_recording.reset();
@@ -1280,10 +1360,25 @@ void App::Impl::eventInstalled() {
 void App::Impl::selectEvent(std::size_t index, float scale) {
     try {
         const bool changed_units = eventScale() != scale;
-        if (events.source.browser &&
-            (index != events.index || (events.loading_index && !changed_units))) {
-            fetchRecord(events.source.browser, index);
-            return;
+        if (index != events.index || (events.loading_index && !changed_units)) {
+            if (events.source.browser) {
+                fetchRecord(events.source.browser, index);
+                return;
+            }
+#ifndef __EMSCRIPTEN__
+            if (events.source.recording) {
+                const auto request = requestEvents();
+                if (index == events.index) {
+                    return; // Back to the displayed event cancels a pending seek.
+                }
+                events.loading_index = index;
+                event_load.start({.request = request,
+                                  .input = events.source,
+                                  .options = eventOptions(scale),
+                                  .index = index});
+                return;
+            }
+#endif
         }
         event_session.select(index, eventOptions(scale),
                              [this](const auto &data) { event_renderer.upload(data); });
@@ -2881,7 +2976,7 @@ void App::Impl::processCommands() {
         } else if (const auto *begin = std::get_if<commands::BeginEvent>(&command)) {
             const bool new_session = !event_session.continues(begin->step);
             if (event_session.begin(begin->step)) {
-                pending_recording.reset();
+                cancelEventRead();
                 undecided_json = {};
                 if (new_session) {
                     ui_state.show_events = ui_state.focus_events = true;
@@ -3833,6 +3928,9 @@ void App::Impl::renderActiveModal() {
 void App::Impl::onFrame() {
     // Drain before computing idle: external commands wake an unfocused viewer.
     processCommands();
+#ifndef __EMSCRIPTEN__
+    pollEventLoad();
+#endif
     // Resolve idle-mode once per frame: shouldThrottleIdle reads
     // event-loop state (input timestamp, focus, drag hover) that
     // doesn't change during onFrame, so a single read is fine. Used
@@ -4203,15 +4301,18 @@ void App::Impl::onFrame() {
         undecided_json = {};
         picker_format = format;
         picker_energy_scale = scale;
-        // Browser dialogs are asynchronous. Cancelling one must not abort
-        // an in-flight seek. The web picker starts its read on file choice.
-#ifdef __EMSCRIPTEN__
-        platform_->openEventPicker(0);
-#else
-        platform_->openEventPicker(requestEvents());
-#endif
+        // Only a confirmed file choice supersedes an in-flight seek.
+        platform_->openEventPicker();
     };
-    if (!undecided_json.empty()) {
+#ifndef __EMSCRIPTEN__
+    if (event_load.pending() && !events.loading_index) {
+        ui_actions.cancel_event_load = [this]() {
+            requestEvents();
+            undecided_json.clear();
+        };
+    }
+#endif
+    if (!undecided_json.empty() && !ui_actions.cancel_event_load) {
         ui_actions.resolve_format = [this](std::string_view format, std::optional<double> scale) {
             if (format.empty()) {
                 undecided_json = {};
@@ -4462,22 +4563,36 @@ void App::Impl::onCleanup() {
     sg_shutdown();
 }
 
-void App::onEventPath(std::uint32_t request_id, const std::filesystem::path &path) {
-    if (!impl_->event_session.current(request_id)) {
+#ifndef __EMSCRIPTEN__
+void App::startEventFile(std::optional<double> energy_scale) {
+    auto &app = *impl_;
+    const auto request = app.requestEvents();
+    app.ui_state.show_events = app.ui_state.focus_events = true;
+    app.event_load.start({.request = request,
+                          .input = std::filesystem::path{app.cfg.event_file},
+                          .options = app.eventOptions(app.cfg.event_world_scale),
+                          .index = app.cfg.event_index,
+                          .format = app.cfg.event_format,
+                          .energy_scale = energy_scale,
+                          .key = app.cfg.event_key});
+}
+
+void App::onEventPath(const std::filesystem::path &path) {
+    if (impl_->event_session.attached()) {
+        impl_->notifications.info("Stop the live event before opening a file.");
         return;
     }
-    if (impl_->picker_format == "auto" || impl_->picker_format == "nhe") {
-        std::ifstream input(path, std::ios::binary);
-        std::array<char, 4> magic{};
-        if (path.extension() == ".nhe" ||
-            (input.read(magic.data(), 4) && std::string_view{magic.data(), 4} == "NHE1")) {
-            impl_->openEvents(
-                openEventPath(path, impl_->picker_format, impl_->picker_energy_scale));
-            return;
-        }
-    }
-    onEventFile(request_id, nodehammer::detail::file_io::readFile(path));
+    impl_->event_load.start({.request = impl_->requestEvents(),
+                             .input = path,
+                             .options = impl_->eventOptions(impl_->cfg.event_world_scale),
+                             .format = impl_->picker_format,
+                             .energy_scale = impl_->picker_energy_scale});
 }
+
+void App::onEventPickerError(std::string message) {
+    impl_->notifications.error(std::move(message));
+}
+#endif
 
 void App::onEventFile(std::uint32_t request_id, std::span<const std::byte> bytes) {
     impl_->readEvents(request_id, {reinterpret_cast<const char *>(bytes.data()), bytes.size()},
@@ -4509,33 +4624,43 @@ void App::onEventIndex(std::uint32_t request, std::shared_ptr<const BrowserRecor
 
 void App::onPublishedEvent(std::uint32_t request, std::span<const std::byte> bytes,
                            std::string_view key, std::optional<std::size_t> ordinal, bool indexed,
-                           bool published) {
+                           bool published, bool worker_decoded) {
     auto &app = *impl_;
     if (!app.event_session.current(request)) {
         return;
     }
-    if (!indexed) {
+    EventSource source;
+    if (indexed) {
+        app.events.loading_index.reset();
+        source.browser = std::move(app.pending_recording);
+        if (!source.browser) {
+            return;
+        }
+        source.ordinal = app.pending_ordinal;
+    }
+    if (worker_decoded) {
+        // Only the dedicated worker supplies verified NHF2 bytes. Row expansion,
+        // scene limits and semantic validation run once in the viewer's heap.
+        auto remaining = nodehammer::detail::sceneBudget;
+        auto scene = nodehammer::detail::materializeEvent(bytes, remaining);
+        if (indexed) {
+            nodehammer::detail::verifyEventIdentity(source.browser->index.at(source.ordinal),
+                                                    scene);
+        }
+        source.events.push_back(std::move(scene));
+    } else if (indexed) {
+        source.events.push_back(
+            decodeIndexedEvent(source.browser->index.at(source.ordinal), bytes));
+    } else {
         const std::string_view input{reinterpret_cast<const char *>(bytes.data()), bytes.size()};
         const bool raw = input.starts_with("NHE1");
-        auto source = loadEvents(input, raw ? "nhe" : app.cfg.event_format,
-                                 raw || app.cfg.event_energy_scale == 1.0
-                                     ? std::nullopt
-                                     : std::optional{app.cfg.event_energy_scale});
-        const auto selected = source.find(key, ordinal);
-        source.published = published;
-        app.openEvents(std::move(source), selected);
-        return;
+        source = loadEvents(input, raw ? "nhe" : app.cfg.event_format,
+                            raw || app.cfg.event_energy_scale == 1.0
+                                ? std::nullopt
+                                : std::optional{app.cfg.event_energy_scale});
     }
-    EventSource source;
-    app.events.loading_index.reset();
-    source.browser = std::move(app.pending_recording);
-    if (!source.browser) {
-        return;
-    }
-    source.ordinal = app.pending_ordinal;
     source.published = published;
-    source.events.push_back(decodeIndexedEvent(source.browser->index.at(source.ordinal), bytes));
-    const auto selected = source.ordinal;
+    const auto selected = indexed ? source.ordinal : source.find(key, ordinal);
     app.openEvents(std::move(source), selected);
 }
 
@@ -4716,6 +4841,18 @@ App *App::Handle::operator->() const noexcept { return slot().get(); }
 App &App::Handle::operator*() const noexcept { return *slot(); }
 
 int App::run() {
+#ifndef __EMSCRIPTEN__
+    // Only --event-file can be pending before the window opens. Report CLI
+    // errors here because the macOS event loop never returns to its caller.
+    if (auto result = impl_->event_load.wait()) {
+        if (result->error) {
+            std::rethrow_exception(result->error);
+        }
+        impl_->event_session.open(
+            result->request, std::move(result->source), result->index, result->options,
+            [](const auto &) {}, std::move(result->data));
+    }
+#endif
     sapp_desc desc{};
     desc.user_data = impl_.get();
     desc.init_userdata_cb = &Impl::initCb;

@@ -2,8 +2,8 @@
 //
 // This is the second wasm instance in the "compute off the main thread without
 // SharedArrayBuffer" design (see docs / the web-worker-compute branch). It links
-// only the pipeline core — no sokol/viewer/GL — and exposes a single C entry the
-// worker JS calls per build. Parallelism comes from this running in a separate
+// only the pipeline core — no sokol/viewer/GL — and exposes entry points for
+// scene builds and NHE decoding. Parallelism comes from running in a separate
 // Worker thread with its own heap; data crosses the boundary as bytes
 // (semantic .nhb in, render .nhr out), so no pthreads / cross-origin isolation
 // is required.
@@ -23,6 +23,7 @@
 // the caller passes the bytes only when the epoch changes.
 
 #include <config/config_loader.hpp>
+#include <event/event_record_internal.hpp>
 #include <ir/fb/render/flatbuffer.hpp>
 #include <ir/fb/semantic/importer.hpp>
 #include <scene_build.hpp>
@@ -42,6 +43,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -113,6 +115,15 @@ EM_JS(void, nh_compute_emit_error, (const char *msg), {
         postMessage({ 'nh': 'error', 'message': UTF8ToString(msg) });
     }
 });
+
+EM_JS(void, nh_compute_event_result, (uint32_t request, const uint8_t *data, size_t length), {
+    const buffer = HEAPU8.slice(data, data + length).buffer;
+    postMessage({ 'nh': 'event', 'request': request >>> 0, 'buffer': buffer }, [buffer]);
+});
+
+EM_JS(void, nh_compute_event_error, (uint32_t request, const char *msg), {
+    postMessage({ 'nh': 'event-error', 'request': request >>> 0, 'message': UTF8ToString(msg) });
+});
 // clang-format on
 
 // Only profiling builds collect timings; the callback is local to the Node
@@ -165,6 +176,25 @@ ComputeCache &cache() {
 } // namespace
 
 extern "C" {
+
+// Send only the verified NHF2 bytes. The viewer owns its own heap and expands
+// the rows once, after checking that this seek is still current.
+EMSCRIPTEN_KEEPALIVE
+void nh_compute_event(std::uint32_t request, const std::uint8_t *data, std::size_t length,
+                      std::uint32_t indexed_length, std::uint32_t checksum) {
+    try {
+        const auto record = std::as_bytes(std::span{data, length});
+        if (indexed_length != 0) {
+            nodehammer::detail::verifyEventRange(record, indexed_length, checksum);
+        }
+        std::vector<std::byte> scratch;
+        const auto payload = nodehammer::detail::unpackEventRecord(record, scratch);
+        nh_compute_event_result(request, reinterpret_cast<const std::uint8_t *>(payload.data()),
+                                payload.size());
+    } catch (const Error &e) {
+        nh_compute_event_error(request, (std::string{"["} + e.code() + "] " + e.what()).c_str());
+    }
+}
 
 // Build a render scene from a (cached or freshly supplied) semantic scene.
 //

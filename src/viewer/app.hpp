@@ -84,8 +84,13 @@ class App {
                       std::string_view key, std::optional<std::size_t> ordinal);
     void onPublishedEvent(std::uint32_t request, std::span<const std::byte> bytes,
                           std::string_view key, std::optional<std::size_t> ordinal, bool indexed,
-                          bool published);
-    void onEventPath(std::uint32_t request_id, const std::filesystem::path &path);
+                          bool published, bool worker_decoded);
+#ifndef __EMSCRIPTEN__
+    /// Start the CLI event read during project setup. run() validates it before opening a window.
+    void startEventFile(std::optional<double> energy_scale);
+    void onEventPath(const std::filesystem::path &path);
+    void onEventPickerError(std::string message);
+#endif
     void onEventFile(std::uint32_t request_id, std::span<const std::byte> bytes);
     void onEventFileError(std::uint32_t request_id, std::string message);
 

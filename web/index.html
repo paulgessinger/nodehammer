@@ -306,7 +306,7 @@
                 }
             }
 
-            // Avoid a second Wasm download, heap and copy of the scene on phones.
+            // Avoid extra Wasm heaps for both geometry and event decoding on phones.
             // The layout can change on rotation, the compute backend cannot.
             const compactDevice = window.matchMedia(
                 '(pointer: coarse) and (max-width: 1024px), (pointer: coarse) and (max-height: 600px)');
@@ -409,6 +409,7 @@
             progress.log(useWorker && typeof Worker === 'function' ? 'Worker build' : 'Main thread build');
             let lastError;
             window.Module = {
+                createComputeJob: useWorker ? createComputeJob : null,
                 canvas: document.getElementById('canvas'),
                 compactDevice: compactDevice,
                 useWorker: useWorker,
@@ -464,31 +465,170 @@
             document.body.appendChild(s);
         }
 
+        // A channel owns one worker and allows one outstanding request. Keep
+        // geometry and event channels independent: a seek must never wait for
+        // tessellation or evict the geometry worker's cached pristine scene.
+        function createComputeJob(kind, onMessage, onFatal) {
+            if (typeof Worker !== 'function' || location.protocol === 'file:') return null;
+
+            const event = kind === 'event';
+            let worker, pending, timer, failed = false;
+            function close() {
+                if (timer !== undefined) clearTimeout(timer);
+                worker?.terminate();
+                worker = null;
+            }
+            function fail(error) {
+                if (failed) return;
+                failed = true;
+                close();
+                onFatal(error?.message || 'Compute worker unavailable');
+            }
+            function connect() {
+                const current = new Worker(event ? 'compute_worker.js?events=1' : 'compute_worker.js');
+                worker = current;
+                current.onerror = error => {
+                    error?.preventDefault?.();
+                    if (current === worker) fail(error);
+                };
+                current.onmessageerror = () => {
+                    if (current === worker) fail(new Error('compute: could not read worker response'));
+                };
+                current.onmessage = ({data}) => {
+                    if (current !== worker) return;
+                    if (data?.fatal) return fail(data);
+                    if (pending === undefined) return;
+                    if (event) {
+                        if (data?.request !== pending) return;
+                        if (data.nh !== 'event-error' && data.nh !== 'event') return fail(data);
+                        clearTimeout(timer);
+                        timer = setTimeout(close, 30000);
+                    } else {
+                        if (data?.nh === 'progress') return onMessage(data);
+                        if (data?.nh === 'result' && data.epoch !== pending) return;
+                        if (data?.nh !== 'result' && data?.nh !== 'error') return;
+                    }
+                    pending = undefined;
+                    // Heap growth or copying the result can fail on the viewer side.
+                    try { onMessage(data); } catch (error) { fail(error); }
+                };
+            }
+            // Start the geometry module during scene fetch. Event callers
+            // create their channel lazily and release its heap after idle.
+            try { connect(); } catch (error) {
+                fail(error);
+                return null;
+            }
+            function post(message, transfer) {
+                if (failed) return;
+                try {
+                    if (!worker) connect();
+                    pending = event ? message.request >>> 0 : message.epoch >>> 0;
+                    if (event) {
+                        clearTimeout(timer);
+                        timer = setTimeout(fail, 30000);
+                    }
+                    worker.postMessage(message, transfer);
+                } catch (error) {
+                    fail(error);
+                }
+            }
+            return { post, fail };
+        }
+
+        // Only event navigation replaces a queued request. Retain the original
+        // record for inline fallback, but never retry rejected content.
+        function eventDecoder(createJob) {
+            let channel, active, queued, disabled = !createJob;
+            function finish(payload, error) {
+                active.signal.removeEventListener('abort', active.cancel);
+                if (error) active.reject(error);
+                else active.resolve(payload);
+                active = null;
+                if (queued) {
+                    const next = queued;
+                    queued = null;
+                    start(next);
+                }
+            }
+            function unavailable() {
+                disabled = true;
+                if (active) finish();
+            }
+            function receive(data) {
+                if (data.nh === 'event-error') {
+                    finish(null, new Error(data.message || 'Invalid event record'));
+                } else if (data.buffer instanceof ArrayBuffer && data.buffer.byteLength === active.length) {
+                    finish(new Uint8Array(data.buffer));
+                } else {
+                    unavailable();
+                }
+            }
+            function start(job) {
+                active = job;
+                if (disabled) return finish();
+                channel ??= createJob('event', receive, unavailable);
+                if (!channel) return unavailable();
+                try {
+                    // Never detach a read window or the full-download cache.
+                    const buffer = job.record.slice().buffer;
+                    job.record = null;
+                    const {request, indexedLength, checksum} = job;
+                    channel.post({nh: 'event', request, indexedLength, checksum, buffer}, [buffer]);
+                } catch (error) {
+                    channel.fail(error);
+                }
+            }
+            return function (record, request, indexedLength, checksum, signal) {
+                if (disabled || record.length < 28) return;
+                const header = new DataView(record.buffer, record.byteOffset, 28);
+                if (header.getUint32(0) !== 0x4e484531) return; // NHE1
+                // Look at both sizes so highly compressed events also qualify.
+                // The worker checks all lengths before allocating decoded bytes.
+                const length = Number(header.getBigUint64(16, true));
+                if (Math.max(length, record.length) < 1024 * 1024) return;
+                return new Promise((resolve, reject) => {
+                    // A seek aborts its predecessor. Let an in-flight decode
+                    // finish on the warm worker, keeping only the latest waiter.
+                    const job = {record, request, indexedLength, checksum, length, signal, resolve, reject, cancel};
+                    function cancel() {
+                        if (queued === job) queued = null;
+                        resolve();
+                    }
+                    signal.addEventListener('abort', cancel, {once: true});
+                    if (active) queued = job;
+                    else start(job);
+                });
+            };
+        }
+
         // Shared by local File slices and a published HTTP recording. C++
         // validates the index, ordinal and record identity before installation.
         function installEventFiles(module, requestedWindow = 1) {
             const count = Number.isInteger(requestedWindow) && requestedWindow >= 1 ?
                 Math.min(requestedWindow, 8) : 1;
             const sources = new Map(), limit = 64 * 1024 * 1024, footer = 32;
-            let serial = 0, pending;
+            const decode = eventDecoder(module.createComputeJob);
+            let serial = 0, pending, reading;
             const report = (request, error) => {
                 if (error.name !== 'AbortError') module.ccall('nh_events_error', null,
                     ['number','string'], [request, error.message || 'Event read failed']);
             };
-            function send(id, token, size, key, ordinal, bytes, published) {
+            function send(id, token, size, key, ordinal, bytes, published, decoded = false) {
                 const ptr = module._malloc(bytes.length || 1);
                 if (!ptr) throw new Error('Insufficient memory for event data');
                 try {
                     module.HEAPU8.set(bytes, ptr);
                     module.ccall('nh_events_receive', null,
-                        ['number','number','number','string','string','number','number','number','number'],
-                        [id, token, size, key, ordinal, ptr, bytes.length, count, Number(published)]);
+                        ['number','number','number','string','string','number','number','number','number','number'],
+                        [id, token, size, key, ordinal, ptr, bytes.length, count, Number(published), Number(decoded)]);
                 } finally {
                     module._free(ptr);
                 }
             }
-            function begin() {
+            function begin(token) {
                 if (pending) pending.abort();
+                reading = token;
                 pending = new AbortController();
                 return pending.signal;
             }
@@ -558,12 +698,15 @@
                 }
                 return { part, size: () => size, remote };
             }
-            module.releaseEvents = token => sources.delete(token);
-            module.seekEvent = async function (token, request, first, length, span = length) {
+            module.releaseEvents = token => {
+                if (reading === token) pending.abort();
+                sources.delete(token);
+            };
+            module.seekEvent = async function (token, request, first, length, span = length, checksum) {
                 try {
                     const source = sources.get(token);
                     if (!source) return;
-                    const signal = begin();
+                    const signal = begin(token);
                     const cached = source.window;
                     let record;
                     if (cached && first >= cached.start && first+length <= cached.start+cached.bytes.length) {
@@ -578,7 +721,9 @@
                         if (span > length) source.window = { start: first, bytes };
                         record = bytes.subarray(0, length);
                     }
-                    if (!signal.aborted) send(request, 0, -1, '', '', record, source.remote);
+                    if (signal.aborted) return;
+                    const payload = await decode(record, request, length, checksum, signal);
+                    if (!signal.aborted) send(request, 0, -1, '', '', payload || record, source.remote, !!payload);
                 } catch (error) { report(request,error); }
             };
             module.openEventFile = async function (input, request, key = '', ordinal = '') {
@@ -598,7 +743,9 @@
                     if (view.getUint32(0) !== 0x4e485431) {
                         if (source.size() > 128*1024*1024+28) throw new Error('Missing recording footer');
                         const single = await source.part(0,source.size(),signal);
-                        if (!signal.aborted) send(request,0,0,key,ordinal,single,source.remote);
+                        if (signal.aborted) return;
+                        const payload = await decode(single, request, 0, 0, signal);
+                        if (!signal.aborted) send(request,0,0,key,ordinal,payload || single,source.remote,!!payload);
                         return;
                     }
                     const offset = Number(view.getBigUint64(8,true));

@@ -617,9 +617,7 @@ void Platform::saveProjectBlob(std::span<const std::byte>, std::uint32_t) {}
 void Platform::fetchRuntimeForPublish() {}
 
 void Platform::openFilePicker() { impl_->pickers.openFilePicker(); }
-void Platform::openEventPicker(std::uint32_t request_id) {
-    impl_->pickers.openEventPicker(request_id);
-}
+void Platform::openEventPicker() { impl_->pickers.openEventPicker(); }
 void Platform::openFolderPicker() { impl_->pickers.openFolderPicker(); }
 void Platform::openArchivePicker() { impl_->pickers.openArchivePicker(); }
 void Platform::saveArchivePicker() { impl_->pickers.saveArchivePicker(); }

@@ -195,9 +195,9 @@ class Platform {
     /// (NFD's modal spawns a nested run loop on macOS / Windows).
     void openFilePicker();
 
-    /// Pick one JSON event file and deliver its bytes directly to the App.
+    /// Pick one event file and notify the App when a choice is made.
     /// The file never enters the project or its persistent working set.
-    void openEventPicker(std::uint32_t request_id);
+    void openEventPicker();
 
     /// Request a "pick a folder" gesture. Native records a latch
     /// drained by `drainPickers()`; web is a no-op (no folder picker

@@ -297,6 +297,13 @@ right-click a recording in a project. Disk and browser file pickers read
 the index and requested event. An archive entry is already in memory.
 A single extracted NHE record also opens without an index.
 
+The native viewer checks `--event-file` before opening the window. Once
+the window is open, it reads files and prepares indexed events on a
+background thread. **Cancel** stops a pending file from replacing the
+displayed event. If you skip ahead while a recording is loading, the
+viewer shows your latest selection once it is ready. Detector builds
+continue independently.
+
 `viewer serve` and `project publish` accept a detector project or loose
 geometry and configuration alongside the recording. The detector stays in
 its own archive. Append `--web-assets build/emscripten/RelWithDebInfo`
@@ -320,6 +327,13 @@ The default fetches one event at a time. Add
 `&eventWindow=4` to read up to four adjacent records together. The viewer
 keeps one window of stored bytes, capped at eight records and 16 MiB,
 and decodes each record when selected. A larger event loads on its own.
+
+For NHE files opened locally or over HTTP, the browser uses a worker to
+check and decompress records of at least 1 MiB, measured before or after
+compression. You can select another event while the worker runs. If workers
+are unavailable, replay continues on the main thread. Compact devices
+default to this mode to save memory. Use `?compute=worker` to opt in to
+background processing on these devices.
 
 Serve `.nhe` with byte ranges and no extra HTTP compression. A server that
 ignores ranges can serve whole recordings up to 64 MiB. Keep recording

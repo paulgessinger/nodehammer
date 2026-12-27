@@ -60,9 +60,7 @@ std::filesystem::path nativeRecoverySlot() {
 }
 
 void NativePickerState::openFilePicker() { pending_file_picker_ = true; }
-void NativePickerState::openEventPicker(std::uint32_t request_id) {
-    pending_event_picker_ = request_id;
-}
+void NativePickerState::openEventPicker() { pending_event_picker_ = true; }
 void NativePickerState::openFolderPicker() { pending_folder_picker_ = true; }
 void NativePickerState::openArchivePicker() { pending_archive_picker_ = true; }
 void NativePickerState::saveArchivePicker() { pending_save_archive_picker_ = true; }
@@ -72,8 +70,8 @@ void NativePickerState::drainPickers(App &app) {
         pending_file_picker_ = false;
         runFilePickerModal(app);
     }
-    if (const auto id = std::exchange(pending_event_picker_, std::nullopt)) {
-        runEventPickerModal(app, *id);
+    if (std::exchange(pending_event_picker_, false)) {
+        runEventPickerModal(app);
     }
     if (pending_folder_picker_) {
         pending_folder_picker_ = false;
@@ -113,7 +111,7 @@ void NativePickerState::runFilePickerModal(App &app) {
     }
 }
 
-void NativePickerState::runEventPickerModal(App &app, std::uint32_t request_id) {
+void NativePickerState::runEventPickerModal(App &app) {
     try {
         NFD::Guard nfd;
         NFD::UniquePathU8 picked;
@@ -121,13 +119,13 @@ void NativePickerState::runEventPickerModal(App &app, std::uint32_t request_id) 
         const auto result = NFD::OpenDialog(picked, &filter, 1);
         if (result == NFD_ERROR) {
             const auto *error = NFD::GetError();
-            app.onEventFileError(request_id, error ? error : "Cannot open the event file picker");
+            app.onEventPickerError(error ? error : "Cannot open the event file picker");
         } else if (result == NFD_OKAY) {
             const std::string_view path{picked.get()};
-            app.onEventPath(request_id, std::u8string(path.begin(), path.end()));
+            app.onEventPath(std::u8string(path.begin(), path.end()));
         }
     } catch (const std::exception &error) {
-        app.onEventFileError(request_id, error.what());
+        app.onEventPickerError(error.what());
     }
 }
 
@@ -186,9 +184,8 @@ void NativePickerState::runFilePickerModal(App &) {
                          "drag files onto the window or pass --input on the CLI.");
 }
 
-void NativePickerState::runEventPickerModal(App &app, std::uint32_t request_id) {
-    app.onEventFileError(request_id,
-                         "Built without a native file dialog. Use --event-file instead.");
+void NativePickerState::runEventPickerModal(App &app) {
+    app.onEventPickerError("Built without a native file dialog. Use --event-file instead.");
 }
 
 void NativePickerState::runFolderPickerModal(App &) {

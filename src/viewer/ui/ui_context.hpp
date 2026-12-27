@@ -85,6 +85,7 @@ struct UiActions {
     std::function<void(GeometryAction, std::size_t)> geometry_action;
     std::function<void(std::uint64_t)> reveal_placement;
     std::function<void()> demo_events, clear_events, frame_event;
+    std::function<void()> cancel_event_load;
     std::function<void()> next_step, stop_step;
     std::function<void(bool)> pause_events;
     std::function<void(std::string_view, std::optional<double>)> pick_events, resolve_format;

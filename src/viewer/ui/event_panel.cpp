@@ -580,7 +580,13 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
             formatChoices(actions.pick_events);
             ImGui::EndPopup();
         }
-        if (actions.resolve_format) {
+        if (actions.cancel_event_load) {
+            ImGui::TextDisabled("Loading event...");
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) {
+                actions.cancel_event_load();
+            }
+        } else if (actions.resolve_format) {
             ImGui::TextWrapped("Could not identify the event format. Choose a reader.");
             formatChoices(actions.resolve_format);
             if (ImGui::Button("Cancel")) {

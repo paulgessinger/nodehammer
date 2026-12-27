@@ -11,12 +11,9 @@
 namespace nodehammer::viewer {
 
 /// Drives the validate + select + dedup + tessellate stages off the main
-/// loop, with tessellation broken into cooperative chunks so a long pass
-/// doesn't freeze the frame. On native the whole build executes on a
-/// worker `std::thread` and `poll` is just a flag check. On web (no
-/// pthreads) `poll` runs the upstream prep synchronously on its first
-/// call and then drives the `TessellationJob` iterator across subsequent
-/// polls so the UI keeps rendering during tessellation.
+/// loop. Native builds use a NativeJob, browser builds use a compute
+/// worker when available. The cooperative browser fallback advances
+/// the same BuildPipeline across frames within the poll budget.
 ///
 /// The viewer always feeds this through bytes-resolved-through-ProjectFs
 /// — the BuildSession does the resolve + parse + import dance and then
@@ -28,7 +25,7 @@ class SceneBuildJob {
     SceneBuildJob(const SceneBuildJob &) = delete;
     SceneBuildJob &operator=(const SceneBuildJob &) = delete;
 
-    /// Begin a build. Idempotent — calling `start` a second time before
+    /// Begin a build. Calling `start` a second time before
     /// `take` is invalid; the App is expected to drive a single in-flight
     /// build at a time. The two `_label` strings are diagnostic-only —
     /// they show up in the pre-build log so failures stay attributable.

@@ -184,9 +184,8 @@ function(nh_apply_emscripten_compute_options target)
         # A full ODD tessellation is large; pre-size the heap to keep growth
         # churn down during the build (growth still on as a safety net).
         "-sINITIAL_MEMORY=64MB"
-        # nh_compute_build is the single entry; _malloc/_free let the worker
-        # stage input bytes and free the returned buffer.
-        "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_nh_compute_build"
+        # The worker stages input bytes on the heap for both entry points.
+        "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_nh_compute_build,_nh_compute_event"
         # ccall invokes nh_compute_build; HEAPU8 copies input bytes in / output
         # bytes out; HEAPU32 reads the out_len pointer.
         "-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU32,ccall"

@@ -118,7 +118,7 @@ void EventView::applyStyles(EventRenderData &result) {
 }
 
 EventSource openEventPath(const std::filesystem::path &path, std::string_view format,
-                          std::optional<double> energy_scale) {
+                          std::optional<double> energy_scale, std::string *undecided_json) {
     if (format == "auto" || format == "nhe") {
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         const auto size = file.tellg();
@@ -156,11 +156,11 @@ EventSource openEventPath(const std::filesystem::path &path, std::string_view fo
         throw Error(codes::kFatalCliFileOpen, error.what(), path.string());
     }
     return loadEvents({reinterpret_cast<const char *>(bytes.data()), bytes.size()}, format,
-                      energy_scale);
+                      energy_scale, undecided_json);
 }
 
 EventSource loadEvents(std::string_view json, std::string_view format,
-                       std::optional<double> energy_scale) {
+                       std::optional<double> energy_scale, std::string *undecided_json) {
     EventSource source;
     const bool indexed =
         json.size() >= eventFooterSize && json.substr(json.size() - eventFooterSize, 4) == "NHT1";
@@ -187,9 +187,16 @@ EventSource loadEvents(std::string_view json, std::string_view format,
         }
         return source;
     }
-    auto decoded = nodehammer::detail::readTextEvents(json, format, energy_scale);
-    source.events = std::move(decoded.events);
-    source.diags = std::move(decoded.diags);
+    try {
+        auto decoded = nodehammer::detail::readTextEvents(json, format, energy_scale);
+        source.events = std::move(decoded.events);
+        source.diags = std::move(decoded.diags);
+    } catch (const Error &error) {
+        if (undecided_json && format == "auto" && error.code() == codes::kFatalEventFormatUnknown) {
+            *undecided_json = json;
+        }
+        throw;
+    }
     return source;
 }
 

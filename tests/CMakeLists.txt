@@ -94,6 +94,7 @@ if(NOT EMSCRIPTEN)
 
     target_sources(nodehammer_tests PRIVATE
         cli/test_cli_events.cpp
+        viewer/test_event_load_job.cpp
         viewer/test_event_producer.cpp
         web/test_event_server.cpp
         web/test_event_routes.cpp
@@ -214,6 +215,13 @@ if(NODEHAMMER_WITH_VIEWER AND NOT EMSCRIPTEN)
     nh_add_viewer_usage_test(outline_xray NH0901
                              viewer open --event-outline-xray --event-file no-such-events.json)
     nh_add_viewer_usage_test(unknown_event_key NH0900 viewer open --event-demo --event-key absent)
+    # A worker error must reach the CLI before the platform opens a window.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/startup-event.json" [=[{"one":{}}]=])
+    nh_add_viewer_usage_test(unknown_event_index "No matching event ordinal" viewer open
+        --event-file "${CMAKE_CURRENT_BINARY_DIR}/startup-event.json" --event-format phoenix
+        --event-index 1)
+    set_tests_properties(cli_viewer_unknown_event_index_reports cli_viewer_unknown_event_index_fails
+        PROPERTIES TIMEOUT 15)
     nh_add_viewer_usage_test(partial_camera NH0900 viewer open --camera-distance 5)
     nh_add_viewer_usage_test(event_shot_incomplete_detector NH0900
                              viewer --input odd.nhb.zst shot --event-demo -o shot.png)
@@ -298,6 +306,7 @@ endif()
 if(NOT EMSCRIPTEN AND NODEHAMMER_WITH_VIEWER)
     target_sources(nodehammer_tests PRIVATE
         viewer/test_build_controller.cpp
+        viewer/test_scene_build_job.cpp
         viewer/test_watched_filesystem_project_fs.cpp
     )
     # Exercise the real worker without exposing backend defines to the test suite.
