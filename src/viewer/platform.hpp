@@ -21,8 +21,12 @@ namespace nodehammer::viewer::platform {
 
 #ifdef __EMSCRIPTEN__
 inline constexpr bool kIsWeb = true;
+/// Report startup milestones to the HTML shell. An empty string hands the
+/// progress display to ImGui. Later milestones only update the diagnostic log.
+void webStartupStatus(const char *message);
 #else
 inline constexpr bool kIsWeb = false;
+inline void webStartupStatus(const char *) {}
 #endif
 
 /// Construct the App's "empty project" backend. Native returns a
@@ -63,6 +67,7 @@ struct PlatformWindowState {
     bool supports_window_restoration{false};
     bool supports_hidden_titlebar{false};
     bool supports_pinch_gesture{false};
+    bool prefers_compact_ui{false};
 };
 
 enum class GestureType { PinchBegin, PinchUpdate, PinchEnd, PinchCancel };

@@ -574,7 +574,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
         // sample counts (those live under "IBL bake" in the debug panel).
         if (ImGui::Button("Reset sky")) {
             const IblSettings def{};
-            const RenderQualitySettings defaults{};
+            const auto &defaults = ctx.quality_defaults;
             q.sky_model = defaults.sky_model;
             q.studio_rotation_deg = defaults.studio_rotation_deg;
             q.studio_tilt_deg = defaults.studio_tilt_deg;

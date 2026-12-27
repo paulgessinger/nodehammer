@@ -35,7 +35,10 @@ void BuildController::setRootKeys(std::string config_key, std::string geometry_k
     root_config_key_ = std::move(config_key);
     root_geometry_key_ = std::move(geometry_key);
     session_.setRootKeys(root_config_key_, root_geometry_key_);
+    clearError();
 }
+
+void BuildController::setProjectError(std::string message) { base_error_ = std::move(message); }
 
 void BuildController::reset() {
     resident_ = {};

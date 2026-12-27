@@ -4,6 +4,53 @@ The viewer navigates with an **orbit / arc-ball camera**: the camera circles a
 fixed target point rather than walking through the scene first-person. This
 suits the viewer's job — inspecting a static piece of geometry from the outside.
 
+## Touch navigation on the web
+
+The web viewer starts with a compact toolbar when the primary pointer is coarse
+and the viewport is at most 1024 CSS pixels wide or 600 CSS pixels tall.
+The same gestures work in the desktop web layout and in embedded scenes.
+
+| Gesture | Action |
+|---|---|
+| Drag one finger | Orbit |
+| Drag two fingers together | Pan |
+| Pinch or spread | Zoom out or in, also while panning |
+| Tap an object | Select a detector part or event object |
+| Double-tap an object | Frame the selected object |
+
+**Controls** opens a scrollable sheet for camera presets, wedge cuts, geometry
+visibility, backgrounds and available event controls. Tap **Done** or tap the
+scene to close it. **Reset** recenters the scene and restores the front view.
+The expand icon hides the toolbar. You can still navigate with it hidden.
+Tap once to bring it back.
+
+Small touch devices use Studio lighting by default. With PBR enabled, opening
+a wedge also shines a light through the cut. The light follows the wedge as
+you rotate it.
+
+Use **Use desktop layout** at the bottom of the sheet to access all panels.
+Switch back with **Web > Compact controls**. To force a layout on launch, use
+`?compact=1` or `?compact=0`. Publications can also set `defaults.compact` in
+`nh_manifest.json`. [Embed mode](viewer-embed.md) always hides the UI.
+
+### Diagnosing startup
+
+The loading panel shows downloaded bytes, elapsed time and the selected
+renderer. Once the first frame appears, the viewer reports scene preparation,
+tessellation and upload progress. Add `?debug=1` for a collapsible log. It
+remembers the last named step in this tab's session storage so you can see
+where a previous load stopped after a reload.
+
+On small touch devices the viewer uses fewer lighting samples and builds
+geometry in slices on the main thread to avoid a second WebAssembly heap.
+Use `?compute=worker` to try a background worker or `?compute=main` to force
+the single-heap path. These defaults follow the device even if you change
+the toolbar layout.
+
+WebGPU needs HTTPS or localhost and a compatible adapter. The viewer selects
+WebGL2 when those requirements aren't met. To test a renderer explicitly,
+use `?backend=webgpu&debug=1` or `?backend=webgl2&debug=1`.
+
 ## How to orbit
 
 The camera always points at a target in the middle of your geometry. You move

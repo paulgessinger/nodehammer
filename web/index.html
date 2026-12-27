@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>nodehammer viewer</title>
     <style>
         html, body {
@@ -17,21 +18,62 @@
             display: block;
             width: 100vw;
             height: 100vh;
+            height: 100dvh;
+            touch-action: none;
+            -webkit-touch-callout: none;
+            user-select: none;
             outline: none;
         }
-        #status {
+        #status, #diagnostics {
             position: fixed;
-            left: 12px;
-            bottom: 12px;
-            font-size: 12px;
-            opacity: 0.6;
-            pointer-events: none;
+            left: 50%;
+            width: min(85vw, 26rem);
+            box-sizing: border-box;
+            border-radius: 12px;
+            padding: 16px;
+            background: #101923ed;
+            color: #eef4fa;
+            line-height: 1.4;
+            overflow-wrap: anywhere;
         }
+        #status {
+            top: 50%;
+            z-index: 1;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            max-height: 85vh;
+            overflow: auto;
+        }
+        #progress { width: 100%; height: 6px; accent-color: #53bde9; }
+        #detail { color: #adbed1; font-size: 14px; }
+        #diagnostics {
+            bottom: 88px;
+            transform: translateX(-50%);
+            padding: 10px 14px;
+            font-size: 12px;
+        }
+        #diagnostics summary { cursor: pointer; font-size: 14px; }
+        #log {
+            margin: 8px 0 0;
+            white-space: pre-wrap;
+            max-height: 20vh;
+            overflow: auto;
+        }
+        #retry { color: #76d3fb; }
     </style>
 </head>
 <body>
     <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
-    <div id="status">loading…</div>
+    <div id="status" hidden>
+        <div id="stage" role="status">Loading viewer…</div>
+        <progress id="progress" aria-label="Download progress"></progress>
+        <div id="detail"></div>
+        <a id="retry" hidden>Retry with WebGL2</a>
+    </div>
+    <details id="diagnostics" hidden open>
+        <summary id="backend"></summary>
+        <pre id="log"></pre>
+    </details>
     <script>
         // Two viewer postures share this single shell, branched on the sidecar:
         //   - Viewer mode: a sibling `nh_manifest.json` names a `.nhproj`
@@ -64,12 +106,145 @@
         var basePath = window.location.pathname.replace(/[^/]*$/, '');
         var assetBase = basePath.replace(/\/$/, '');
 
+        // Keep the HTML indicator alive until the first frame actually renders.
+        // Emscripten clears its own setStatus before the graphics device is ready.
+        function startup(backend, embed, debug) {
+            const panel = document.getElementById('status');
+            const stage = document.getElementById('stage');
+            const detail = document.getElementById('detail');
+            const bar = document.getElementById('progress');
+            const retry = document.getElementById('retry');
+            const output = document.getElementById('log');
+            const started = Date.now();
+            const elapsed = () => ((Date.now() - started) / 1000).toFixed(1) + 's';
+            const lines = [];
+            let failed = false, firstFrame = false;
+            const key = 'nodehammer.startup.' + location.pathname;
+            function log(message) {
+                if (!debug || !message) return;
+                lines.push(elapsed() + '  ' + String(message).slice(0, 300));
+                if (lines.length > 30) lines.shift();
+                output.textContent = lines.join('\n');
+                output.scrollTop = output.scrollHeight;
+            }
+            if (debug) {
+                document.getElementById('diagnostics').hidden = false;
+                document.getElementById('backend').textContent = backend + ' · Startup log';
+                try {
+                    const previous = sessionStorage.getItem(key);
+                    if (previous) document.getElementById('backend').textContent =
+                        backend + ' · Previous load: ' + previous;
+                } catch { /* Storage may be disabled. */ }
+            }
+            const tick = () => { detail.textContent = backend + ' · ' + elapsed(); };
+            const timer = embed ? null : setInterval(tick, 500);
+            function step(message) {
+                if (failed || embed) return;
+                // Only remember named milestones, never project data or log output.
+                const milestone = message || 'First frame drawn';
+                log(milestone);
+                if (debug && message) {
+                    try { sessionStorage.setItem(key, milestone); } catch { /* Optional. */ }
+                }
+                if (!message) {
+                    firstFrame = true;
+                    clearInterval(timer);
+                    panel.hidden = true;
+                } else if (!firstFrame) {
+                    panel.hidden = false;
+                    bar.hidden = false;
+                    retry.hidden = true;
+                    stage.textContent = message + '…';
+                    bar.removeAttribute('value');
+                    tick();
+                }
+            }
+            function download(bytes, total) {
+                if (failed || embed) return;
+                const mb = n => (n / 1048576).toFixed(1);
+                if (total) {
+                    bar.max = total;
+                    bar.value = bytes;
+                }
+                stage.textContent = 'Downloading viewer · ' + mb(bytes) +
+                    (total ? ' / ' + mb(total) : '') + ' MiB';
+            }
+            function fail(reason, provisional = false) {
+                if (failed) return;
+                if (!provisional) {
+                    failed = true;
+                    clearInterval(timer);
+                }
+                console.error(reason);
+                log(reason);
+                if (embed) return;
+                panel.hidden = false;
+                bar.hidden = true;
+                detail.textContent = backend + ' · ' + elapsed();
+                stage.textContent = String(reason?.message || reason || 'Viewer stopped').slice(0, 600);
+                if (backend === 'WebGPU' && !provisional) {
+                    const url = new URL(location.href);
+                    url.searchParams.set('backend', 'webgl2');
+                    retry.href = url.href;
+                    retry.hidden = false;
+                }
+            }
+            // The first frame can precede the scene build. A trap or an uncaught
+            // C++ exception stops the animation loop even after startup. Other
+            // page errors must not leave a permanent overlay on a healthy viewer.
+            function exception(reason) {
+                if (reason instanceof WebAssembly.RuntimeError ||
+                    (typeof WebAssembly.Exception === 'function' && reason instanceof WebAssembly.Exception)) {
+                    fail('Viewer stopped. ' + (reason.message || 'Unhandled WebAssembly exception.'));
+                } else if (!firstFrame) {
+                    fail(reason, true);
+                } else {
+                    log(reason);
+                }
+            }
+            window.addEventListener('error', event => exception(event.error || event.message));
+            window.addEventListener('unhandledrejection', event => exception(event.reason));
+            const canvas = document.getElementById('canvas');
+            canvas.addEventListener('webglcontextcreationerror', event =>
+                fail(event.statusMessage || 'Could not create a WebGL2 context.'));
+            canvas.addEventListener('webglcontextlost', () =>
+                fail('WebGL2 lost its graphics context. Reload to try again.'));
+            return { step, download, log, fail };
+        }
+
+        // Count bytes as WebAssembly consumes them. No second fetch or buffered
+        // copy of the module, even when the response is compressed.
+        async function loadViewer(path, imports, progress) {
+            progress.step('Downloading viewer');
+            const response = await fetch(path);
+            if (!response.ok) throw new Error(path + ' returned HTTP ' + response.status);
+            const total = response.headers.get('Content-Encoding') ? 0 :
+                Number(response.headers.get('Content-Length'));
+            if (response.body && typeof TransformStream === 'function' && WebAssembly.instantiateStreaming) {
+                let bytes = 0;
+                const stream = response.body.pipeThrough(new TransformStream({
+                    transform(chunk, controller) {
+                        bytes += chunk.byteLength;
+                        progress.download(bytes, total);
+                        controller.enqueue(chunk);
+                    },
+                    flush() { progress.step('Compiling viewer'); },
+                }));
+                return WebAssembly.instantiateStreaming(new Response(stream, {
+                    headers: { 'Content-Type': 'application/wasm' },
+                }), imports);
+            }
+            const bytes = await response.arrayBuffer();
+            progress.step('Compiling viewer');
+            return WebAssembly.instantiate(bytes, imports);
+        }
+
         fetch(basePath + 'nh_manifest.json', { cache: 'no-store' })
             .then(function (r) { return r.ok ? r.json() : null; })
             .catch(function () { return null; })
             .then(function (manifest) { boot(manifest || {}); });
 
-        function boot(manifest) {
+        async function boot(manifest) {
             var params = new URLSearchParams(window.location.search);
             // Only a standalone, explicitly opted-in local viewer can control a
             // debugger. Publication defaults and embedded hosts cannot opt in.
@@ -90,7 +265,6 @@
             // Viewer mode when an archive is named (query wins over sidecar).
             // Resolve a relative ref against this document's directory.
             var archiveRef = params.get('archive') || manifest.archive || '';
-            var archiveUrl = archiveRef ? new URL(archiveRef, window.location.href).href : '';
             // Content lock defaults to on for a viewer-mode publication.
             var lockParam = params.get('lock');
             var lock = lockParam !== null
@@ -132,34 +306,65 @@
                 }
             }
 
-            // Scene building runs in a Web Worker (off the main thread) when
-            // one is available; otherwise it falls back to a cooperative
-            // main-thread build. Force the main-thread path with ?compute=main
-            // (read directly by the C++ worker probe — no JS plumbing needed).
-            //
+            // Avoid a second Wasm download, heap and copy of the scene on phones.
+            // The layout can change on rotation, the compute backend cannot.
+            const compactDevice = window.matchMedia(
+                '(pointer: coarse) and (max-width: 1024px), (pointer: coarse) and (max-height: 600px)');
+            const compute = (params.get('compute') || '').toLowerCase();
+            const useWorker = compute === 'worker' ||
+                (!compactDevice.matches && compute !== 'main' && compute !== 'cooperative');
+
             // Backend selection: WebGPU when available, WebGL2 otherwise.
             // Force a specific backend with ?backend=wgpu/webgpu or
             // ?backend=gles3/webgl2.
             var forced = (params.get('backend') || '').toLowerCase();
-            var useWGPU;
-            if (forced === 'wgpu' || forced === 'webgpu') {
-                useWGPU = true;
-            } else if (forced === 'gles3' || forced === 'webgl2' || forced === 'webgl') {
-                useWGPU = false;
-            } else {
-                if (forced) {
-                    console.warn('unknown backend "' + forced + '", using auto-detect');
+            const forceWebGPU = forced === 'wgpu' || forced === 'webgpu';
+            const forceWebGL = ['gles3', 'webgl2', 'webgl'].includes(forced);
+            let unavailable = '';
+            if (!forceWebGL) {
+                if (!navigator.gpu) {
+                    unavailable = window.isSecureContext === false
+                        ? 'WebGPU requires HTTPS or localhost.' : 'WebGPU unavailable.';
+                } else {
+                    // Safari can expose navigator.gpu with no usable adapter.
+                    // sokol_app aborts if this feature is missing at device creation.
+                    if (!queryBool('embed')) {
+                        document.getElementById('status').hidden = false;
+                        document.getElementById('stage').textContent = 'Checking WebGPU support…';
+                    }
+                    try {
+                        const adapter = await navigator.gpu.requestAdapter();
+                        if (!adapter) unavailable = 'No WebGPU adapter available.';
+                        else if (!adapter.features.has('depth32float-stencil8')) {
+                            unavailable = 'WebGPU adapter lacks depth32float-stencil8.';
+                        }
+                    } catch (error) {
+                        unavailable = 'WebGPU adapter request failed. ' + error.message;
+                    }
                 }
-                useWGPU = !!navigator.gpu;
             }
+            const useWGPU = forceWebGPU || (!forceWebGL && !unavailable);
             var bundleBase = useWGPU ? 'nodehammer-wgpu' : 'nodehammer-gles3';
+            const embed = queryBool('embed') === true;
+            const progress = startup(useWGPU ? 'WebGPU' : 'WebGL2', embed,
+                                     !embed && queryBool('debug') === true);
+            if (unavailable && forceWebGPU) {
+                progress.fail(unavailable);
+                return;
+            }
+            progress.log(unavailable);
 
             // Options object mirroring the native CLI's `viewer` flags,
             // serialised to JSON and handed to the wasm `nh_viewer_start`
             // export below. Keys match src/web/viewer_main.cpp's reader.
             var viewerOpts = {};
-            if (archiveUrl) {
-                viewerOpts.archive = archiveUrl;
+            if (archiveRef) {
+                try {
+                    viewerOpts.archive = new URL(archiveRef, window.location.href).href;
+                } catch {
+                    progress.fail('Invalid project archive URL.');
+                    return;
+                }
                 viewerOpts.lock = lock;
             }
             setStringOpt(viewerOpts, 'cull', 'cull');
@@ -174,7 +379,7 @@
             setBoolOpt(viewerOpts, 'pbr', 'pbr');
             setStringOpt(viewerOpts, 'background', 'background');
             setBoolOpt(viewerOpts, 'embed', 'embed');
-            var embed = viewerOpts.embed === true;
+            setBoolOpt(viewerOpts, 'compact', 'compact');
             if (live && !embed) viewerOpts.liveEvents = true;
             const published = !live && manifest.events && typeof manifest.events.source === 'string';
             if (manifest.events?.worldScale !== undefined) viewerOpts.eventWorldScale = manifest.events.worldScale;
@@ -200,67 +405,61 @@
                 viewerOpts.camera = camera;
             }
 
-            var statusEl = document.getElementById('status');
-            if (embed) {
-                // Embed mode shows nothing but the scene: the host page owns any
-                // loading indication (it is told via nh:ScenePresented).
-                statusEl.style.display = 'none';
-            }
+            progress.step('Loading viewer script');
+            progress.log(useWorker && typeof Worker === 'function' ? 'Worker build' : 'Main thread build');
+            let lastError;
             window.Module = {
                 canvas: document.getElementById('canvas'),
-                print: function (msg) { console.log(msg); },
-                printErr: function (msg) { console.error(msg); },
-                setStatus: function (text) {
-                    if (embed) {
-                        return;
-                    }
-                    if (text) {
-                        statusEl.textContent = text;
-                        statusEl.style.display = 'block';
-                    } else {
-                        statusEl.style.display = 'none';
-                    }
+                compactDevice: compactDevice,
+                useWorker: useWorker,
+                print: function (msg) { console.log(msg); progress.log(msg); },
+                printErr: function (msg) {
+                    console.error(msg);
+                    progress.log(msg);
+                    if (msg) lastError = msg;
                 },
-                // Tell emscripten where to fetch the .wasm sidecar (the
-                // loader emits its own filename otherwise, which is fine —
-                // but with two bundles in the same dir we want to be
-                // explicit).
-                locateFile: function (path) {
-                    if (path.endsWith('.wasm')) return bundleBase + '.wasm';
-                    return path;
+                onViewerStatus: progress.step,
+                onWebGPUDevice: device => {
+                    device.lost.then(info => {
+                        if (info.reason !== 'destroyed') {
+                            progress.fail('WebGPU device lost. ' + (info.message || 'Reload to try again.'));
+                        }
+                    });
+                },
+                onAbort: reason => progress.fail(reason || 'WebAssembly aborted'),
+                instantiateWasm: function (imports, receive) {
+                    loadViewer(bundleBase + '.wasm', imports, progress)
+                        .then(result => receive(result.instance, result.module))
+                        .catch(progress.fail);
+                    return {};
                 },
                 // No preRun preloads — assets are fetched from C++ via
                 // emscripten_fetch after the viewer starts so imgui can
                 // render a progress UI instead of blocking startup.
                 onRuntimeInitialized: function () {
+                    progress.step('Starting renderer');
                     var result = Module.ccall('nh_viewer_start', 'number', ['string'],
                                               [JSON.stringify(viewerOpts)]);
-                    if (result === 0) {
-                        installEventFiles(Module, Number(params.get('eventWindow')));
-                        if (viewerOpts.liveEvents) startLiveEvents(Module);
-                        if (published) {
-                            const override = params.has('event') || params.has('eventIndex');
-                            const ordinal = override ? params.get('eventIndex') || '' : String(manifest.events.initialIndex ?? '');
-                            const key = (override ? params.get('event') : manifest.events.initialEvent) || '';
-                            Module.openEventFile(new URL(manifest.events.source,window.location.href),
-                                Module.ccall('nh_events_begin', 'number', [], []), key, ordinal);
-                        }
+                    if (result !== 0) {
+                        progress.fail(lastError || 'Viewer startup failed (code ' + result + ')');
+                        return;
+                    }
+                    installEventFiles(Module, Number(params.get('eventWindow')));
+                    if (viewerOpts.liveEvents) startLiveEvents(Module);
+                    if (published) {
+                        const override = params.has('event') || params.has('eventIndex');
+                        const ordinal = override ? params.get('eventIndex') || '' : String(manifest.events.initialIndex ?? '');
+                        const key = (override ? params.get('event') : manifest.events.initialEvent) || '';
+                        Module.openEventFile(new URL(manifest.events.source,window.location.href),
+                            Module.ccall('nh_events_begin', 'number', [], []), key, ordinal);
                     }
                 },
             };
-            window.Module.setStatus('loading ' + bundleBase + '…');
-            window.onerror = function (msg) {
-                if (!embed) {
-                    window.Module.setStatus('error — see console');
-                }
-                console.error(msg);
-            };
-
             // Inject the matching loader script. Emscripten's loader picks
-            // up the global `Module` object set above and starts the wasm
-            // fetch (via locateFile) as soon as it executes.
+            // up the global `Module` object and calls instantiateWasm.
             var s = document.createElement('script');
             s.src = bundleBase + '.js';
+            s.onerror = () => progress.fail('Could not load ' + bundleBase + '.js');
             s.async = true;
             document.body.appendChild(s);
         }
@@ -465,7 +664,11 @@
                     }, { once: true });
                 }
             }, { once: true });
-            module.onAbort = () => close('abort');
+            const onAbort = module.onAbort;
+            module.onAbort = reason => {
+                close('abort');
+                onAbort?.(reason);
+            };
 
             async function request(path, step, action, body) {
                 const h = { ...headers };

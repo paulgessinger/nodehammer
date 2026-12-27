@@ -86,6 +86,9 @@ function(nh_add_viewer_lib name sokol_lib backend)
         ${_dir}/ui/status_ui.cpp
         ${_dir}/ui/view_panel.cpp
         ${_dir}/ui/viewer_ui.cpp
+        $<$<BOOL:${EMSCRIPTEN}>:${_dir}/ui/compact_ui.cpp>
+        $<$<BOOL:${EMSCRIPTEN}>:${_dir}/ui/compact_controls.cpp>
+        $<$<BOOL:${EMSCRIPTEN}>:${_dir}/web_touch_input.cpp>
         ${_dir}/ibl.cpp
         ${_dir}/ibl_baker.cpp
         ${_dir}/scene_build_job_common.cpp

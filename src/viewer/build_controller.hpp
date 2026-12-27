@@ -66,6 +66,8 @@ class BuildController {
     void setRootConfigKey(std::string key);
     void setRootGeometryKey(std::string key);
     void setRootKeys(std::string config_key, std::string geometry_key);
+    /// Project load failures follow the same recovery paths as base build failures.
+    void setProjectError(std::string message);
     void clearError() {
         base_error_.clear();
         cut_error_.clear();

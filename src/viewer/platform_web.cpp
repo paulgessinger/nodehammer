@@ -297,8 +297,19 @@ EM_JS(void, nh_viewer_install_window_observers, (uintptr_t handle), {
         }
     });
 
+    // Sokol reports touchscreen contacts directly. Safari also sends gesture
+    // events for the same pinch. Only forward standalone trackpad gestures.
+    var touching = false;
+    function contacts(ev) { touching = ev.touches.length > 0; }
+    canvas.addEventListener('touchstart', contacts, { passive: true });
+    canvas.addEventListener('touchend', contacts, { passive: true });
+    canvas.addEventListener('touchcancel', contacts, { passive: true });
+    window.addEventListener('blur', function() { touching = false; });
     var gestureScale = 1.0;
     function pushPinch(type, scaleDelta, ev) {
+        if (touching) {
+            return;
+        }
         Module['_nh_viewer_platform_push_pinch'](
             handle,
             type, scaleDelta,
@@ -329,52 +340,22 @@ EM_JS(void, nh_viewer_install_window_observers, (uintptr_t handle), {
         ev.preventDefault();
         pushPinch(2, 1.0, ev);
     }, { passive: false });
-
-    var touchDistance = 0;
-    function twoTouchDistance(touches) {
-        if (!touches || touches.length < 2) return 0;
-        var dx = touches[0].clientX - touches[1].clientX;
-        var dy = touches[0].clientY - touches[1].clientY;
-        return Math.sqrt(dx * dx + dy * dy);
-    }
-    function touchCenter(touches) {
-        return {
-            clientX: (touches[0].clientX + touches[1].clientX) * 0.5,
-            clientY: (touches[0].clientY + touches[1].clientY) * 0.5,
-            ctrlKey: false,
-            shiftKey: false,
-            altKey: false,
-            metaKey: false
-        };
-    }
-    canvas.addEventListener('touchstart', function(ev) {
-        if (ev.touches.length === 2) {
-            touchDistance = twoTouchDistance(ev.touches);
-            ev.preventDefault();
-            pushPinch(0, 1.0, touchCenter(ev.touches));
-        }
-    }, { passive: false });
-    canvas.addEventListener('touchmove', function(ev) {
-        if (ev.touches.length === 2 && touchDistance > 0) {
-            var next = twoTouchDistance(ev.touches);
-            ev.preventDefault();
-            pushPinch(1, next / touchDistance, touchCenter(ev.touches));
-            touchDistance = next;
-        }
-    }, { passive: false });
-    canvas.addEventListener('touchend', function(ev) {
-        if (touchDistance > 0 && ev.touches.length < 2) {
-            touchDistance = 0;
-            pushPinch(2, 1.0, ev.changedTouches && ev.changedTouches[0] ? ev.changedTouches[0] : ev);
-        }
-    }, { passive: false });
-    canvas.addEventListener('touchcancel', function(ev) {
-        if (touchDistance > 0) {
-            touchDistance = 0;
-            pushPinch(3, 1.0, ev.changedTouches && ev.changedTouches[0] ? ev.changedTouches[0] : ev);
-        }
-    }, { passive: false });
 });
+
+EM_JS(int, nh_viewer_prefers_compact, (), {
+    return Module['compactDevice'] && Module['compactDevice'].matches ? 1 : 0;
+});
+
+EM_JS(void, nh_viewer_startup_status, (const char *message), {
+    if (Module['onViewerStatus']) { Module['onViewerStatus'](UTF8ToString(message)); }
+});
+
+#if defined(SOKOL_WGPU)
+EM_JS_DEPS(nh_viewer_device, "$WebGPU");
+EM_JS(void, nh_viewer_watch_device, (const void *device), {
+    if (Module['onWebGPUDevice']) { Module['onWebGPUDevice'](WebGPU.getJsObject(device)); }
+});
+#endif
 // clang-format on
 
 // Open a transient <input type=file multiple> picker. After the user
@@ -570,6 +551,8 @@ struct Platform::Impl {
 Platform::Platform(App &app) : impl_(std::make_unique<Impl>(app)) {}
 Platform::~Platform() = default;
 
+void webStartupStatus(const char *message) { nh_viewer_startup_status(message); }
+
 void Platform::configureWindowDesc(sapp_desc & /*desc*/, const Config & /*cfg*/,
                                    const WindowCustomizationRequest &request) {
     impl_->window_request = request;
@@ -580,6 +563,10 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
     impl_->window_state.drag_hover.supported = request.track_drag_hover;
     impl_->window_state.supports_pinch_gesture = request.track_platform_gestures;
     nh_viewer_install_window_observers(reinterpret_cast<std::uintptr_t>(impl_.get()));
+#if defined(SOKOL_WGPU)
+    // Observe the device sokol created, independently of its frame loop.
+    nh_viewer_watch_device(sapp_get_environment().wgpu.device);
+#endif
 }
 
 void Platform::handleWindowEvent(const sapp_event *ev) {
@@ -588,7 +575,9 @@ void Platform::handleWindowEvent(const sapp_event *ev) {
     }
 }
 
-void Platform::beginFrameWindowSync() {}
+void Platform::beginFrameWindowSync() {
+    impl_->window_state.prefers_compact_ui = nh_viewer_prefers_compact() != 0;
+}
 
 const PlatformWindowState &Platform::windowState() const noexcept { return impl_->window_state; }
 

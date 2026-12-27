@@ -518,6 +518,16 @@ std::optional<ViewerConfigState> viewerConfigStateFromToml(std::string_view byte
     return state;
 }
 
+RenderQualitySettings mobileRenderQualityDefaults(RenderQualitySettings previous) {
+    // Older viewers automatically saved even untouched defaults. Upgrade that
+    // pair once, keeping custom lighting combinations and all other settings.
+    if (previous.sky_model == SkyModel::Nishita && !previous.wedge_light) {
+        previous.sky_model = SkyModel::Studio;
+        previous.wedge_light = true;
+    }
+    return previous;
+}
+
 std::string renderQualityStateToToml(const RenderQualitySettings &quality) {
     toml::table render{
         {"render_scale", quality.render_scale},

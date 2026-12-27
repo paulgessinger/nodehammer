@@ -35,6 +35,9 @@
 #include "ui/notifications.hpp"
 #include "ui/perf_history.hpp"
 #include "ui/viewer_ui.hpp"
+#ifdef __EMSCRIPTEN__
+#include "web_touch_input.hpp"
+#endif
 
 #include <viewer/archive_export.hpp>
 #include <viewer/archive_project_fs.hpp>
@@ -166,6 +169,7 @@ std::string makeScreenshotFilename() {
 } // namespace
 
 constexpr const char *kRenderQualityStateKey = "viewer-render-quality.toml";
+constexpr const char *kMobileRenderQualityStateKey = "viewer-render-quality.mobile.toml";
 constexpr const char *kImGuiStateKey = "imgui.ini";
 constexpr double kPersistenceSaveIntervalSeconds = 1.0;
 
@@ -208,6 +212,8 @@ struct App::Impl {
     // Web viewer mode: a sidecar-driven, content-locked presentation. Ingestion is
     // ignored while locked (edits go through Save-as-archive → open in app mode).
     bool viewer_locked_{false};
+    // The URL remains the persistence key even after a failed download.
+    bool archive_fetch_pending{!cfg.web_archive_url.empty()};
 
     // Continuous URL steer sync (Sync-to-URL window): debounce on the last query.
     std::string last_url_query_;
@@ -264,7 +270,9 @@ struct App::Impl {
     DetectorTree *geometryTree();
     void changeGeometry(GeometryAction action, std::size_t index);
     bool cutReady() const;
-    void pickScene(glm::vec2 pixel, glm::vec2 viewport);
+    void pickScene(glm::vec2 pixel, glm::vec2 viewport, bool focus);
+    void tapScene(glm::vec2 pixel, bool focus);
+    float frameMargin(float margin) const;
     SceneRenderer scene_renderer;     ///< draws the uncut base scene
     SceneRenderer cut_renderer;       ///< draws the Boolean-cut scene
     SceneRenderer *active_renderer{}; ///< last renderer drawn; for UI stats
@@ -302,6 +310,8 @@ struct App::Impl {
     // Per-pass GPU timestamps (real timing on D3D11, no-op elsewhere). Surfaces
     // the GPU cost the CPU submit timers can't see — see gpu_pass_timer.hpp.
     GpuPassTimer gpu_pass_timer_;
+    std::string render_quality_key{kRenderQualityStateKey};
+    RenderQualitySettings quality_defaults;
     RenderQualitySettings quality;
     Camera camera;
 
@@ -380,6 +390,10 @@ struct App::Impl {
     std::vector<RetainedModal> active_modals;
     std::uint64_t next_modal_id{1};
     ui::UiState ui_state;
+#ifdef __EMSCRIPTEN__
+    WebTouchInput touch;
+    bool first_frame_pending{true};
+#endif
     /// Project-tree directory keys the user has expanded, persisted across
     /// sessions through a custom ImGui .ini settings handler (registered in
     /// onInit). The Project panel reads/writes this via ViewerUiContext.
@@ -570,6 +584,7 @@ struct App::Impl {
     void moveProjectKey(const std::string &from_key, const std::string &dest_dir_key);
     void openArchiveFromBytes(std::span<const std::byte> bytes);
     void openArchiveRemote(std::span<const std::byte> bytes, bool locked);
+    void reportArchiveError(std::string message);
     void installArchiveProject(std::unique_ptr<ProjectFs> proj, bool locked);
     void applyProjectManifest();
     /// Apply the archive manifest's preconfig, then (web app mode) override with
@@ -744,7 +759,11 @@ void App::Impl::loadRenderQualityState() {
     if (cfg.presentation == PresentationMode::Surface) {
         return;
     }
-    auto bytes = platform_->loadPersistentText(kRenderQualityStateKey);
+    auto bytes = platform_->loadPersistentText(render_quality_key);
+    const bool seed_mobile = render_quality_key == kMobileRenderQualityStateKey && !bytes;
+    if (seed_mobile) {
+        bytes = platform_->loadPersistentText(kRenderQualityStateKey);
+    }
     if (!bytes || bytes->empty()) {
         return;
     }
@@ -755,8 +774,10 @@ void App::Impl::loadRenderQualityState() {
     }
     // Native setProject() may already have applied the archive's [view] defaults.
     state->background_override = quality.background_override;
-    quality = *state;
-    last_saved_render_quality_state = currentRenderQualityStateToml();
+    quality = seed_mobile ? mobileRenderQualityDefaults(*state) : *state;
+    if (!seed_mobile) {
+        last_saved_render_quality_state = currentRenderQualityStateToml();
+    }
 }
 
 std::string App::Impl::currentRenderQualityStateToml() const {
@@ -782,13 +803,13 @@ void App::Impl::savePersistentState(bool force) {
     if (!bench_pending_ && !startup_screenshot_session_) {
         const std::string render_quality_state = currentRenderQualityStateToml();
         if (force || render_quality_state != last_saved_render_quality_state) {
-            platform_->savePersistentText(kRenderQualityStateKey, render_quality_state);
+            platform_->savePersistentText(render_quality_key, render_quality_state);
             last_saved_render_quality_state = render_quality_state;
         }
     }
 
     ImGuiIO &io = ImGui::GetIO();
-    if (force || io.WantSaveIniSettings) {
+    if (!ui_state.compact && (force || io.WantSaveIniSettings)) {
         std::size_t size = 0;
         const char *data = ImGui::SaveIniSettingsToMemory(&size);
         std::string imgui_state{data, size};
@@ -803,6 +824,21 @@ void App::Impl::savePersistentState(bool force) {
 }
 
 void App::Impl::onInit() {
+    platform::webStartupStatus("Preparing graphics");
+#ifdef __EMSCRIPTEN__
+    // Choose the profile before restoring settings. Rotating a phone or
+    // switching layouts shouldn't change the lights or trigger another bake.
+    platform_->beginFrameWindowSync();
+    if (platform_->windowState().prefers_compact_ui) {
+        render_quality_key = kMobileRenderQualityStateKey;
+        quality_defaults = mobileRenderQualityDefaults();
+        quality.sky_model = quality_defaults.sky_model;
+        quality.wedge_light = quality_defaults.wedge_light;
+        ibl_settings.brdf_samples = 128;
+        ibl_settings.irradiance_samples = 128;
+        ibl_settings.prefilter_samples = 64;
+    }
+#endif
     if (cfg.live_events) {
         ui_state.show_events = ui_state.focus_events = true;
     }
@@ -895,6 +931,7 @@ void App::Impl::onInit() {
                                 BuildController::Callbacks{
                                     .on_base_scene_ready =
                                         [this](std::shared_ptr<const ir::render::Scene> s) {
+                                            platform::webStartupStatus("Uploading scene");
                                             replaceGeometry(std::move(s));
                                             resetOutlines();
                                             scene_renderer.clearScene();
@@ -910,6 +947,7 @@ void App::Impl::onInit() {
                                         },
                                     .on_project_build_starting =
                                         [this] {
+                                            platform::webStartupStatus("Building scene");
                                             // A new base build invalidates any
                                             // resident cut bake.
                                             detector_picker.clear();
@@ -978,13 +1016,16 @@ void App::Impl::onInit() {
     }
 
     loadImGuiState();
-    ui::icon_font::initialize();
+    ui::icon_font::mergeIntoLastFont();
     project_->setLogSink(&notifications);
     build_controller_.session().setLogSink(&notifications);
 
     fb_width = static_cast<uint32_t>(sapp_width());
     fb_height = static_cast<uint32_t>(sapp_height());
     platform_->attachWindow(window_customization);
+#ifdef __EMSCRIPTEN__
+    platform::webStartupStatus("Preparing lighting");
+#endif
     initialized = true;
 
     if (events.current.source.valid()) {
@@ -1087,6 +1128,14 @@ void App::Impl::prepareEventGeometry() {
     }
 }
 
+float App::Impl::frameMargin(float margin) const {
+    // frameBounds fits the vertical FOV. In portrait the width is limiting.
+    if (ui_state.compact && fb_width > 0 && fb_width < fb_height) {
+        return margin * static_cast<float>(fb_height) / static_cast<float>(fb_width);
+    }
+    return margin;
+}
+
 void App::Impl::frameEvent() {
     const bool has_outlines = outlines && outlines->size() && events.show_outlines;
     if (events.current.instance_count || has_outlines) {
@@ -1096,7 +1145,7 @@ void App::Impl::frameEvent() {
             lo = events.current.instance_count ? glm::min(lo, outlines->min()) : outlines->min();
             hi = events.current.instance_count ? glm::max(hi, outlines->max()) : outlines->max();
         }
-        scene_radius = camera.frameBounds(lo, hi, 1.35f);
+        scene_radius = camera.frameBounds(lo, hi, frameMargin(1.35f));
         camera_framed = true;
         ++scene_revision_;
     }
@@ -1418,6 +1467,12 @@ void App::Impl::benchCaptureReadback() {
 
 void App::Impl::onEvent(const sapp_event *ev) {
     platform_->handleWindowEvent(ev);
+#ifdef __EMSCRIPTEN__
+    if (touch.handle(*ev, ui_state.compact)) {
+        last_activity_time = stm_now();
+        return;
+    }
+#endif
     const bool imgui_handled = ImGui_ImplSokol_HandleEvent(ev);
     if (ev->type == SAPP_EVENTTYPE_MOUSE_SCROLL) {
         handleScrollEvent(ev, imgui_handled);
@@ -1683,7 +1738,7 @@ void App::Impl::changeGeometry(GeometryAction action, std::size_t index) {
             break;
         case GeometryAction::Frame:
             if (const auto box = geometry->bounds()) {
-                camera.frameBounds(box->min, box->max, 1.65f);
+                camera.frameBounds(box->min, box->max, frameMargin(1.65f));
                 camera_framed = true;
                 events.show_detector = true;
             }
@@ -1714,7 +1769,7 @@ bool App::Impl::cutReady() const {
            build_controller_.cutBuiltEndDeg() == cfg.angle_cut_end_deg;
 }
 
-void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport) {
+void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport, bool focus) {
     const bool detector = scene_uploaded && scene && events.show_detector;
     if (pick_mode == PickMode::Auto || !detector) {
         const auto row = pickEvent(events.current, camera, cfg, pixel, viewport);
@@ -1723,7 +1778,14 @@ void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport) {
         ++scene_revision_;
         if (row) {
             changeGeometry(GeometryAction::Clear, 0);
-            ui_state.show_events = ui_state.focus_events = true;
+            if (!ui_state.compact) {
+                ui_state.show_events = ui_state.focus_events = true;
+            }
+            if (focus) {
+                if (const auto box = eventSelectionBounds(events.current)) {
+                    camera.frameBounds(box->min, box->max, frameMargin(1.65f));
+                }
+            }
             return;
         }
     }
@@ -1761,32 +1823,71 @@ void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport) {
         return;
     }
     if (index != DetectorTree::none) {
-        ui_state.show_geometry = ui_state.focus_geometry = true;
+        if (!ui_state.compact) {
+            ui_state.show_geometry = ui_state.focus_geometry = true;
+        }
         changeGeometry(GeometryAction::Reveal, index);
+        if (focus) {
+            changeGeometry(GeometryAction::Frame, index);
+        }
     } else {
         changeGeometry(GeometryAction::Clear, 0);
     }
 }
 
+void App::Impl::tapScene(glm::vec2 pixel, bool focus) {
+    if (ui_state.controls_hidden || ui_state.sheet_open) {
+        ui_state.controls_hidden = ui_state.sheet_open = false;
+#ifdef __EMSCRIPTEN__
+        touch.cancel();
+#endif
+        return;
+    }
+    if (quality.debug_view != DebugView::Overdraw) {
+        const auto size = ImGui::GetIO().DisplaySize;
+        pickScene(pixel, {size.x, size.y}, focus);
+    }
+}
+
 void App::Impl::updateCameraInput() {
+    ImGuiIO &io = ImGui::GetIO();
+#ifdef __EMSCRIPTEN__
+    const auto motion = touch.takeMotion();
+    const auto tap = touch.takeTap();
+    if (content().interactive()) {
+        if (motion.orbit != glm::vec2{}) {
+            camera.orbit(motion.orbit.x * 0.005f, motion.orbit.y * 0.005f);
+        }
+        if (motion.zoom != 1.f) {
+            camera.dolly(motion.zoom, scene_radius);
+        }
+        if (motion.pan != glm::vec2{} && io.DisplaySize.y > 0.f) {
+            const float scale = 2.f * camera.distance *
+                                std::tan(glm::radians(camera.fov_deg) * 0.5f) / io.DisplaySize.y;
+            camera.pan(-motion.pan.x * scale, motion.pan.y * scale);
+        }
+    }
+    if (tap && (content().interactive() || ui_state.sheet_open || ui_state.controls_hidden)) {
+        tapScene(tap->position, tap->double_tap);
+    }
+#endif
     if (!content().interactive()) {
         pending_scroll_x = 0.f;
         pending_scroll_y = 0.f;
         platform_gesture_events.clear();
         return;
     }
-    ImGuiIO &io = ImGui::GetIO();
+    const bool mouse = !platform::kIsWeb || io.MouseSource != ImGuiMouseSource_TouchScreen;
     // Both ends of the click must belong to the scene. Do not pick on
     // release after an orbit, even if the mouse returned to the press point.
-    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (mouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         scene_click_armed = !io.WantCaptureMouse &&
                             (content().has_event || (scene_uploaded && events.show_detector));
     }
-    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+    if (mouse && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         if (scene_click_armed && !io.WantCaptureMouse &&
-            io.MouseDragMaxDistanceSqr[0] < io.MouseDragThreshold * io.MouseDragThreshold &&
-            quality.debug_view != DebugView::Overdraw) {
-            pickScene({io.MousePos.x, io.MousePos.y}, {io.DisplaySize.x, io.DisplaySize.y});
+            io.MouseDragMaxDistanceSqr[0] < io.MouseDragThreshold * io.MouseDragThreshold) {
+            tapScene({io.MousePos.x, io.MousePos.y}, false);
         }
         scene_click_armed = false;
     }
@@ -1794,7 +1895,7 @@ void App::Impl::updateCameraInput() {
         const ImVec2 d = io.MouseDelta;
         // While a click can still select an object, keep the camera
         // stationary. The press frame's delta can include pre-click motion.
-        if (io.MouseDown[0] &&
+        if (mouse && io.MouseDown[0] &&
             (!scene_click_armed || ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
             camera.orbit(d.x * 0.005f, d.y * 0.005f);
         }
@@ -2005,6 +2106,7 @@ void App::Impl::render() {
             // both the displayed event and the live producer to fallback.
             prepareEventGeometry();
             if (scene_uploaded) {
+                platform::webStartupStatus("Scene uploaded");
                 geometry_dirty = geometry.has_value();
                 // A temporary event framing must not suppress detector framing.
                 camera_framed = false;
@@ -2070,7 +2172,7 @@ void App::Impl::render() {
     if (scene_uploaded && !camera_framed) {
         glm::vec3 bmin{}, bmax{};
         if (scene_renderer.worldBounds(bmin, bmax)) {
-            scene_radius = camera.frameBounds(bmin, bmax);
+            scene_radius = camera.frameBounds(bmin, bmax, frameMargin(1.2f));
             applyInitialCamera();
             camera_framed = true;
         }
@@ -2832,6 +2934,12 @@ void App::Impl::tickCameraTransition() {
         return;
     }
     // User input takes over immediately rather than fighting the transition.
+#ifdef __EMSCRIPTEN__
+    if (touch.navigating()) {
+        camera_transition_.cancel();
+        return;
+    }
+#endif
     const ImGuiIO &io = ImGui::GetIO();
     if (io.MouseDown[0] || io.MouseDown[2] || pending_scroll_x != 0.f || pending_scroll_y != 0.f ||
         !platform_gesture_events.empty()) {
@@ -3009,6 +3117,7 @@ void App::Impl::installArchiveProject(std::unique_ptr<ProjectFs> proj, bool lock
     build_controller_.setRootKeys({}, {});
     active_modals.clear();
     viewer_locked_ = locked;
+    archive_fetch_pending = false;
     // Reset IDB persistence bookkeeping; the debounce re-evaluates from the new set.
     persist_seen_gen_ = 0;
     persist_flushed_gen_ = 0;
@@ -3101,15 +3210,26 @@ void App::Impl::openArchiveFromBytes(std::span<const std::byte> bytes) {
 }
 
 void App::Impl::openArchiveRemote(std::span<const std::byte> bytes, bool locked) {
+    platform::webStartupStatus("Opening project");
     std::unique_ptr<ProjectFs> proj;
     try {
         proj = std::make_unique<ArchiveProjectFs>(ZipWorkingSet::openFromBytes(bytes),
                                                   ArchiveProjectFs::Provenance::Remote);
     } catch (const std::exception &e) {
-        notifications.error(std::string{"Failed to load viewer project: "} + e.what());
+        reportArchiveError(std::string{"Failed to load viewer project: "} + e.what());
         return;
     }
     installArchiveProject(std::move(proj), locked);
+}
+
+void App::Impl::reportArchiveError(std::string message) {
+    archive_fetch_pending = false;
+    // Status owns the persistent message. A second sticky toast would obscure
+    // progress and errors from the next project even after recovery.
+    if (!ui_state.show_status || displayReady()) {
+        notifications.error(message, ui::Notifications::kDefaultDuration);
+    }
+    build_controller_.setProjectError(std::move(message));
 }
 
 void App::Impl::applyRestoredRootKeys() {
@@ -3549,8 +3669,14 @@ void App::Impl::onFrame() {
         }
     }
 
+    const float prior_margin = frameMargin(1.f);
     fb_width = static_cast<uint32_t>(sapp_width());
     fb_height = static_cast<uint32_t>(sapp_height());
+
+    if (ui_state.compact && camera_framed && frameMargin(1.f) != prior_margin) {
+        // Preserve the user's zoom relative to the shorter side on rotation.
+        camera.dolly(frameMargin(1.f) / prior_margin, scene_radius);
+    }
 
     delta_seconds = stm_sec(stm_laptime(&last_time));
     frame_interval_ms = delta_seconds * 1000.0;
@@ -3575,13 +3701,25 @@ void App::Impl::onFrame() {
     perf_history.push(delta_seconds, frame_interval_ms, encode_ms, present_ms, gpu_wait_ms,
                       scene_submit_ms, gpu_times.valid ? gpu_times.total_ms : 0.0, fps);
 
+    platform_->beginFrameWindowSync();
+    platform_window_state = platform_->windowState();
+    if constexpr (platform::kIsWeb) {
+        ui_state.compact = cfg.presentation == PresentationMode::Interactive &&
+                           cfg.compact_ui.value_or(platform_window_state.prefers_compact_ui);
+        if (!ui_state.compact) {
+            ui_state.sheet_open = ui_state.controls_hidden = false;
+        } else if (!ui_state.compact_font) {
+            // ImGui's default bitmap font is optimized for the desktop's 13 px.
+            ui_state.compact_font = ImGui::GetIO().Fonts->AddFontDefaultVector();
+            ui::icon_font::mergeIntoLastFont();
+        }
+    }
+
     // simgui_new_frame internally calls ImGui::NewFrame after configuring
     // io display size + delta time. Don't double-call NewFrame.
     ImGui_ImplSokol_NewFrame(static_cast<int>(fb_width), static_cast<int>(fb_height), delta_seconds,
                              sapp_dpi_scale());
 
-    platform_->beginFrameWindowSync();
-    platform_window_state = platform_->windowState();
     platform_gesture_events = platform_->takeGestureEvents();
     if (!platform_gesture_events.empty()) {
         // A platform gesture (trackpad pinch-zoom) is a user-input-class event
@@ -3613,6 +3751,7 @@ void App::Impl::onFrame() {
     ui::ViewerUiContext ui_ctx{
         .cfg = cfg,
         .quality = quality,
+        .quality_defaults = quality_defaults,
         .export_settings = export_settings,
         .project = project_.get(),
         .build_session = build_controller_.session(),
@@ -3655,6 +3794,7 @@ void App::Impl::onFrame() {
         .perf_history = &perf_history,
         .gpu_pass_times = &gpu_pass_timer_.results(),
         .is_archive_mode = is_archive_mode,
+        .archive_fetch_pending = archive_fetch_pending,
         .archive_dirty = archive_dirty,
         .archive_unbound = archive_unbound,
         .can_create_archive = can_create_archive,
@@ -3675,6 +3815,8 @@ void App::Impl::onFrame() {
         .has_detector = static_cast<bool>(scene),
         .event_draws = event_renderer.lastFrameStats().draw_calls,
         .event_instances = event_renderer.lastFrameStats().instances,
+        .geometry = geometry ? &*geometry : nullptr,
+        .viewer_locked = viewer_locked_,
     };
 
     ui::UiActions ui_actions;
@@ -3794,7 +3936,7 @@ void App::Impl::onFrame() {
     };
     ui_actions.reset_render_quality = [this]() {
         const bool had_override = quality.background_override.has_value();
-        quality = RenderQualitySettings{};
+        quality = quality_defaults;
         if (had_override) {
             // Keep the reset sky explicit when sharing a project with a solid backdrop.
             quality.background_override = quality.background;
@@ -3838,7 +3980,7 @@ void App::Impl::onFrame() {
         }
         glm::vec3 bmin{0.f}, bmax{0.f};
         if (scene_renderer.worldBounds(bmin, bmax)) {
-            scene_radius = camera.frameBounds(bmin, bmax);
+            scene_radius = camera.frameBounds(bmin, bmax, frameMargin(1.2f));
         }
     };
     ui_actions.close_project = [this]() {
@@ -3899,7 +4041,7 @@ void App::Impl::onFrame() {
     } else {
         ui::renderViewerUi(ui_state, ui_ctx, ui_actions);
         renderActiveModal();
-        notifications.render();
+        notifications.render(ui_state.compact);
     }
 
     // Headless screenshot: once the scene is loaded, uploaded, lit and framed,
@@ -3962,6 +4104,12 @@ void App::Impl::onFrame() {
     // simgui_render (called from inside render() → ImGui_ImplSokol_Render)
     // internally calls ImGui::Render itself before issuing draws.
     render();
+#ifdef __EMSCRIPTEN__
+    if (first_frame_pending) {
+        first_frame_pending = false;
+        platform::webStartupStatus("");
+    }
+#endif
 
     exporter_.postRender();
 
@@ -4157,6 +4305,10 @@ void App::openArchiveFromBytes(std::span<const std::byte> bytes) {
 
 void App::openArchiveRemote(std::span<const std::byte> bytes, bool locked) {
     impl_->openArchiveRemote(bytes, locked);
+}
+
+void App::onArchiveFetchError(int status) {
+    impl_->reportArchiveError(std::format("Failed to fetch viewer project (HTTP {})", status));
 }
 
 void App::publishPackage() { impl_->publishPackage(); }

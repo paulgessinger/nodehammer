@@ -15,6 +15,8 @@
 #include <string_view>
 #include <unordered_set>
 
+struct ImFont;
+
 namespace nodehammer::viewer {
 
 class BuildSession;
@@ -47,6 +49,12 @@ struct UiState {
     bool focus_geometry{};
     char geometry_search[128]{};
     bool dockspace_built{false};
+
+    // Transient controls. Leave the user's desktop panel configuration intact.
+    bool compact{};
+    ImFont *compact_font{};
+    bool sheet_open{};
+    bool controls_hidden{};
 
     // Sync-to-URL window (web): which steer to write to the address bar and
     // whether to do it continuously. Persisted with the viewer config state.
@@ -128,6 +136,7 @@ struct RenderCallStats {
 struct ViewerUiContext {
     Config &cfg;
     RenderQualitySettings &quality;
+    const RenderQualitySettings &quality_defaults;
     PngExportSettings &export_settings;
     ProjectFs *project;
     BuildSession &build_session;
@@ -176,6 +185,7 @@ struct ViewerUiContext {
     /// The active project is an `ArchiveProjectFs` (enables the archive Save
     /// action). Derived by the App from the current backend.
     bool is_archive_mode{false};
+    bool archive_fetch_pending{false};
     /// The archive has unsaved working-set edits.
     bool archive_dirty{false};
     /// The archive has no bound filesystem path yet (created from a scene, not
@@ -202,6 +212,8 @@ struct ViewerUiContext {
     std::string_view event_connection_error;
     bool has_detector{false};
     std::uint32_t event_draws{}, event_instances{};
+    const DetectorTree *geometry{};
+    bool viewer_locked{};
 };
 
 } // namespace ui

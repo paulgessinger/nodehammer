@@ -33,16 +33,9 @@ namespace nodehammer::viewer {
 // handler so C++ can deserialize them directly.
 
 // clang-format off
-// 1 if Web Workers are usable and not force-disabled (?compute=main/cooperative).
+// The shell chooses whether to allocate a second Wasm instance for this device.
 EM_JS(int, nh_worker_probe, (), {
-    try {
-        var forced = "";
-        try {
-            forced = (new URLSearchParams(self.location.search).get("compute") || "").toLowerCase();
-        } catch (e) { /* no location (non-browser) — fall through */ }
-        if (forced === "main" || forced === "cooperative") return 0;
-        return (typeof Worker === "function") ? 1 : 0;
-    } catch (e) { return 0; }
+    return Module['useWorker'] !== false && typeof Worker === "function" ? 1 : 0;
 });
 
 // Create the worker and wire its onmessage. Returns 1 on success.
@@ -61,7 +54,16 @@ EM_JS(int, nh_worker_create, (), {
             total: 0,
         };
         var w = new Worker("compute_worker.js");
+        st.fail = function (message) {
+            if (st.fatal) { return; }
+            st.fatal = 1;
+            st.status = 3;
+            // Release the worker heap before replaying the build on the main thread.
+            w.terminate();
+            if (Module['printErr']) { Module['printErr'](message); }
+        };
         w.onmessage = function (e) {
+            if (st.fatal) { return; }
             var m = e.data || {};
             // Quoted keys: messages cross the worker boundary between separate
             // Closure compilations (viewer / compute module) and the
@@ -71,11 +73,15 @@ EM_JS(int, nh_worker_create, (), {
                 st.phase = m['phase']; st.processed = m['processed']; st.total = m['total'];
             } else if (m['nh'] === "error") {
                 st.error = m['message'] || "compute worker error";
-                if (m['fatal']) st.fatal = 1;
                 st.status = 3;
+                if (m['fatal']) { st.fail(st.error); }
             } else if (m['nh'] === "result") {
                 var bytes = new Uint8Array(m['buffer']);
                 var ptr = _malloc(bytes.length);
+                if (!ptr) {
+                    st.fail("compute: out of memory copying worker result");
+                    return;
+                }
                 HEAPU8.set(bytes, ptr);
                 st.resultPtr = ptr;
                 st.resultLen = bytes.length;
@@ -85,14 +91,19 @@ EM_JS(int, nh_worker_create, (), {
         w.onerror = function (e) {
             // An error on the worker itself (bad script, importScripts failure)
             // means the worker can't be used — fatal, fall back.
-            st.error = "compute worker error: " + (e && e.message ? e.message : e);
-            st.fatal = 1;
-            st.status = 3;
+            e.preventDefault();
+            st.fail("compute worker error: " + (e.message || "could not load worker script"));
+        };
+        w['onmessageerror'] = function () {
+            st.fail("compute: could not read worker response");
         };
         st.worker = w;
         Module['__nhWorker'] = st;
         return 1;
-    } catch (e) { return 0; }
+    } catch (e) {
+        if (Module['printErr']) { Module['printErr']("compute: could not start worker: " + e); }
+        return 0;
+    }
 });
 
 // Post a build request. scene_ptr == 0 means "reuse the cached scene for this
@@ -101,6 +112,7 @@ EM_JS(void, nh_worker_post, (unsigned epoch, const uint8_t *scene_ptr, unsigned 
                              const char *config_toml, int has_wedge, double start_deg,
                              double end_deg, double margin), {
     var st = Module['__nhWorker'];
+    if (st.fatal) { return; }
     st.status = 1; st.error = ""; st.resultPtr = 0; st.resultLen = 0;
     st.phase = 1; st.processed = 0; st.total = 0;
     // Quoted keys: this object is read by the non-Closure'd compute_worker.js,
@@ -111,14 +123,18 @@ EM_JS(void, nh_worker_post, (unsigned epoch, const uint8_t *scene_ptr, unsigned 
         'wedge': has_wedge ? { 'startDeg': start_deg, 'endDeg': end_deg, 'margin': margin } : null,
     };
     var transfer = [];
-    if (scene_ptr) {
-        // Copy out of the wasm heap into a standalone, transferable buffer.
-        var buf = HEAPU8.slice(scene_ptr, scene_ptr + scene_len).buffer;
-        msg['sceneBytes'] = buf;
-        msg['configToml'] = config_toml ? UTF8ToString(config_toml) : "";
-        transfer.push(buf);
+    try {
+        if (scene_ptr) {
+            // Copy out of the wasm heap into a standalone, transferable buffer.
+            var buf = HEAPU8.slice(scene_ptr, scene_ptr + scene_len).buffer;
+            msg['sceneBytes'] = buf;
+            msg['configToml'] = config_toml ? UTF8ToString(config_toml) : "";
+            transfer.push(buf);
+        }
+        st.worker.postMessage(msg, transfer);
+    } catch (e) {
+        st.fail("compute: could not send worker request: " + e);
     }
-    st.worker.postMessage(msg, transfer);
 });
 
 EM_JS(int, nh_worker_status, (), { var st = Module['__nhWorker']; return st ? st.status : 0; });
@@ -199,8 +215,6 @@ class WorkerBackend final : public IWebBackend {
         // cooperative backend.
         if (nh_worker_fatal() != 0) {
             fatal_ = true;
-            char *err = nh_worker_take_error();
-            std::free(err);
             result_.scene = nullptr;
             nh_worker_reset();
             state_ = State::Done;

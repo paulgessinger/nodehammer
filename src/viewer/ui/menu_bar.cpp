@@ -94,6 +94,9 @@ void renderMenuBar(UiState &state, const ViewerUiContext &ctx, const UiActions &
 
     if constexpr (platform::kIsWeb) {
         if (ImGui::BeginMenu("Web")) {
+            if (ImGui::MenuItem("Compact controls")) {
+                ctx.cfg.compact_ui = true;
+            }
             ImGui::MenuItem("Sync to URL", nullptr, &state.show_sync);
             if (ImGui::MenuItem("Commit settings to URL") && actions.sync_browser_url) {
                 actions.sync_browser_url();

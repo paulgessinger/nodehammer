@@ -1,4 +1,5 @@
 #include <viewer/app_state.hpp>
+#include <viewer/lighting.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -346,6 +347,38 @@ TEST_CASE("parseBackgroundSpec and formatBackgroundSpec handle named and hex val
     CHECK_FALSE(parseBackgroundSpec("#fff").has_value());
     CHECK_FALSE(parseBackgroundSpec("#gggggg").has_value());
     CHECK_FALSE(parseBackgroundSpec("chartreuse").has_value());
+}
+
+TEST_CASE("Mobile lighting starts in Studio and lights the wedge only when open",
+          "[viewer][lighting]") {
+    const auto quality = mobileRenderQualityDefaults();
+    Config cfg;
+    const auto closed = sceneLighting(cfg, quality, false);
+    CHECK(closed.studio_key);
+    CHECK(closed.wedge.w == 0.f);
+
+    cfg.angle_cut = true;
+    CHECK(sceneLighting(cfg, quality, false).wedge.w > 0.f);
+    cfg.angle_cut = false;
+    cfg.boolean_cut = true;
+    CHECK(sceneLighting(cfg, quality, true).wedge.w > 0.f);
+}
+
+TEST_CASE("Mobile profiles upgrade only the old default lighting pair", "[viewer][lighting]") {
+    RenderQualitySettings previous;
+    previous.studio_rotation_deg = 25.f;
+    previous.cast_shadows = false;
+    const auto mobile = mobileRenderQualityDefaults(previous);
+    CHECK(mobile.sky_model == SkyModel::Studio);
+    CHECK(mobile.wedge_light);
+    CHECK(mobile.studio_rotation_deg == 25.f);
+    CHECK_FALSE(mobile.cast_shadows);
+
+    previous.sky_model = SkyModel::Studio;
+    CHECK_FALSE(mobileRenderQualityDefaults(previous).wedge_light);
+    previous.sky_model = SkyModel::Nishita;
+    previous.wedge_light = true;
+    CHECK(mobileRenderQualityDefaults(previous).sky_model == SkyModel::Nishita);
 }
 
 TEST_CASE("saved lighting settings keep legacy defaults and respect slider limits") {
