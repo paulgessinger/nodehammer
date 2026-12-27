@@ -6,6 +6,7 @@ struct Vec2 { x:double; y:double; }
 struct Vec3 { x:double; y:double; z:double; }
 struct Segment { start:Vec3; end:Vec3; }
 struct Box { center:Vec3; dimensions:Vec3; }
+struct DriftCircle { center:Vec3; radius:double; axis:Vec3; }
 // Each *_delta field starts at zero in its containing vector, in source
 // order. Skip missing entries and wrap at the declared unsigned width.
 // Recover the subset index as signed int32 after adding the uint32 delta.
@@ -57,6 +58,8 @@ table Hit {
     circular:bool;
     attributes:[Attribute];
     channel_id_delta:ulong = null;
+    // Requires bit 0 of Event.required_features, even for element-bearing hits.
+    drift_circle:DriftCircle;
 }
 table Hits { name:string (required); rows:[Hit] (required); }
 

@@ -161,6 +161,8 @@ TEST_CASE("NHE1 framing is independent of host integer widths and alignment", "[
                            .circular = true});
     const auto actual = encodeEventRecord(builder.finish(), false);
     REQUIRE(actual.at(5) == std::byte{2});
+    const auto aligned = verifiedPayload(actual);
+    CHECK(fb::GetSizePrefixedEvent(aligned.data())->required_features() == 0);
     Bytes stream{std::byte{1}};
     stream.insert(stream.end(), actual.begin(), actual.end());
     const auto unaligned = std::span{stream}.subspan(1);
@@ -173,6 +175,54 @@ TEST_CASE("NHE1 framing is independent of host integer widths and alignment", "[
     REQUIRE(hit.element);
     CHECK(hit.element->id == largeId);
     CHECK(std::get<Vec3>(hit.shape) == Vec3{1., -2., 0.});
+    CHECK(hit.circular);
+}
+
+TEST_CASE("NHE1 preserves drift circles with detector elements and links", "[event][nhe]") {
+    EventBuilder builder{"drift"};
+    builder.setDetectorRevision("tracker/A");
+    const auto hits = builder.hits("TRT");
+    const EventDriftCircle circle{{1., -2., 3.}, 1.125, {-2., 3., 0.5}};
+    const auto measured = hits.addDriftCircle(
+        circle, {.element = DetectorElementKey{"straw", largeId}, .channelId = "007", .time = 3.});
+    measured.setParticle(builder.mcParticles("truth").add({.pdg = 13}));
+    const auto wire = hits.addDriftCircle(
+        {{4., 5., 6.}, 0.}, {.element = DetectorElementKey{"straw", 42}, .channelId = largest});
+    const auto track = builder.tracks("tracks").add();
+    track.addHit(wire);
+    track.addState({.flags = {.measurement = true}, .hit = measured});
+    const auto original = builder.finish();
+    const auto raw = encodeEventRecord(original, false);
+    const auto aligned = verifiedPayload(raw);
+    const auto *root = fb::GetSizePrefixedEvent(aligned.data());
+    // Without this bit older readers would accept both hits as element-only.
+    CHECK(root->required_features() == 1);
+    const auto *first = root->hits()->Get(0)->rows()->Get(0);
+    REQUIRE(first->drift_circle());
+    CHECK_FALSE(first->position());
+    CHECK_FALSE(first->circular());
+    for (const auto &record : {raw, encodeEventRecord(original)}) {
+        const auto scene = decodeEventRecord(record);
+        const auto &data = EventAccess::get(scene);
+        const auto &rows = data.hits.at(0).rows;
+        const auto &decoded = std::get<EventDriftCircle>(rows.at(0).shape);
+        CHECK(decoded.center == circle.center);
+        CHECK(decoded.radius == circle.radius);
+        CHECK(decoded.axis == circle.axis);
+        CHECK(rows.at(0).element.value().id == largeId);
+        CHECK(rows.at(0).channelId == "007");
+        CHECK(rows.at(0).time == 3.);
+        CHECK(resolve(data.mcParticles, rows.at(0).particle.value()) ==
+              &data.mcParticles.at(0).rows.at(0));
+        const auto &zero = std::get<EventDriftCircle>(rows.at(1).shape);
+        CHECK(zero.radius == 0.);
+        CHECK(zero.axis == Vec3{0., 0., 1.});
+        CHECK(rows.at(1).channelId.number() == largest);
+        const auto &fitted = data.tracks.at(0).rows.at(0);
+        CHECK(resolve(data.hits, fitted.hits.value().at(0)) == &rows.at(1));
+        CHECK(resolve(data.hits, fitted.states.value().at(0).hit.value()) == &rows.at(0));
+        CHECK(encodeEventRecord(scene, false) == raw);
+    }
 }
 
 TEST_CASE("NHE1 preserves full builder events including sparse columns and links", "[event][nhe]") {
@@ -681,6 +731,51 @@ TEST_CASE("NHE1 rejects non-unit track directions without silently renormalizing
     fb::EventBuilder root(b);
     root.add_key(key);
     root.add_tracks(collections);
+    const auto corrupt = rawRecord(b, root.Finish());
+    rejects("NH1411", [&] { (void)decodeEventRecord(corrupt); });
+}
+
+TEST_CASE("NHE1 rejects invalid drift circles and inconsistent feature flags", "[event][nhe]") {
+    flatbuffers::FlatBufferBuilder b;
+    const auto element = fb::CreateElement(b, b.CreateString("straw"), 1);
+    fb::HitBuilder hit(b);
+    hit.add_element(element);
+    fb::Vec3 center{1., 2., 3.}, axis{0., 0., 1.};
+    double radius = 1.;
+    std::uint64_t features = 1;
+    bool include = true;
+    SECTION("negative radius") { radius = -1.; }
+    SECTION("nonfinite radius") { radius = std::numeric_limits<double>::quiet_NaN(); }
+    SECTION("nonfinite center") { center = {0., std::numeric_limits<double>::infinity(), 0.}; }
+    SECTION("nonfinite axis") { axis = {0., 0., std::numeric_limits<double>::infinity()}; }
+    SECTION("zero axis even for a wire hit") {
+        radius = 0.;
+        axis = {};
+    }
+    SECTION("point and drift circle") { hit.add_position(&center); }
+    SECTION("segment and drift circle") {
+        const fb::Segment segment{center, axis};
+        hit.add_segment(&segment);
+    }
+    SECTION("box and drift circle") {
+        const fb::Box box{center, center};
+        hit.add_box(&box);
+    }
+    SECTION("circular point flag on drift circle") { hit.add_circular(true); }
+    SECTION("unannounced circle") { features = 0; }
+    SECTION("feature without a circle") { include = false; }
+    if (include) {
+        const fb::DriftCircle circle{center, radius, axis};
+        hit.add_drift_circle(&circle);
+    }
+    const auto rows = b.CreateVector({hit.Finish()});
+    const auto hits = fb::CreateHits(b, b.CreateString("TRT"), rows);
+    const auto collections = b.CreateVector({hits});
+    const auto key = b.CreateString("key");
+    fb::EventBuilder root(b);
+    root.add_key(key);
+    root.add_required_features(features);
+    root.add_hits(collections);
     const auto corrupt = rawRecord(b, root.Finish());
     rejects("NH1411", [&] { (void)decodeEventRecord(corrupt); });
 }

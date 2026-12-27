@@ -165,11 +165,13 @@ auto scene = event.finish();
   and outlier flags. Any of these states can also mark a material crossing.
 - `hits.addDriftCircle({center, radius, axis}, metadata)` records a measurement
   in the plane perpendicular to the wire. The axis defaults to +Z. Supply
-  a nonnegative radius in mm. Zero draws a small wire marker. The optional
-  `HitInput` carries IDs and other metadata. Phoenix export uses a
+  a nonnegative radius in mm and a nonzero axis of any length. Zero radius
+  draws a small wire marker. The optional `HitInput` carries IDs and other
+  metadata. [NHE1](event-record.md#flatbuffers-payload) preserves the full
+  circle, detector element and links. Earlier readers reject records
+  containing drift circles with `NH1412`. Phoenix export uses a
   `CircularPoint` at the center with a `nodehammerDriftCircle` decoration
   containing `radius` and `axis`. Other readers may only display the center.
-  NHE1 has no drift-circle shape. Encoding these hits raises `NH1412`.
 - If you set state flags on global estimates, set `measurement` on each
   accepted measurement. The [viewer](event-viewer.md#hits-and-tracks) uses
   those states for curves and markers by default and excludes outliers.
@@ -295,8 +297,9 @@ Additional scalar columns are stored as source strings under `jivexml`.
 TRT omits the coordinate along each wire. Barrel circles use z = 0.
 Endcap circles use the signed z from `rhoz` and the Atlantis reference
 radius of 810 mm (700 mm for |z| above 2800 mm). Their axes point
-radially along `phi`. These projections
-do not measure the position along the straw.
+radially along `phi`. These projections do not measure the position along
+the straw. Saving to an [NHE recording](event-recording.md) preserves both
+projected collections and their track associations.
 
 Track `numHits` partitions the flat `hits` list. Identifiers resolve to
 unique `id` values across imported hit collections in source order. Zero,
@@ -316,8 +319,11 @@ The C++20 connector, full library and WebAssembly share the same reader
 table in [event_io.cpp](../src/event/event_io.cpp). To add a reader, register
 its metadata and decoding function there and add its source to
 `NH_EVENT_SOURCES`. The native viewer CLI and project menu use that table.
-Web publishing accepts only JSON and NHE event files. Conan supplies
-pugixml in header-only mode. The standalone CMake build can also find or
+Web publishing accepts only JSON and NHE event files. For JiveXML,
+[pack the events](events-cli.md) with `nodehammer events pack -i event.xml -o run.nhe`
+and publish the recording.
+
+Conan supplies pugixml in header-only mode. The standalone CMake build can also find or
 fetch pugixml privately. Installed consumers need only `nodehammer::connector`.
 
 ### Phoenix JSON

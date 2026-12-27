@@ -187,7 +187,8 @@ include(cmake/Connector.cmake)
 # Schema 2 workers understand NHS9 parametric extrusion/trap payloads.
 # Schema 3 viewers require NHE1 records with NHF2 FlatBuffers payloads.
 # Schema 4 workers preserve detector placement identity through tessellation.
-set(NH_WEB_RUNTIME_SCHEMA 4)
+# Schema 5 supports NHE drift circles.
+set(NH_WEB_RUNTIME_SCHEMA 5)
 set(NH_WEB_RUNTIME_STAMP "nh_runtime.json")
 set(NH_WEB_RUNTIME_DIR "${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/web")
 

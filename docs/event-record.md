@@ -76,9 +76,14 @@ The NHE1 decoded length includes the prefix. The 28-byte record header does
 not guarantee eight-byte alignment. Readers must ensure alignment and verify
 the buffer before accessing event rows.
 
-For schema extensions, append fields to tables.
-If ignoring a field would change the event, assign a bit in
-`Event.required_features`. The current mask is zero. Readers reject unknown bits.
+For schema extensions, append fields to tables. If ignoring a field would
+change the event, assign a bit in `Event.required_features`. Readers reject
+unknown bits with `NH1412` and inconsistent feature declarations with `NH1411`.
+
+Bit 0 (mask `0x1`) is set exactly when at least one hit has a `drift_circle`.
+This also applies to hits with a detector element. Older NHF2 readers reject
+such records before they can lose the circle and report an element-only hit.
+Records without drift circles keep the original zero mask.
 
 Coordinates are in world mm, energy in GeV, momentum in GeV/c, times in
 ns and angles in radians. A source header timestamp remains an opaque u64.
@@ -95,6 +100,12 @@ Measurements use IEEE binary64, including signed energies.
   addressable range fails decoding. Missing and known-empty relations
   have separate representations. A readout name and u64 element ID identify
   a sensor independently of an electronics channel ID.
+- A hit has at most one shape among `position`, `segment`, `box` and
+  `drift_circle`. A shapeless hit requires a detector element. The `circular`
+  flag applies only to a point position.
+- `DriftCircle` stores a center and nonnegative radius in mm, followed by
+  the wire axis. All seven components must be finite. The axis is nonzero
+  and retains its original length. A radius of zero represents a wire hit.
 - In `CaloCells`, the dense energy vector sets the row count. The writer
   omits absent columns. Dense columns store one value per cell. Sparse
   columns pair each value with a strictly increasing u32 row index.

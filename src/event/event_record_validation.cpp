@@ -34,6 +34,7 @@ static_assert(static_cast<int>(StateLocation::Unspecified) == 0 &&
 class EventValidator {
     EventBudget budget_{sceneBudget};
     std::size_t depth_{};
+    std::uint64_t required_features_{};
 
     template <class... T> void fields(const T &...values) { (visit(values), ...); }
 
@@ -109,8 +110,15 @@ class EventValidator {
     }
 
     void visit(const EventSegment &s) { fields(s.start, s.end); }
-    void visit(const EventDriftCircle &) { unsupported("NHE cannot represent drift circles"); }
     void visit(const EventBox &b) { fields(b.center, b.dimensions); }
+
+    void visit(const EventDriftCircle &circle) {
+        fields(circle.center, circle.radius, circle.axis);
+        if (circle.radius < 0. || circle.axis == Vec3{}) {
+            malformed("Invalid drift radius or wire axis");
+        }
+        required_features_ |= event_record::driftCircles;
+    }
 
     void visit(const EventHit &h) {
         fields(h.shape, h.channelId, h.element, h.sourceId, h.time, h.energyDeposit, h.particle,
@@ -251,7 +259,7 @@ class EventValidator {
     }
 
   public:
-    void event(const EventData &v) {
+    std::uint64_t event(const EventData &v) {
         fields(v.key, v.runNumber, v.eventNumber);
         if (v.key.empty() || !validEventIdentity(v.key) ||
             (v.runNumber && !validEventIdentity(*v.runNumber)) ||
@@ -287,11 +295,12 @@ class EventValidator {
         collections(v.photons);
         collections(v.reconstructedParticles);
         collections(v.mcParticles);
+        return required_features_;
     }
 };
 
 } // namespace
 
-void validateEvent(const EventData &event) { EventValidator{}.event(event); }
+std::uint64_t validateEvent(const EventData &event) { return EventValidator{}.event(event); }
 
 } // namespace nodehammer::detail

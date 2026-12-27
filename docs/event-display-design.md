@@ -19,12 +19,13 @@ The [Geant4](framework-events.md) and [ACTS](acts-events.md) examples use real f
 Native and WASM readers share the [NHE1 record](event-record.md) codec.
 Its NHF2 FlatBuffers payload stores integer ID deltas in source order.
 
-### Phase 1 event formats
+### Supported event formats
 
 | Input | Read | Write | Where it works |
 | --- | --- | --- | --- |
 | Phoenix JSON | Yes | [Representable fields](connector.md#phoenix-json) | Connector, native library and WASM |
 | EDM4hep JSON from `edm4hep2json` | Yes | No | Connector, native library and WASM |
+| [ATLAS JiveXML](connector.md#event-readers-and-jivexml) | One event per XML file | No | Connector, native library and WASM |
 | [NHE1 record](event-record.md) or [indexed recording](event-recording.md) | Yes | C++ connector and [recording CLI](events-cli.md) | Connector, native library and WASM |
 | In-memory [EventScene](../include/nodehammer/event_scene.hpp) | Yes | [EventBuilder](connector.md#events-in-memory) | C++ producers and the viewer |
 
@@ -49,6 +50,13 @@ on a locked detector. The file stays local and out of the saved project
 and shared URL. **Unload** detaches it. Project entries use the existing
 context menu and `ProjectFs`. Generic file drops keep their usual behavior.
 Layout, recent files and a richer source browser can wait.
+
+For [JiveXML](event-viewer.md#load-jivexml), the viewer recognizes an opening
+`<` after an optional UTF-8 BOM and whitespace. Use `--event-format jivexml`
+to select the reader explicitly. Publishing accepts JSON and NHE files.
+Phoenix JSON preserves drift circles with a nodehammer extension.
+[NHE1](event-record.md) stores their centers, radii and wire axes and marks
+the feature as required so older readers report an unsupported record.
 
 ### Detect the JSON format from structure
 
@@ -360,8 +368,8 @@ pipeline for the detector.
 A compatible in-process producer can pass an immutable handle. Across
 processes, use serialized data. Phoenix is useful for interoperability,
 but cannot express all detector keys, track states or associations. Use the
-native record for lossless replay. Direct EDM4hep ROOT input, TrackML CSV,
-ATLAS JiveXML and CMS archives remain outside the initial scope.
+native record for lossless replay of supported shapes. Direct EDM4hep ROOT
+input, TrackML CSV and CMS archives remain deferred.
 
 ## Implementation and acceptance checks
 

@@ -188,7 +188,9 @@ class EventReader {
     }
 
     void readRow(EventHit &out, const fb::Hit *h, IdColumns &ids) {
-        if ((h->position() != nullptr) + (h->segment() != nullptr) + (h->box() != nullptr) > 1) {
+        const auto shapes = (h->position() != nullptr) + (h->segment() != nullptr) +
+                            (h->box() != nullptr) + (h->drift_circle() != nullptr);
+        if (shapes > 1) {
             malformed("Ambiguous hit shape");
         }
         if (const auto *p = h->position()) {
@@ -197,6 +199,8 @@ class EventReader {
             out.shape = EventSegment{point(s->start()), point(s->end())};
         } else if (const auto *b = h->box()) {
             out.shape = EventBox{point(b->center()), point(b->dimensions())};
+        } else if (const auto *c = h->drift_circle()) {
+            out.shape = EventDriftCircle{point(c->center()), c->radius(), point(c->axis())};
         }
         read(out.channelId, h->channel_id(), ids.cell.decode(h->channel_id_delta()));
         read(out.element, h->element(), ids);
@@ -499,13 +503,15 @@ std::shared_ptr<EventData> decodeEventFlatBuffer(std::span<const std::byte> byte
         malformed("Invalid event FlatBuffer");
     }
     const auto *root = fb::GetSizePrefixedEvent(data);
-    if (root->required_features() != 0) {
+    if ((root->required_features() & ~event_record::supportedFeatures) != 0) {
         unsupported("Unsupported event payload features");
     }
     EventBudget budget(remaining);
     auto event = std::make_shared<EventData>();
     EventReader{budget}.read(*event, *root);
-    validateEvent(*event);
+    if (validateEvent(*event) != root->required_features()) {
+        malformed("Inconsistent event payload features");
+    }
     remaining -= budget.used();
     return event;
 }

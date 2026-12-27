@@ -44,7 +44,8 @@ struct IdColumns {
     ReferenceIds link, decayVertex;
 };
 
-flatbuffers::DetachedBuffer encodeEventFlatBuffer(const EventData &event);
+flatbuffers::DetachedBuffer encodeEventFlatBuffer(const EventData &event,
+                                                  std::uint64_t required_features);
 std::shared_ptr<EventData> decodeEventFlatBuffer(std::span<const std::byte> bytes,
                                                  std::size_t &remaining);
 

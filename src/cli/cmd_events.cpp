@@ -3,7 +3,8 @@
 
 #include <detail/file_io.hpp>
 #include <detail/write_new_file.hpp>
-#include <event/event_json.hpp>
+#include <event/event_input.hpp>
+#include <nodehammer/event_io.hpp>
 #include <nodehammer/event_recording.hpp>
 
 #include <CLI/CLI.hpp>
@@ -16,6 +17,8 @@
 #include <print>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace nodehammer::cli::detail {
 namespace {
@@ -38,7 +41,7 @@ std::string_view recoveryReason(EventRecovery::Stop reason) {
     return "unknown";
 }
 
-std::vector<EventScene> readEvents(const fs::path &input, const std::string &format,
+std::vector<EventScene> readEvents(const fs::path &input, std::string_view format,
                                    std::optional<double> scale) {
     std::vector<std::byte> bytes;
     try {
@@ -46,12 +49,15 @@ std::vector<EventScene> readEvents(const fs::path &input, const std::string &for
     } catch (const std::exception &e) {
         throw Error{codes::kFatalCliFileOpen, e.what(), input.string()};
     }
-    DiagnosticList diags;
-    std::vector<EventScene> events;
-    event_json::readEventFile({reinterpret_cast<const char *>(bytes.data()), bytes.size()}, format,
-                              scale, events, diags, event_json::EventCount::Map);
-    reportOrThrow(diags, "events pack");
-    return events;
+    try {
+        auto result = nodehammer::detail::readTextEvents(
+            {reinterpret_cast<const char *>(bytes.data()), bytes.size()}, format, scale);
+        reportOrThrow(result.diags, "events pack");
+        return std::move(result.events);
+    } catch (const Error &) {
+        std::println(stderr, "events pack: failed to decode {}", input.string());
+        throw;
+    }
 }
 
 void listEvents(const EventRecording &recording) {
@@ -80,11 +86,17 @@ void registerCmdEvents(CLI::App &app, const CliOptions &options) {
     const Narrator say{options};
     auto *events = app.add_subcommand("events", "Create and inspect indexed NHE event recordings");
     events->require_subcommand(1, 1);
-    auto *pack = events->add_subcommand("pack", "Pack a JSON event map into one indexed recording");
-    auto *input = pack->add_option("-i,--input", "Phoenix or EDM4hep JSON file")->required();
+    auto *pack = events->add_subcommand("pack", "Pack event files into one indexed recording");
+    auto *input = pack->add_option("-i,--input", "JiveXML or JSON event file (repeat in order)")
+                      ->required()
+                      ->take_all();
     auto *output = pack->add_option("-o,--output", "New NHE recording")->required();
-    auto *format = pack->add_option("--event-format", "Input JSON format")
-                       ->check(CLI::IsMember({"auto", "phoenix", "edm4hep"}))
+    std::vector<std::string> formats{"auto"};
+    for (const auto &reader : eventReadFormats()) {
+        formats.emplace_back(reader.name);
+    }
+    auto *format = pack->add_option("--event-format", "Input format (auto detects each file)")
+                       ->check(CLI::IsMember(formats))
                        ->default_str("auto");
     auto *scale = pack->add_option("--event-energy-scale", "Phoenix energy multiplier to GeV")
                       ->check(CLI::Number);
@@ -100,17 +112,19 @@ void registerCmdEvents(CLI::App &app, const CliOptions &options) {
                 }
             }
             const auto path = output->as<std::string>();
+            const auto reader = *format ? format->as<std::string>() : "auto";
             nodehammer::detail::writeNewFile(
                 path, codes::kFatalExportWriteFailed, [&](const fs::path &file) {
-                    const auto scenes =
-                        readEvents(input->as<std::string>(),
-                                   *format ? format->as<std::string>() : "auto", factor);
                     EventRecordingWriter writer(file, !raw->count());
-                    for (const auto &scene : scenes) {
-                        writer.append(scene);
+                    std::size_t count = 0;
+                    for (const auto &source : input->results()) {
+                        for (const auto &scene : readEvents(source, reader, factor)) {
+                            writer.append(scene);
+                            ++count;
+                        }
                     }
                     writer.finish();
-                    say("Packed {} events", scenes.size());
+                    say("Packed {} events", count);
                 });
             std::println("{}", path);
         });
