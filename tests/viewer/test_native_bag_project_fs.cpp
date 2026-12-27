@@ -2,6 +2,7 @@
 
 #include <detail/file_io.hpp>
 #include <viewer/archive_export.hpp>
+#include <viewer/log_sink.hpp>
 #include <viewer/native_bag_project_fs.hpp>
 #include <viewer/project_change.hpp>
 
@@ -215,6 +216,40 @@ TEST_CASE("NativeBagProjectFs restores the exclusive loose project until explici
     fresh.reset();
     REQUIRE_FALSE(NativeBagProjectFs::openSession(slot, true, &warning));
     REQUIRE(warning.empty());
+}
+
+TEST_CASE("NativeBagProjectFs retries saving roots and warns once per failed selection",
+          "[viewer][native_bag_project_fs]") {
+    namespace fs = std::filesystem;
+    NativeBagProjectFs sandbox;
+    nodehammer::viewer::CapturingLogSink log;
+    auto bag = NativeBagProjectFs::openSession(sandbox.storageDir() / "slot", false);
+    REQUIRE(bag);
+    bag->setLogSink(&log);
+    bag->addBytes("scene.toml", bytes("scene"));
+    const auto target = bag->storageDir().parent_path() / "roots.toml";
+    REQUIRE(fs::create_directory(target)); // Prevent a file from replacing the target.
+    const nodehammer::viewer::ProjectManifest first{"scene.toml", "one.nhb"};
+    const nodehammer::viewer::ProjectManifest second{"scene.toml", "two.nhb"};
+    bag->rememberRoots(first);
+    bag->rememberRoots(first);
+    CHECK(log.warnings().size() == 1);
+    CHECK(bag->roots().geometry_key.empty());
+    bag->rememberRoots(second);
+    bag->rememberRoots(second);
+    CHECK(log.warnings().size() == 2);
+    REQUIRE(fs::remove(target));
+    bag->rememberRoots(second);
+    CHECK(log.warnings().size() == 2);
+    CHECK(bag->roots().geometry_key == second.geometry_key);
+    REQUIRE(fs::is_regular_file(target));
+
+    REQUIRE(fs::remove(target));
+    REQUIRE(fs::create_directory(target));
+    bag->rememberRoots(first);
+    bag->rememberRoots(second); // Returning to the saved roots ends the failed selection.
+    bag->rememberRoots(first);
+    CHECK(log.warnings().size() == 4);
 }
 
 TEST_CASE("NativeBagProjectFs protects temporary and incomplete projects on quit",

@@ -53,6 +53,9 @@ void renderMenuBar(UiState &state, const ViewerUiContext &ctx, const UiActions &
                 actions.publish_package) {
                 actions.publish_package();
             }
+            if (actions.replace_saved_copy && ImGui::MenuItem("Replace saved copy...")) {
+                actions.replace_saved_copy();
+            }
         }
         if (ctx.can_close_project && ImGui::MenuItem("Close project") && actions.close_project) {
             actions.close_project();

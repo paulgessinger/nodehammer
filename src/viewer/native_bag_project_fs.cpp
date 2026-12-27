@@ -9,6 +9,7 @@
 #include <exception>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <span>
 #include <system_error>
 #include <utility>
@@ -113,6 +114,7 @@ void clearAbandonedSaves(const std::filesystem::path &active) {
 struct NativeBagProjectFs::Impl {
     std::filesystem::path storage_dir;
     ProjectManifest roots;
+    std::optional<ProjectManifest> warned_roots;
     // Keep this descriptor open for the entire session. An OS lock survives
     // overlapping viewers and releases automatically even on a crash.
     int lock_fd{-1};
@@ -278,18 +280,25 @@ bool NativeBagProjectFs::persistent() const { return impl_->lock_fd >= 0; }
 const ProjectManifest &NativeBagProjectFs::roots() const { return impl_->roots; }
 
 void NativeBagProjectFs::rememberRoots(const ProjectManifest &roots) {
-    if (!persistent() || impl_->entries.empty() ||
-        (roots.config_key == impl_->roots.config_key &&
-         roots.geometry_key == impl_->roots.geometry_key)) {
+    const auto matches = [&](const ProjectManifest &other) {
+        return roots.config_key == other.config_key && roots.geometry_key == other.geometry_key;
+    };
+    if (!persistent() || impl_->entries.empty() || matches(impl_->roots)) {
+        impl_->warned_roots.reset();
         return;
     }
     const auto text = serializeProjectManifest(roots);
     std::string err;
     if (!writeBytesAtomic(storageDir().parent_path() / "roots.toml", std::as_bytes(std::span{text}),
                           err)) {
-        pushWarning("Could not save project roots: " + err);
+        // Retry on the next persistence tick, but warn once per selection.
+        if (!impl_->warned_roots || !matches(*impl_->warned_roots)) {
+            impl_->warned_roots = roots;
+            pushWarning("Could not save project roots: " + err);
+        }
         return;
     }
+    impl_->warned_roots.reset();
     impl_->roots = roots;
 }
 

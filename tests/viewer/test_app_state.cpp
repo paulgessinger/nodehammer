@@ -15,6 +15,7 @@ TEST_CASE("A delayed or failed browser restore protects the previous project") {
     WebProjectPersistence state;
     const auto now = WebProjectPersistence::Clock::now();
     state.beginRestore(1);
+    CHECK_FALSE(state.confirmReplacement());
     CHECK_FALSE(state.unsaved(1));
     CHECK_FALSE(state.due(2, now));
     CHECK_FALSE(state.due(2, now + 5s));
@@ -29,6 +30,18 @@ TEST_CASE("A delayed or failed browser restore protects the previous project") {
         state.reset();
         CHECK(state.unsaved(1));
         CHECK(state.beginWrite(1) == 0);
+    }
+    SECTION("A failed restore requires confirmation before replacing the saved copy") {
+        state.finishRestore(false);
+        REQUIRE(state.canReplaceSavedCopy());
+        CHECK(state.beginWrite(2) == 0);
+        REQUIRE(state.confirmReplacement());
+        CHECK_FALSE(state.confirmReplacement());
+        const auto request = state.beginWrite(2);
+        REQUIRE(request != 0);
+        CHECK(state.unsaved(2));
+        CHECK(state.complete(request, true));
+        CHECK_FALSE(state.unsaved(2));
     }
 }
 

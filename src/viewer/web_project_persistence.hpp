@@ -13,12 +13,25 @@ class WebProjectPersistence {
 
     void beginRestore(std::uint64_t initial) {
         reset(initial);
-        ready_ = false;
+        restore_ = Restore::Pending;
     }
 
     // Keep writes disabled after a failed or superseded read. The slot may
     // contain the only copy of a project the user has not seen yet.
-    void finishRestore(bool safe) { ready_ = safe; }
+    void finishRestore(bool safe) { restore_ = safe ? Restore::Ready : Restore::Blocked; }
+
+    bool canReplaceSavedCopy() const { return restore_ == Restore::Blocked; }
+
+    // Called only after an explicit confirmation. One put (or delete for an
+    // empty project) replaces the old copy without deleting it ahead of time.
+    bool confirmReplacement() {
+        if (!canReplaceSavedCopy()) {
+            return false;
+        }
+        reset();
+        restore_ = Restore::Ready;
+        return true;
+    }
 
     void reset(std::uint64_t saved = 0) {
         saved_ = seen_ = saved;
@@ -27,7 +40,7 @@ class WebProjectPersistence {
     }
 
     bool unsaved(std::uint64_t generation) const { return generation != saved_; }
-    bool writable() const { return ready_; }
+    bool writable() const { return restore_ == Restore::Ready; }
 
     bool due(std::uint64_t generation, Clock::time_point now) {
         if (generation != seen_) {
@@ -35,14 +48,14 @@ class WebProjectPersistence {
             changed_ = now;
             failed_ = false;
         }
-        return ready_ && !pending_ && !failed_ && unsaved(generation) &&
+        return writable() && !pending_ && !failed_ && unsaved(generation) &&
                now - changed_ >= std::chrono::milliseconds(1500);
     }
 
     // Forced saves (pagehide, tab close) can retry a failed write or
     // supersede an older edit. IndexedDB serializes the transactions.
     std::uint32_t beginWrite(std::uint64_t generation) {
-        if (!ready_ || !unsaved(generation) || (pending_ && writing_ == generation)) {
+        if (!writable() || !unsaved(generation) || (pending_ && writing_ == generation)) {
             return 0;
         }
         writing_ = seen_ = generation;
@@ -66,7 +79,9 @@ class WebProjectPersistence {
     }
 
   private:
-    bool ready_{true}, failed_{};
+    enum class Restore { Ready, Pending, Blocked };
+    Restore restore_{Restore::Ready};
+    bool failed_{};
     std::uint64_t seen_{}, saved_{}, writing_{};
     std::uint32_t next_{}, pending_{};
     Clock::time_point changed_{};

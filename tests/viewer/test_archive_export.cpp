@@ -241,6 +241,31 @@ TEST_CASE("buildArchiveWorkingSet refreshes a stale manifest on a complete backe
     REQUIRE(parsed->geometry_key == "scene.nhb.zst");
 }
 
+TEST_CASE("Loose export changes only stale manifest roots", "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    BagProjectFs bag;
+    const std::string prefix = "\xEF\xBB\xBFproject = { title = 'caf\xC3\xA9', geometry = ";
+    const std::string suffix = ", custom = 7 } # keep this\r\n[view]\r\nauto_orbit = true\r\n";
+    const auto original = prefix + "'old.nhb', config = 'old.toml'" + suffix;
+    bag.addBytes("nodehammer.toml", asBytes(original));
+    bag.addBytes("today's.toml", asBytes("# scene"));
+    bag.addBytes("new.nhb", asBytes("detector"));
+    auto archive = buildLooseArchive(bag, "today's.toml", "new.nhb");
+    const auto file = archive.read("nodehammer.toml");
+    REQUIRE(file);
+    const auto roots = parseProjectManifest(file->span());
+    REQUIRE(roots);
+    CHECK(roots->config_key == "today's.toml");
+    CHECK(roots->geometry_key == "new.nhb");
+    const auto text = asString(file->span());
+    CHECK(text.starts_with(prefix));
+    CHECK(text.ends_with(suffix));
+    CHECK(asString(bag.resolve("nodehammer.toml").file.bytes.span()) == original);
+
+    auto incomplete = buildLooseArchive(bag, "today's.toml", {});
+    CHECK(asString(incomplete.read("nodehammer.toml")->span()) == original);
+}
+
 TEST_CASE("Archive save prompts guard dirty working sets and failed writes",
           "[viewer][archive_export]") {
     using namespace nodehammer::viewer;

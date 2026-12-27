@@ -3158,6 +3158,9 @@ void App::Impl::requestProjectChange(ProjectChange action, std::unique_ptr<Proje
     }
     if (action == ProjectChange::Replace &&
         (!next || (initialized && next->status() == ProjectFsStatus::Error))) {
+        if (next) {
+            next->setLogSink(&notifications);
+        }
         notifications.error("Could not open project. The current project is unchanged.");
         return;
     }
@@ -3496,6 +3499,7 @@ void App::Impl::onProjectBlobSaved(std::uint32_t request, bool success) {
 
 void App::Impl::onProjectBlobLoaded(std::span<const std::byte> bytes, bool success) {
     if (!success) {
+        web_persistence_.finishRestore(false);
         notifications.error("Could not read browser storage. Autosave paused to protect your "
                             "previous project. Download changes before leaving.");
         return;
@@ -3519,6 +3523,7 @@ void App::Impl::onProjectBlobLoaded(std::span<const std::byte> bytes, bool succe
         proj = std::make_unique<ArchiveProjectFs>(ZipWorkingSet::openFromBytes(bytes),
                                                   ArchiveProjectFs::Provenance::Empty);
     } catch (const std::exception &e) {
+        web_persistence_.finishRestore(false);
         notifications.warning(std::string{"Autosave paused. Could not restore saved project: "} +
                               e.what());
         return;
@@ -3687,6 +3692,7 @@ void App::Impl::saveActiveArchiveTo(const std::filesystem::path &path) {
                 std::filesystem::equivalent(incoming->path(), path, ec)) {
                 next = std::make_unique<ArchiveProjectFs>(path);
                 if (next->status() == ProjectFsStatus::Error) {
+                    next->setLogSink(&notifications);
                     notifications.error("Could not reopen the saved archive");
                     pending_change_.reset();
                     return;
@@ -4250,6 +4256,23 @@ void App::Impl::onFrame() {
         }
     };
     ui_actions.publish_package = [this]() { publishPackage(); };
+    if (webAppModeProject() && web_persistence_.canReplaceSavedCopy()) {
+        ui_actions.replace_saved_copy = [this]() {
+            RetainedModal modal;
+            modal.title = "Replace saved copy?";
+            modal.message = "This browser could not restore the saved project. Replace it with "
+                            "the open project and resume autosave? An empty project deletes the "
+                            "saved copy. This cannot be undone.";
+            modal.confirm_label = "Replace saved copy";
+            modal.show_cancel = true;
+            modal.on_confirm = [this]() {
+                if (webAppModeProject() && web_persistence_.confirmReplacement()) {
+                    flushWebProjectPersistence();
+                }
+            };
+            enqueueModal(std::move(modal));
+        };
+    }
     ui_actions.frame_scene = [this]() {
         if (!scene || !events.show_detector) {
             frameEvent();
@@ -4584,9 +4607,13 @@ void App::onProjectBlobSaved(std::uint32_t request, bool success) {
 }
 
 bool App::flushWebProjectPersistence() {
+    if (!platform::kIsWeb || !impl_->project_ || impl_->viewer_locked_ ||
+        impl_->cfg.presentation == PresentationMode::Surface) {
+        return false;
+    }
     impl_->flushWebProjectPersistence();
-    return impl_->webAppModeProject() &&
-           impl_->web_persistence_.unsaved(impl_->project_->generation());
+    return webProjectNeedsWarning(*impl_->project_,
+                                  impl_->webAppModeProject() ? &impl_->web_persistence_ : nullptr);
 }
 
 void App::restoreWebProjectFromIdb() { impl_->restoreWebProjectFromIdb(); }

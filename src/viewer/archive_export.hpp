@@ -34,7 +34,8 @@ ZipWorkingSet buildArchiveWorkingSet(const ProjectFs &fs, std::string_view confi
                                      std::vector<std::string> *skipped = nullptr);
 
 /// Save a flat loose-file bag, including incomplete projects. Preserve every
-/// dropped file (even nodehammer.toml). Throw if any file cannot be read.
+/// dropped file, updating just the roots of a valid manifest when both are
+/// selected. Throw if a file cannot be read or the update fails.
 ZipWorkingSet buildLooseArchive(const ProjectFs &bag, std::string_view config_key,
                                 std::string_view geometry_key);
 

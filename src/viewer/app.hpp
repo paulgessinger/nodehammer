@@ -135,7 +135,7 @@ class App {
     void addPackageFile(const std::string &name, std::span<const std::byte> bytes);
     void finalizePackage();
 
-    /// Web application-mode IDB persistence hooks (no-ops on native / viewer mode):
+    /// Web persistence and tab-close hooks. Only application mode writes to IndexedDB.
     ///   - `restoreWebProjectFromIdb()` kicks the async cold-load at startup.
     ///   - Load and save callbacks report the outcome of each transaction.
     ///   - `flushWebProjectPersistence()` requests a save and returns whether

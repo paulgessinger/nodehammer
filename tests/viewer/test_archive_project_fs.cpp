@@ -6,6 +6,7 @@
 #include <ir/expanded/scene.hpp>
 #include <ir/fb/semantic/flatbuffer.hpp>
 #include <viewer/build_session.hpp>
+#include <viewer/project_change.hpp>
 #include <viewer/project_fs.hpp>
 #include <viewer/zip_working_set.hpp>
 
@@ -35,6 +36,21 @@ using nodehammer::viewer::ResolveStatus;
 using nodehammer::viewer::ZipWorkingSet;
 
 namespace {
+
+TEST_CASE("An editable web project still warns after cancelling a remote replacement") {
+    using namespace nodehammer::viewer;
+    ArchiveProjectFs scratch(ZipWorkingSet::create(), ArchiveProjectFs::Provenance::Empty);
+    CHECK_FALSE(webProjectNeedsWarning(scratch, nullptr));
+    scratch.addBytes("local.toml", std::vector<std::byte>{std::byte{1}});
+    CHECK(projectSavePrompt(scratch, ProjectChange::Replace, true) == SavePrompt::Download);
+    CHECK(webProjectNeedsWarning(scratch, nullptr));
+    WebProjectPersistence slot;
+    const auto write = slot.beginWrite(scratch.generation());
+    CHECK(webProjectNeedsWarning(scratch, &slot));
+    REQUIRE(slot.complete(write, true));
+    CHECK_FALSE(webProjectNeedsWarning(scratch, &slot));
+    CHECK(webProjectNeedsWarning(scratch, nullptr));
+}
 
 std::string asString(std::span<const std::byte> sp) {
     return std::string{reinterpret_cast<const char *>(sp.data()), sp.size()};

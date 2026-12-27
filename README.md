@@ -375,6 +375,9 @@ The web application keeps one recovery copy per browser origin. If you see
 an autosave warning, download your changes before leaving. A failed restore
 or a saved project found after you started editing pauses autosave for that
 tab so the earlier copy survives. Reload to try restoring it again.
+If the saved copy is unreadable, **File > Replace saved copy** lets you
+confirm replacing it with your open project. An empty project deletes
+the saved copy.
 
 ### Viewer background
 

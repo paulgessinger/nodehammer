@@ -668,7 +668,13 @@ Opening an invalid archive also leaves it in place.
 | Native loose files | **Save archive as** exports every dropped file, even without a complete scene. **Discard** retires the recovery copy. | A recoverable project stays on disk. Temporary projects prompt before quitting. |
 | Native archive | A dirty archive offers **Save** for a bound path or **Save archive as** for a new archive. | The same prompt applies to a window quit request. |
 | Web application | Edits and restored working sets offer **Download archive**. Check the download and choose **Discard** to proceed. | The page requests a save on unload and asks the browser to warn if changes remain uncommitted. |
+| Editable publication or live session | Download edits before discarding them. | The page asks the browser to warn about unsaved edits. These sessions never write to the application slot. |
 | Locked publication | The project is read-only. | Reloading fetches it again. |
+
+If a browser storage read fails or the archive cannot be opened, autosave
+pauses. Reload to retry. **File > Replace saved copy** asks for confirmation
+before resuming autosave with the current project. An empty project clears
+the slot. The action stays unavailable while the initial read is pending.
 
 On native, `nodehammer viewer open` with no project, input, event or live
 source resumes the loose files and the saved config/geometry pair, falling
@@ -688,10 +694,10 @@ work is deliberately deferred to the end — the project-organization layer
 (backends, mode transitions, save/export, watcher) gets to settle first
 without an editor sitting on top of churning APIs.
 
-1. ✅ **Hierarchical lazy `list(dir)` redesign** — port the three existing
-   backends (bag, filesystem, URL) onto the lazy per-dir API. Prerequisite
-   for archive/bag-web's synthesized hierarchy and for the eventual
-   editor's "show icons for all visible files".
+1. ✅ **Hierarchical lazy `list(dir)` redesign** — the original bag,
+   filesystem and URL backends adopted the lazy per-directory API.
+   The archive backend now uses it to synthesize its hierarchy.
+   Remote archives replaced the URL backend.
 2. ✅ **Introduce `ByteBuffer` and drop the filesystem byte cache** —
    landed. `ByteBuffer` (wrapping `shared_ptr<const vector<byte>>`,
    exposing `span()`/`size()`/`empty()`) lives at
@@ -700,14 +706,12 @@ without an editor sitting on top of churning APIs.
    it's a copyable handle (refcount bump) — no `shared_ptr` is exposed
    on the API. `OpenedFile::bytes` carries it. `FilesystemProjectFs`
    reads from disk on every `resolve()` (cache + mutex deleted; OS page
-   cache handles repeats); `BagProjectFs` and `UrlProjectFs` store one
-   `ByteBuffer` per cached entry and hand out a copy. `BuildSession`
+   cache handles repeats). `BagProjectFs` stores one
+   `ByteBuffer` per cached entry and hands out a copy. `BuildSession`
    holds `ByteBuffer`s in `bytes_by_key` (no immediate-copy step). The
    future editor will copy-on-write into a mutable buffer when editing
-   starts, dropping the `ByteBuffer` once it owns a private copy. Locks
-   in the §2 principle that "the storage layer is the cache" so when
-   `NativeBagProjectFs` lands storage-backed, no separate cache layer
-   needs reinventing.
+   starts, dropping the `ByteBuffer` once it owns a private copy.
+   `NativeBagProjectFs` follows the same storage principle from §2.
 3. ✅ **`NativeBagProjectFs`** wraps
    [`FilesystemProjectFs`](../src/viewer/filesystem_project_fs.hpp).
    Its interactive recovery slot is `sago::getDataHome()/nodehammer/loose-files`.

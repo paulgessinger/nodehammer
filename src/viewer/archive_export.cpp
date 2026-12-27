@@ -5,10 +5,14 @@
 #include <viewer/project_fs.hpp>
 #include <viewer/project_manifest.hpp>
 
+#include <toml++/toml.hpp>
+
 #include <algorithm>
+#include <array>
 #include <deque>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -170,6 +174,72 @@ void stampRoots(ZipWorkingSet &ws, std::string_view config_key, std::string_view
     }
 }
 
+// toml++ counts Unicode code points, starting after any UTF-8 byte order mark.
+std::size_t manifestOffset(std::string_view text, toml::source_position target) {
+    toml::source_position pos{1, 1};
+    std::size_t offset = text.starts_with("\xEF\xBB\xBF") ? 3 : 0;
+    while (offset < text.size() && pos != target) {
+        if (text[offset] == '\n') {
+            ++pos.line;
+            pos.column = 1;
+        } else {
+            ++pos.column;
+        }
+        do {
+            ++offset;
+        } while (offset < text.size() && (static_cast<unsigned char>(text[offset]) & 0xC0) == 0x80);
+    }
+    if (pos != target) {
+        throw std::runtime_error("Invalid project manifest source position");
+    }
+    return offset;
+}
+
+void refreshLooseRoots(ZipWorkingSet &ws, std::string_view config_key,
+                       std::string_view geometry_key) {
+    if (config_key.empty() || geometry_key.empty()) {
+        return;
+    }
+    const auto file = ws.read(kProjectManifestKey);
+    if (!file) {
+        stampRoots(ws, config_key, geometry_key);
+        return;
+    }
+    // A loose file named nodehammer.toml may itself be the scene config.
+    const auto bytes = file->span();
+    const auto old = parseProjectManifest(bytes);
+    if (!old || (old->config_key == config_key && old->geometry_key == geometry_key)) {
+        return;
+    }
+
+    // Replace only the two string tokens so comments, view settings and any
+    // unrecognized content survive. Edit from the end to keep positions valid.
+    std::string text{reinterpret_cast<const char *>(bytes.data()), bytes.size()};
+    const auto table = toml::parse(text);
+    const auto project = table["project"];
+    std::array edits{std::pair{project["config"].as_string(), config_key},
+                     std::pair{project["geometry"].as_string(), geometry_key}};
+    if (edits[0].first->source().begin < edits[1].first->source().begin) {
+        std::swap(edits[0], edits[1]);
+    }
+    for (const auto &[value, key] : edits) {
+        if (value->get() == key) {
+            continue;
+        }
+        const auto start = manifestOffset(text, value->source().begin);
+        const auto end = manifestOffset(text, value->source().end);
+        std::ostringstream quoted;
+        quoted << toml::value{std::string{key}};
+        text.replace(start, end - start, quoted.str());
+    }
+    const auto updated = std::as_bytes(std::span{text});
+    const auto roots = parseProjectManifest(updated);
+    if (!roots || roots->config_key != config_key || roots->geometry_key != geometry_key) {
+        throw std::runtime_error("Could not update project roots in nodehammer.toml");
+    }
+    ws.writeEntry(kProjectManifestKey, std::vector<std::byte>(updated.begin(), updated.end()));
+}
+
 } // namespace
 
 ZipWorkingSet buildLooseArchive(const ProjectFs &bag, std::string_view config_key,
@@ -180,9 +250,7 @@ ZipWorkingSet buildLooseArchive(const ProjectFs &bag, std::string_view config_ke
             throw std::runtime_error("could not read " + file.url);
         }
     }
-    if (!ws.contains(kProjectManifestKey)) {
-        stampRoots(ws, config_key, geometry_key);
-    }
+    refreshLooseRoots(ws, config_key, geometry_key);
     return ws;
 }
 

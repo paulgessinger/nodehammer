@@ -79,6 +79,7 @@ struct UiActions {
     std::function<void()> save_archive;
     /// Publish the current project as a self-contained web package (web only).
     std::function<void()> publish_package;
+    std::function<void()> replace_saved_copy;
     std::function<void()> frame_scene;
     std::function<DetectorTree *()> geometry_tree;
     std::function<void(GeometryAction, std::size_t)> geometry_action;
