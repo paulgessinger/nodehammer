@@ -9,8 +9,9 @@ surfaces.
 Steps 1–12 of the original plan shipped. Subsequent changes added the
 following features.
 
-- The viewer scales scene resolution dynamically and uses FXAA during
-  navigation. [Progressive AA](../README.md#progressive-antialiasing)
+- The viewer uses FXAA during navigation. Dynamic resolution scaling is
+  off by default. Enable it to let the viewer adjust resolution as the
+  camera moves. [Progressive AA](../README.md#progressive-antialiasing)
   averages subpixel samples after motion stops. [Hull LOD](calo-moire-plan.md)
   selects a representation for each stack based on its projected size.
 - [Live GTAO](live-ao-plan.md) uses the current frame's depth with optional

@@ -63,8 +63,8 @@ detector" to "just the Pixel barrel" without touching code.
 - **Projects** support opening and saving `.nhproj` archives, automatic browser
   persistence in IndexedDB and sharing views by URL. Publish a static site
   with `nodehammer project publish` or **File > Publish package** in the web viewer.
-  See the [web runtime contents](docs/viewer-project-strategy.md#66-the-publish-package)
-  for the files needed on the server.
+  The [staging script](scripts/stage_wasm_viewer.sh) lists the runtime files
+  to serve alongside the project archive and manifest.
 - **[Event display](docs/event-viewer.md)** supports local files, indexed replay,
   live debugging and monitoring in the native and web viewers.
 - **Viewer rendering pipeline**
@@ -80,17 +80,20 @@ detector" to "just the Pixel barrel" without touching code.
   - Progressive antialiasing for still views, with up to 32 samples
   - [Calorimeter hull LOD](docs/calo-moire-plan.md) that switches between
     detailed layers and a convex hull based on each stack's size on screen
-  - Dynamic, GPU-load-adaptive render scale with a power-saving idle
-    profile — renders on demand and caps the idle frame rate
+  - Optional dynamic render scaling during navigation and a power-saving
+    idle profile that renders on demand and caps the idle frame rate
   - Live ImPlot performance graphs in the debug panel
   - High-resolution, supersampled [PNG export](docs/png-export.md) on all
     five backends, with runtime checks recorded for Metal and D3D11
 - **Builds on macOS, Linux, and Windows** natively (Metal, GLCORE, and D3D11
   respectively), plus a wasm build targeting both GLES3 and WebGPU from one
-  configure, with the browser shell auto-picking the right bundle via
-  `navigator.gpu`. All five configurations build and pass the (headless)
-  test suite in CI. When the [compute worker](docs/viewer-project-strategy.md#66-the-publish-package)
-  is available, the browser runs tessellation and boolean cuts off the main thread.
+  configure. The [browser shell](web/index.html) checks the WebGPU adapter
+  and required depth format before choosing a backend. All five configurations
+  build and run the headless test suite in CI.
+  The browser normally runs tessellation and boolean cuts in a
+  [compute worker](src/web/compute_worker.js). On compact touch devices,
+  it defaults to a cooperative main-thread build to save memory. Use
+  `?compute=worker` to request a worker or `?compute=main` to disable it.
 - **Modern C++**: C++23 throughout (`<print>`, the works); requires
   GCC ≥ 14, Clang ≥ 18/libc++, or MSVC ≥ 19.37.
 

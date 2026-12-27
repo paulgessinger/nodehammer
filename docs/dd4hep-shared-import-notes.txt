@@ -5,10 +5,12 @@ Status and scope
 
 These investigation notes informed the canonical source importer now implemented
 in src/ir/dd4hep/semantic/shared_importer.cpp. Standard convert/inspect commands
-import and query the shared graph. Processing expands retained occurrences
-after shared selection. These notes record the original investigation
-and current limits. The observations below describe the eager importer at the time
-of the investigation, and the rationale for its shared replacement.
+import and query the shared graph. Selection projects retained occurrences
+into a canonical scene that tessellation and viewer wedge cuts use directly.
+Semantic JSON export and convert --wedge-cut still expand the scene. See
+lazy-occurrence-tree.txt and canonical-tessellation.txt for the current paths.
+The observations below describe the eager importer at the time of the
+investigation and the rationale for its shared replacement.
 
 The intended fidelity target here is the geometry and selection metadata that
 nodehammer currently exposes. It is not preservation of every DD4hep simulation

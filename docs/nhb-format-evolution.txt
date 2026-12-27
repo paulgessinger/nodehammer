@@ -90,8 +90,18 @@ importer entry points remain available for reference tests. Public fromTGeo and
 fromDD4hep also preserve sharing. The canonical Scene owns its definitions and metadata. Public handles retain an
 immutable scene; processing copies it when a transformation is requested.
 
-The inspect commands work without storing an expanded tree. A tags query
-still visits every occurrence.
+Inspect summary and depth-limited tree queries work directly on the shared
+graph. An unrestricted inspect tree visits every physical occurrence in
+both text and JSON modes. Text streams the output. JSON holds one entry per
+matching occurrence in memory before printing the report. Use --depth to
+limit traversal. A path filter limits output but still visits the same
+occurrences. Inspect tags also visits every occurrence.
+
+Semantic JSON export and convert --wedge-cut expand the selected scene.
+On an unfiltered detector with hundreds of millions of occurrences, either
+operation can exhaust memory. Apply selection rules first to reduce the
+number of retained placements.
+
 The viewer and its compute worker tessellate the canonical scene directly,
 including cut overrides (see canonical-wedge-cut.txt). Render output and
 selection masks can still grow with physical occurrence count.
