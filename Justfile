@@ -237,7 +237,7 @@ gallery port='8000':
     uv run --no-project python scripts/serve_nocache.py {{port}} --bind 127.0.0.1 --directory build/detector-gallery
 
 # Serve the wasm viewer locally. Browsers refuse to load .wasm from file://,
-# so we need a real http server. The static viewer.html shell probes
+# so we need a real http server. The static index.html shell probes
 # navigator.gpu and dynamically loads either nodehammer-gles3.{js,wasm}
 # (WebGL2) or nodehammer-wgpu.{js,wasm} (WebGPU).
 #
@@ -271,7 +271,7 @@ wasm-serve scene='odd' port='8000':
     mode="${staged[1]}"
 
     echo "serving $dir in $mode at:"
-    echo "  http://localhost:{{port}}/viewer.html"
+    echo "  http://localhost:{{port}}/index.html"
     # serve_nocache.py sends Cache-Control: no-store on every response. The
     # compute worker fetches its .wasm from inside a Web Worker, and browsers
     # don't honor hard-reload / DevTools "Disable Cache" for worker-initiated

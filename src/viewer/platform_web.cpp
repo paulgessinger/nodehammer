@@ -247,7 +247,7 @@ EM_JS(void, nh_viewer_publish_fetch_runtime, (const char *files, int schema), {
             }
             return bytes;
         } catch (error) {
-            if (stalled) { throw new Error(name + ': download stalled'); }
+            if (stalled) { throw new Error('package download stalled'); }
             throw new Error(name + ': ' + (error instanceof Error ? error.message : String(error)));
         }
     })).then(function(results) {

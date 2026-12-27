@@ -320,12 +320,14 @@ test('Publish package keeps queued files alive while another file makes progress
     assert.equal(timers.size, 0);
 });
 
-test('Publish package aborts a stalled transfer so the user can retry', async () => {
+test('Publish package reports a batch stall without blaming a queued file', async () => {
     const timers = new Set();
+    const pending = signal => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+    });
     const result = publishRuntime({
-        'compute_worker.js': signal => new Promise((resolve, reject) => {
-            signal.addEventListener('abort', () => reject(new Error('aborted')));
-        }),
+        'compute_worker.js': pending,
+        'nodehammer-wgpu.wasm': pending,
     }, {
         setTimeout: fn => timers.add(fn) && fn,
         clearTimeout: fn => timers.delete(fn),
@@ -335,7 +337,7 @@ test('Publish package aborts a stalled transfer so the user can retry', async ()
     for (const timeout of timers) { timeout(); }
     const { staged, finishes } = await result;
     assert.deepEqual(staged, {});
-    assert.deepEqual(finishes, ['compute_worker.js: download stalled']);
+    assert.deepEqual(finishes, ['package download stalled']);
     assert.equal(timers.size, 0);
 });
 
