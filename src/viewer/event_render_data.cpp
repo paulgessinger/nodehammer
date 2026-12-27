@@ -166,15 +166,14 @@ struct Builder {
         const glm::vec3 half = 0.5f * glm::vec3(glm::abs(transform[0]) + glm::abs(transform[1]) +
                                                 glm::abs(transform[2]));
         const glm::vec3 mid{transform[3]};
-        if (data.instance_count == 0) {
-            data.min = mid - half;
-            data.max = mid + half;
+        auto &layer = data.layers.back();
+        if (layer.batches.empty()) {
+            layer.bounds = {mid - half, mid + half};
         } else {
-            data.min = glm::min(data.min, mid - half);
-            data.max = glm::max(data.max, mid + half);
+            layer.bounds.min = glm::min(layer.bounds.min, mid - half);
+            layer.bounds.max = glm::max(layer.bounds.max, mid + half);
         }
         ++data.instance_count;
-        auto &layer = data.layers.back();
         auto &batches = layer.batches;
         auto it = std::find_if(batches.begin(), batches.end(), [&](const auto &b) {
             return b.shape == shape && b.state_markers == state_marker;
@@ -315,6 +314,38 @@ struct Builder {
             {0.18 * length, 0.18 * length, length}, basis(axis), jet.energy.value_or(0.));
     }
 
+    void arrow(Point axis, double start, double length, double shaft_fraction) {
+        const double head = std::min(length * 0.4, opt.barrel_radius * 0.08);
+        const double shaft = length - head;
+        const Point shoulder = axis * (start + shaft);
+        segment(axis * start, shoulder, head * shaft_fraction);
+        // The cone mesh has its tip at local -Z.
+        add(EventShape::Cone, shoulder + axis * (0.5 * head), {head * 0.85, head * 0.85, head},
+            basis(-axis));
+    }
+
+    void draw(const EventMissingEnergy &met) {
+        const double magnitude = std::hypot(met.etx, met.ety);
+        if (!(magnitude > 0.)) {
+            return;
+        }
+        // Keep small vectors readable and use the same GeV scale for every event.
+        constexpr double reference = 50.;
+        const double fraction = 0.1 + 0.9 / (1. + reference / magnitude);
+        // A thinner shaft leaves more of the vertex region visible.
+        arrow(unit({met.etx, met.ety, 0.}), 0., opt.barrel_radius * fraction, 0.12);
+    }
+
+    void draw(const EventParticle &particle) {
+        if (!particle.eta || !particle.phi) {
+            return;
+        }
+        // Mark only direction. Neither a vertex nor a trajectory is implied.
+        const Point axis = direction({.phi = particle.phi, .eta = particle.eta});
+        const double length = 0.2 * std::min(opt.barrel_radius, opt.endcap_z);
+        arrow(axis, nominalDistance(axis, opt) - length, length, 0.24);
+    }
+
     // Expose source-only collections to the event tree and inspector. Never
     // walk their rows or manufacture positions during display preparation.
     template <class C> void inspectionLayers(const std::vector<C> &items, EventKind kind) {
@@ -364,12 +395,33 @@ struct Builder {
                 });
             } else {
                 append(item.rows, [&](const auto &entry) { draw(entry); });
+                if constexpr (std::is_same_v<C, EventCollection<EventParticle>> ||
+                              std::is_same_v<C, EventCollection<EventMissingEnergy>>) {
+                    layer.inspect_only = layer.drawable_rows == 0;
+                }
             }
         }
     }
 };
 
 } // namespace
+
+std::optional<EventBounds> EventRenderData::visibleLayerBounds() const {
+    std::optional<EventBounds> bounds;
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        const auto &layer = layers[i];
+        if (layer.batches.empty() || rowVisibility(i) == EventVisibility::Hidden) {
+            continue;
+        }
+        if (!bounds) {
+            bounds = layer.bounds;
+        } else {
+            bounds->min = glm::min(bounds->min, layer.bounds.min);
+            bounds->max = glm::max(bounds->max, layer.bounds.max);
+        }
+    }
+    return bounds;
+}
 
 EventVisibility EventRenderData::rowVisibility(std::size_t index) const {
     const auto &layer = layers.at(index);
@@ -409,6 +461,11 @@ EventBatchStyle EventRenderData::batchStyle(std::size_t index, const EventBatch 
         result.scale = style.track_scale;
         result.min_pixels = style.min_track_pixels * (batch.state_markers ? 3.f : 1.f);
         result.opacity = style.track_opacity;
+    } else if (batch.shape == EventShape::Cylinder &&
+               (kind == EventKind::MissingEnergy || kind == EventKind::Muon ||
+                kind == EventKind::Electron || kind == EventKind::Photon)) {
+        // Keep thin shafts legible at detector scale without extending the arrow.
+        result.min_pixels = 1.5f;
     }
     return result;
 }
@@ -450,12 +507,18 @@ EventRenderData prepareEvent(const EventScene &event, const EventDisplayOptions 
     builder.collections(src.caloClusters, EventKind::Cluster, {1.f, 0.1f, 0.34f});
     builder.collections(src.jets, EventKind::Jet, {0.48f, 0.28f, 1.f});
     builder.inspectionLayers(src.caloContributions, EventKind::CaloContribution);
-    builder.inspectionLayers(src.missingEnergy, EventKind::MissingEnergy);
-    builder.inspectionLayers(src.muons, EventKind::Muon);
-    builder.inspectionLayers(src.electrons, EventKind::Electron);
-    builder.inspectionLayers(src.photons, EventKind::Photon);
+    builder.collections(src.missingEnergy, EventKind::MissingEnergy, {1.f, 0.08f, 0.82f});
+    builder.collections(src.muons, EventKind::Muon, {0.1f, 1.f, 0.3f});
+    builder.collections(src.electrons, EventKind::Electron, {0.12f, 0.42f, 1.f});
+    builder.collections(src.photons, EventKind::Photon, {1.f, 1.f, 0.14f});
     builder.inspectionLayers(src.reconstructedParticles, EventKind::ReconstructedParticle);
     builder.inspectionLayers(src.mcParticles, EventKind::MCParticle);
+    // At preparation time all layers are enabled. The session reapplies the
+    // user's visibility choices only after we have saved the full bounds.
+    if (const auto bounds = builder.data.visibleLayerBounds()) {
+        builder.data.min = bounds->min;
+        builder.data.max = bounds->max;
+    }
     return std::move(builder.data);
 }
 

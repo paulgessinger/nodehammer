@@ -114,6 +114,38 @@ TEST_CASE("Event outlines keep aliases together and report distinct unresolved k
     CHECK(outlines.contributors(0).empty());
 }
 
+TEST_CASE("Framing filters sensor contributors and falls back when all layers are hidden") {
+    EventBuilder event{"frame"};
+    event.hits("sensor").add({.element = DetectorElementKey{"A", 0}});
+    event.hits("points").add({.position = Vec3{100., 0., 0.}});
+    auto data = prepareEvent(event.finish(), {.hit_diameter = 2.f});
+    EventOutlines outlines{ElementCatalog{sensor(), {{{"A", 0}, 0}}}};
+    outlines.prepare(data);
+    REQUIRE(outlines.size() == 1);
+    const auto all = eventFrameBounds(data, &outlines);
+    REQUIRE(all);
+    CHECK(all->min.x == outlines.min().x);
+    CHECK(all->max.x == 101.f);
+
+    data.layers.at(0).visible = false;
+    CHECK(outlines.visible(data).empty());
+    const auto points = eventFrameBounds(data, &outlines);
+    REQUIRE(points);
+    CHECK(points->min.x == 99.f);
+    CHECK(points->max.x == 101.f);
+
+    data.layers.at(1).visible = false;
+    const auto hidden = eventFrameBounds(data, &outlines);
+    REQUIRE(hidden);
+    CHECK(hidden->min == all->min);
+    CHECK(hidden->max == all->max);
+    data.layers.at(0).visible = true;
+    const auto sensors = eventFrameBounds(data, &outlines);
+    REQUIRE(sensors);
+    CHECK(sensors->min == outlines.min());
+    CHECK(sensors->max == outlines.max());
+}
+
 TEST_CASE("Event outlines honor signed cuts on ID-only cells linked to a cluster") {
     EventBuilder event{"ECAL"};
     const auto cell =
@@ -131,7 +163,9 @@ TEST_CASE("Event outlines honor signed cuts on ID-only cells linked to a cluster
     const auto instances = outlines.visible(data);
     REQUIRE(instances.size() == 1);
     CHECK(instances.front().selected);
+    CHECK(outlines.visibleBounds(data));
     data.layers.at(0).energy_cut = 2.1f;
+    CHECK_FALSE(outlines.visibleBounds(data));
     CHECK_FALSE(eventRowVisible(data, {0, 0}));
     CHECK(outlines.visible(data).empty());
 }

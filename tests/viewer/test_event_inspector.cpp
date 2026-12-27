@@ -19,6 +19,32 @@ std::string field(const EventFields &fields, std::string_view name) {
 }
 } // namespace
 
+TEST_CASE("Missing ET reports its transverse magnitude and a defined azimuth only") {
+    EventBuilder event{"missing"};
+    auto met = event.missingEnergy("MET");
+    met.add({.etx = 0., .ety = -50.});
+    met.add({});
+    const auto data = prepareEvent(event.finish());
+    const auto fields = inspectEvent(data, {0, 0});
+    CHECK(field(fields, "ET y") == "-50 GeV");
+    CHECK(field(fields, "Missing ET") == "50 GeV");
+    CHECK(field(fields, "Phi") == "-1.5708 rad");
+    CHECK(field(fields, "Display") == "Transverse vector from the origin");
+    CHECK(field(inspectEvent(data, {0, 1}), "Phi").empty());
+    CHECK(field(inspectEvent(data, {0, 1}), "Display").empty());
+}
+
+TEST_CASE("Only particle rows with both angles get a direction marker description") {
+    EventBuilder event{"directions"};
+    auto muons = event.muons("M");
+    muons.add({.eta = 0., .phi = 0.});
+    muons.add({.eta = 0.});
+    const auto data = prepareEvent(event.finish());
+    CHECK(field(inspectEvent(data, {0, 0}), "Display") ==
+          "Direction only, on the nominal detector surface");
+    CHECK(field(inspectEvent(data, {0, 1}), "Display").empty());
+}
+
 TEST_CASE("Event X-ray never expands collection visibility") {
     using enum EventVisibility;
     CHECK(Config{}.event_xray == EventXray::Off);
