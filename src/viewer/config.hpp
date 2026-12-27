@@ -61,6 +61,8 @@ struct Config {
     float angle_cut_end_deg{90.f};
     bool enable_pbr{true};
     PresentationMode presentation{PresentationMode::Interactive};
+    /// Web only. With no override, follow the viewport and primary pointer.
+    std::optional<bool> compact_ui;
     /// Optional external control; independent of presentation and platform.
     std::shared_ptr<ViewerConnection> connection;
     std::optional<Camera> initial_camera;

@@ -8,21 +8,37 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../../web/index.html'), 'utf8');
 const script = new vm.Script(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
 
-async function viewerOptions(query, defaults = {}, origin = 'https://example.org/app/', framed = false, events) {
-    let options;
+async function shell(query, { defaults = {}, origin = 'https://example.org/app/', framed = false,
+                              events, compact = false, gpu, storage, start, optionsOnly = false } = {}) {
+    let options, loader;
+    const elements = {}, listeners = {};
     const page = {
         location: new URL(origin + query),
-        URL, URLSearchParams, console,
-        navigator: {},
+        URL, URLSearchParams, console: { log() {}, warn() {}, error() {} },
+        navigator: { gpu }, sessionStorage: storage,
+        matchMedia: () => ({ matches: compact }),
+        addEventListener(name, fn) { listeners[name] = fn; },
+        setInterval() { return 1; }, clearInterval() {},
         fetch: async () => ({ ok: true, json: async () => ({ defaults, events }) }),
+        Response, TransformStream, WebAssembly,
         document: {
-            getElementById: () => ({ style: {} }),
+            getElementById(id) {
+                return elements[id] ??= {
+                    hidden: true, removeAttribute(key) { delete this[key]; },
+                    addEventListener(name, fn) { listeners[name] = fn; },
+                };
+            },
             createElement: () => ({}),
             body: {
-                appendChild() {
+                appendChild(tag) {
+                    loader = tag;
+                    if (start) return start(page.Module);
                     page.Module.ccall = (name, result, types, [json]) => {
                         assert.equal(name, 'nh_viewer_start');
                         options = JSON.parse(json);
+                        // Stop at the Wasm boundary for the option parser tests.
+                        // Live and published event clients have their own tests.
+                        return optionsOnly ? 1 : 0;
                     };
                     page.Module.onRuntimeInitialized();
                 },
@@ -32,11 +48,146 @@ async function viewerOptions(query, defaults = {}, origin = 'https://example.org
     page.window = page;
     page.top = framed ? {} : page;
     script.runInNewContext(page);
-    // Let the manifest fetch and its chained promises finish.
     await new Promise(resolve => setImmediate(resolve));
+    return { page, options, loader, elements, listeners };
+}
+
+async function viewerOptions(query, defaults, origin, framed, events) {
+    const { options } = await shell(query, { defaults, origin, framed, events, optionsOnly: true });
     assert.ok(options, 'shell did not start the viewer');
     return options;
 }
+
+test('phone builds avoid a second Wasm heap and compute overrides still win', async () => {
+    assert.equal((await shell('', { compact: true })).page.Module.useWorker, false);
+    assert.equal((await shell('?compute=worker', { compact: true })).page.Module.useWorker, true);
+    assert.equal((await shell('')).page.Module.useWorker, true);
+    assert.equal((await shell('?compute=main')).page.Module.useWorker, false);
+});
+
+test('WebGPU auto-selection requires a usable adapter and the depth format sokol requests', async () => {
+    for (const requestAdapter of [async () => null, async () => { throw Error('unavailable'); },
+                                  async () => ({ features: new Set() })]) {
+        const { loader } = await shell('', { gpu: { requestAdapter } });
+        assert.equal(loader.src, 'nodehammer-gles3.js');
+    }
+    const gpu = { requestAdapter: async () => ({ features: new Set(['depth32float-stencil8']) }) };
+    assert.equal((await shell('', { gpu })).loader.src, 'nodehammer-wgpu.js');
+    assert.equal((await shell('?backend=webgl2', { gpu })).loader.src, 'nodehammer-gles3.js');
+    const forced = await shell('?backend=wgpu&compact=1');
+    assert.equal(forced.loader, undefined);
+    assert.match(forced.elements.stage.textContent, /WebGPU unavailable/);
+    assert.match(forced.elements.retry.href, /backend=webgl2&compact=1/);
+});
+
+test('startup hands off to the first frame and remembers only debug milestones', async () => {
+    const values = new Map();
+    const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+    const { page, elements } = await shell('?debug=1', { storage });
+    assert.equal(elements.status.hidden, false);
+    page.Module.onViewerStatus('Preparing lighting');
+    page.Module.printErr('ordinary diagnostic');
+    assert.match(elements.stage.textContent, /Preparing lighting/);
+    assert.match(elements.log.textContent, /ordinary diagnostic/);
+    const reload = await shell('?debug=1', { storage });
+    assert.match(reload.elements.backend.textContent, /Preparing lighting/);
+    page.Module.onViewerStatus('');
+    assert.equal(elements.status.hidden, true);
+    page.Module.onViewerStatus('Building scene');
+    assert.equal(elements.status.hidden, true);
+    assert.deepEqual([...values.values()], ['Building scene']);
+    const prior = [...values];
+    const embed = await shell('?debug=1&embed=1', { storage });
+    embed.page.Module.onAbort('failed');
+    assert.equal(embed.elements.status.hidden, true);
+    assert.deepEqual([...values], prior);
+});
+
+test('script, Wasm and graphics failures stay readable after late callbacks', async () => {
+    const invalid = await shell('?archive=http://[');
+    assert.match(invalid.elements.stage.textContent, /Invalid project archive URL/);
+    for (const [fail, reason] of [
+        [s => s.loader.onerror(), /nodehammer-gles3.js/],
+        [s => s.page.Module.onAbort('out of memory'), /out of memory/],
+        [s => s.listeners.webglcontextlost(), /lost its graphics context/],
+        [s => s.listeners.unhandledrejection({ reason: new WebAssembly.RuntimeError('trap') }), /trap/],
+    ]) {
+        const state = await shell('');
+        fail(state);
+        state.page.Module.onViewerStatus('');
+        assert.equal(state.elements.status.hidden, false);
+        assert.match(state.elements.stage.textContent, reason);
+    }
+    const { elements } = await shell('', { start(module) {
+        module.ccall = () => { module.printErr('invalid event scale'); return 1; };
+        module.onRuntimeInitialized();
+    } });
+    assert.match(elements.stage.textContent, /invalid event scale/);
+});
+
+test('Wasm traps and uncaught exceptions are visible after the first frame without debug mode', async () => {
+    for (const [event, data, expected] of [
+        ['error', { error: new WebAssembly.RuntimeError('memory access out of bounds') }, /out of bounds/],
+        ['unhandledrejection', {
+            reason: new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), []),
+        }, /WebAssembly exception/],
+    ]) {
+        const { page, elements, listeners } = await shell('');
+        page.Module.onViewerStatus('');
+        page.Module.onViewerStatus('Building scene');
+        listeners[event](data);
+        page.Module.onViewerStatus('Uploading scene');
+        assert.equal(elements.status.hidden, false);
+        assert.equal(elements.progress.hidden, true);
+        assert.match(elements.stage.textContent, expected);
+    }
+});
+
+test('unrelated errors do not keep the panel over a working scene or mask a later failure', async () => {
+    const { page, elements, listeners } = await shell('');
+    listeners.unhandledrejection({ reason: Error('unrelated rejection') });
+    assert.match(elements.stage.textContent, /unrelated rejection/);
+    page.Module.onViewerStatus('Preparing graphics');
+    assert.equal(elements.progress.hidden, false);
+    page.Module.onViewerStatus('');
+    listeners.error({ error: Error('unrelated page error') });
+    assert.equal(elements.status.hidden, true);
+    page.Module.onAbort('out of memory');
+    assert.equal(elements.status.hidden, false);
+    assert.match(elements.stage.textContent, /out of memory/);
+});
+
+test('WebGPU loss offers a WebGL2 retry for the same project and ignores device destruction', async () => {
+    const gpu = { requestAdapter: async () => ({ features: new Set(['depth32float-stencil8']) }) };
+    const query = '?backend=webgpu&archive=odd.nhproj&compact=1';
+    for (const [params, reason, visible] of [
+        [query, 'unknown', true], [query, 'destroyed', false], [query + '&embed=1', 'unknown', false],
+    ]) {
+        const { page, elements } = await shell(params, { gpu });
+        const lost = Promise.resolve({ reason, message: 'Device reset' });
+        page.Module.onWebGPUDevice({ lost });
+        page.Module.onViewerStatus('');
+        await lost;
+        assert.equal(elements.status.hidden, !visible);
+        assert.equal(elements.retry.hidden, !visible);
+        if (visible) {
+            assert.match(elements.stage.textContent, /WebGPU device lost.*Device reset/);
+            assert.equal(elements.retry.href, 'https://example.org/app/?backend=webgl2&archive=odd.nhproj&compact=1');
+        }
+    }
+});
+
+test('streamed Wasm reports real byte counts and HTTP failures', async () => {
+    const { page } = await shell('');
+    const updates = [];
+    const progress = { step() {}, download: (...values) => updates.push(values) };
+    const emptyModule = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    page.fetch = async () => new Response(emptyModule, { headers: { 'Content-Length': '8' } });
+    await page.loadViewer('test.wasm', {}, progress);
+    assert.deepEqual(updates, [[8, 8]]);
+    page.fetch = async () => new Response(null, { status: 404 });
+    await assert.rejects(page.loadViewer('test.wasm', {}, progress), /test.wasm returned HTTP 404/);
+});
 
 test('embed passes the committed cut, culling and background settings to Wasm', async () => {
     const options = await viewerOptions('?embed=1&booleanCut=1&cutStart=45&cutEnd=90&cull=force-on&background=white');
@@ -50,6 +201,13 @@ test('URL background overrides the publication default, including explicit sky',
     assert.deepEqual(await viewerOptions('', defaults), defaults);
     assert.deepEqual(await viewerOptions('?background=sky', defaults), { background: 'sky' });
     assert.deepEqual(await viewerOptions('?background=3a7bc8', defaults), { background: '3a7bc8' });
+});
+
+test('compact layout follows the device unless a publication or URL overrides it', async () => {
+    assert.deepEqual(await viewerOptions(''), {});
+    assert.deepEqual(await viewerOptions('', { compact: true }), { compact: true });
+    assert.deepEqual(await viewerOptions('?compact=0', { compact: true }), { compact: false });
+    assert.deepEqual(await viewerOptions('?compact=1'), { compact: true });
 });
 
 test('explicit off beats manifest defaults, omitted options stay unset', async () => {

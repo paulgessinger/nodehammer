@@ -66,6 +66,7 @@ add_executable(nodehammer_tests
     viewer/test_wire_lod.cpp
     viewer/test_mesh_buffer_batch.cpp
     viewer/test_camera.cpp
+    viewer/test_touch_navigation.cpp
     viewer/test_camera_json.cpp
     viewer/test_camera_transition.cpp
     viewer/test_lighting.cpp
@@ -433,6 +434,9 @@ if(EMSCRIPTEN)
         add_test(NAME nodehammer_web_shell
             COMMAND "${NODEHAMMER_NODE_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/viewer/test_web_shell.js")
+        add_test(NAME nodehammer_compute_worker
+            COMMAND "${NODEHAMMER_NODE_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/viewer/test_compute_worker.js")
     endif()
     add_executable(nodehammer_wasm_lua_smoke wasm_lua_smoke.cpp)
     target_link_libraries(nodehammer_wasm_lua_smoke PRIVATE nodehammer_lib)

@@ -163,7 +163,7 @@ void Notifications::diagnostic(const Diagnostic &d) {
     }
 }
 
-void Notifications::render() {
+void Notifications::render(bool compact) {
     const auto now = std::chrono::steady_clock::now();
 
     // Drop dismissed-or-expired toasts before rendering. Pinned toasts,
@@ -198,7 +198,7 @@ void Notifications::render() {
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.10f, 0.10f, 0.10f, 1.0f));
 
     float stack_height = 0.0f;
-    const float toast_width = wrap_size.x / 3.0f;
+    const float toast_width = compact ? std::min(400.f, wrap_size.x - 24.f) : wrap_size.x / 3.0f;
     constexpr ImGuiWindowFlags kFlags =
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav |
         ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoFocusOnAppearing |
@@ -206,6 +206,10 @@ void Notifications::render() {
 
     for (std::size_t i = 0; i < toasts_.size(); ++i) {
         Toast &t = toasts_[i];
+        // Keep the bottom controls and scene accessible on small screens.
+        if (compact && (stack_height > 0.f || t.kind == Kind::Info || t.kind == Kind::Success)) {
+            continue;
+        }
 
         const auto elapsed_ms =
             std::chrono::duration_cast<std::chrono::milliseconds>(now - t.created).count();
@@ -235,9 +239,15 @@ void Notifications::render() {
         std::snprintf(window_name, sizeof(window_name), "##nh_toast_%zu", i);
 
         ImGui::SetNextWindowBgAlpha(opacity);
-        ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + wrap_size.x - kPaddingX,
-                                       viewport->Pos.y + wrap_size.y - kPaddingY - stack_height),
-                                ImGuiCond_Always, ImVec2(1.0f, 1.0f));
+        if (compact) {
+            ImGui::SetNextWindowPos({viewport->Pos.x + wrap_size.x * 0.5f, viewport->Pos.y + 12.f},
+                                    ImGuiCond_Always, {0.5f, 0.f});
+        } else {
+            ImGui::SetNextWindowPos(
+                ImVec2(viewport->Pos.x + wrap_size.x - kPaddingX,
+                       viewport->Pos.y + wrap_size.y - kPaddingY - stack_height),
+                ImGuiCond_Always, ImVec2(1.0f, 1.0f));
+        }
         // Fixed width, auto-fit height. AlwaysAutoResize alone latches to the
         // widest content seen because the dismiss-button placement reads
         // last-frame's content width and grows it again. Pinning the width
@@ -249,7 +259,8 @@ void Notifications::render() {
         ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
 
         const ImGuiStyle &style = ImGui::GetStyle();
-        const float dismiss_w = ImGui::CalcTextSize(ICON_FA_XMARK).x + style.FramePadding.x * 2.0f;
+        const float dismiss_w =
+            compact ? 44.f : ImGui::CalcTextSize(ICON_FA_XMARK).x + style.FramePadding.x * 2.0f;
         const float text_right =
             toast_width - style.WindowPadding.x - dismiss_w - style.ItemSpacing.x;
 
@@ -267,7 +278,8 @@ void Notifications::render() {
         ImGui::SetCursorPos(
             ImVec2(toast_width - style.WindowPadding.x - dismiss_w, style.WindowPadding.y));
         ImGui::PushID(static_cast<int>(i));
-        const bool dismiss_clicked = ImGui::SmallButton(ICON_FA_XMARK);
+        const bool dismiss_clicked = compact ? ImGui::Button(ICON_FA_XMARK, {44.f, 44.f})
+                                             : ImGui::SmallButton(ICON_FA_XMARK);
         ImGui::PopID();
         if (dismiss_clicked) {
             t.dismissed = true;
@@ -282,14 +294,15 @@ void Notifications::render() {
         if (t.kind == Kind::Progress) {
             ImGui::NewLine();
             if (t.progress < 0.0f) {
+                const auto elapsed = compact ? std::format("{} s", elapsed_ms / 1000) : "";
                 ImGui::ProgressBar(-1.f - static_cast<float>(ImGui::GetTime()),
-                                   ImVec2(-FLT_MIN, 0.f), "");
+                                   ImVec2(-FLT_MIN, 0.f), elapsed.c_str());
             } else {
                 ImGui::ProgressBar(t.progress, ImVec2(-FLT_MIN, 0.f));
             }
         }
 
-        const bool window_hovered = ImGui::IsWindowHovered();
+        const bool window_hovered = !compact && ImGui::IsWindowHovered();
 
         // Pin-on-click: anywhere in the toast window that isn't the dismiss button.
         if (!dismiss_clicked && !t.pinned && window_hovered &&

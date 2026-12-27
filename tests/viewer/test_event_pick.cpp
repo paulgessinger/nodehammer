@@ -297,3 +297,31 @@ TEST_CASE("Drift circle picking respects the open center", "[viewer][event_pick]
     scene.add(EventShape::Ring, {0.46f, 0, 0}, 10);
     CHECK((scene.pick() == EventSelection{1, 10}));
 }
+
+TEST_CASE("Event focus frames only the selected track and its visible markers",
+          "[viewer][event_pick]") {
+    using namespace nodehammer;
+    EventBuilder event{"test"};
+    const auto tracks = event.tracks("tracks");
+    const auto track = tracks.add();
+    track.setTrajectory(std::array<Vec3, 3>{{{-20., 0., 0.}, {0., 0., 0.}, {30., 0., 0.}}});
+    track.addState({.parameters = TrackParameters{.position = {0., 50., 0.}}});
+    tracks.add().setTrajectory(std::array<Vec3, 2>{{{0., 100., 0.}, {30., 100., 0.}}});
+    auto data = prepareEvent(event.finish());
+    CHECK_FALSE(eventSelectionBounds(data));
+    data.selection = EventSelection{0, 0};
+    data.style.track_scale = 2.f;
+    data.style.states = EventVisibility::Hidden;
+    auto box = eventSelectionBounds(data);
+    REQUIRE(box);
+    CHECK(box->min == glm::vec3{-20.f, -1.f, -1.f});
+    CHECK(box->max == glm::vec3{30.f, 1.f, 1.f});
+    data.style.states = EventVisibility::Selected;
+    box = eventSelectionBounds(data);
+    REQUIRE(box);
+    CHECK(box->max.y == 53.5f);
+    data.layers.front().visible = false;
+    CHECK_FALSE(eventSelectionBounds(data));
+    data.selection = EventSelection{9, 0};
+    CHECK_FALSE(eventSelectionBounds(data));
+}

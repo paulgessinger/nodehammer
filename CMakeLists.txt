@@ -332,6 +332,7 @@ set(NH_CORE_SOURCES
 set(NH_APP_SOURCES
     src/viewer/app_state.cpp
     src/viewer/camera.cpp
+    src/viewer/touch_navigation.cpp
     src/viewer/calo_mesh.cpp
     src/viewer/calo_profile.cpp
     src/viewer/calo_projection.cpp

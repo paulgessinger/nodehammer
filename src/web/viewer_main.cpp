@@ -48,7 +48,7 @@ namespace {
 // sync with the readField calls below — the warnUnknownKeys check uses it
 // to flag silent typos in JSON keys (the boundary's main weakness vs. a
 // strongly-typed binding like embind).
-constexpr std::array<std::string_view, 24> kKnownOptionKeys = {
+constexpr std::array<std::string_view, 25> kKnownOptionKeys = {
     "title",
     "width",
     "height",
@@ -68,6 +68,7 @@ constexpr std::array<std::string_view, 24> kKnownOptionKeys = {
     "lock",
     "camera",
     "embed",
+    "compact",
     "liveEvents",
     "publishedEvents",
     "eventFormat",
@@ -194,6 +195,10 @@ __attribute__((used)) int nh_viewer_start(const char *opts_json) {
     }
     cfg.initial_camera = parseCamera(j);
     cfg.startup_overrides.camera = cfg.initial_camera;
+    bool compact = false;
+    if (readField(j, "compact", compact)) {
+        cfg.compact_ui = compact;
+    }
     // Embed mode: scene-only rendering, no URL/localStorage/IDB side effects,
     // postMessage camera bridge to the host page (docs/viewer-embed.md).
     bool embed = false;
@@ -242,6 +247,9 @@ __attribute__((used)) int nh_viewer_start(const char *opts_json) {
         };
         attr.onerror = [](emscripten_fetch_t *f) {
             std::fprintf(stderr, "viewer: failed to fetch archive (HTTP %d)\n", f->status);
+            if (auto *app = nodehammer::viewer::App::instance()) {
+                app->onArchiveFetchError(f->status);
+            }
             emscripten_fetch_close(f);
         };
         emscripten_fetch(&attr, cfg.web_archive_url.c_str());

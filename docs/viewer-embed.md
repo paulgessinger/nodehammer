@@ -21,7 +21,8 @@ connection. In embed mode the viewer:
 - draws **only the 3D scene** — no Dear ImGui dockspace, panels, menu bar,
   toasts, modals or drag-drop overlay, and the shell's `#status` text is hidden.
   Orbit (left-drag), pan (middle-drag / shift-scroll), zoom (wheel, pinch) all
-  still work;
+  still work, as do [touch gestures](orbit-navigation.md#touch-navigation-on-the-web).
+  The compact toolbar stays hidden even with `compact=1`;
 - **never rewrites `window.location`** (no `history.replaceState` URL sync);
 - **never reads or writes `localStorage` or IndexedDB** — no persisted viewer
   state, render-quality profile, ImGui layout or working-set restore. Every

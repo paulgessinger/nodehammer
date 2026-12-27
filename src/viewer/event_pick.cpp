@@ -196,4 +196,34 @@ std::optional<EventSelection> pickEvent(const EventRenderData &event, const Came
     return result;
 }
 
+std::optional<MeshBounds> eventSelectionBounds(const EventRenderData &event) {
+    if (!event.selection || !eventRowVisible(event, *event.selection)) {
+        return {};
+    }
+    const auto [index, row] = *event.selection;
+    MeshBounds box;
+    for (const auto &batch : event.layers.at(index).batches) {
+        const auto style = event.batchStyle(index, batch);
+        if (style.visibility == EventVisibility::Hidden) {
+            continue;
+        }
+        // Width scaling preserves the endpoints of tracks and hit strips.
+        glm::vec3 half{0.5f * style.scale};
+        if (batch.shape != EventShape::Sphere) {
+            half.z = 0.5f;
+        }
+        for (const auto &item :
+             std::ranges::equal_range(batch.instances, row, {}, &EventInstance::row)) {
+            glm::vec3 lo, hi;
+            transformAabb(item.transform, -half, half, lo, hi);
+            box.min = glm::min(box.min, lo);
+            box.max = glm::max(box.max, hi);
+        }
+    }
+    if (!glm::all(glm::lessThanEqual(box.min, box.max))) {
+        return {};
+    }
+    return box;
+}
+
 } // namespace nodehammer::viewer

@@ -124,6 +124,7 @@ class App {
     /// `Remote`): content-`locked` per the sidecar, never persisted to IDB,
     /// re-fetched from source on reload. Called by the startup archive fetch.
     void openArchiveRemote(std::span<const std::byte> bytes, bool locked);
+    void onArchiveFetchError(int status);
 
     /// Publish the current project as a self-contained web package (§6.6). Web
     /// only: seeds a package with the sidecar + `.nhproj`, then the platform fetches

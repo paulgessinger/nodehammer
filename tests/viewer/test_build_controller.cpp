@@ -74,6 +74,33 @@ struct BuildHarness {
 
 } // namespace
 
+TEST_CASE("BuildController retires archive load errors on project recovery",
+          "[viewer][build_controller]") {
+    BuildHarness h;
+    h.controller.setRootKeys({}, {});
+    h.controller.setProjectError("HTTP 404");
+    h.poll();
+    REQUIRE(h.controller.error() == "HTTP 404");
+
+    SECTION("accept a loose file or rescan") { h.controller.clearError(); }
+    SECTION("close the project") { h.controller.reset(); }
+    SECTION("select a new config") { h.controller.setRootConfigKey("scene.toml"); }
+    SECTION("select a new geometry") { h.controller.setRootGeometryKey("scene.nhb"); }
+    SECTION("open a replacement project") {
+        h.setConfig("[[rules]]\nmaterial = 'missing_material'");
+        h.controller.setRootKeys("scene.toml", "scene.nhb");
+        h.start();
+        CHECK(h.controller.error().empty());
+        h.settle();
+        REQUIRE_FALSE(h.controller.error().empty());
+        CHECK(h.controller.error() != "HTTP 404");
+        h.setConfig("deduplicate_shapes = true");
+        h.settle();
+        CHECK(h.bases == 1);
+    }
+    CHECK(h.controller.error().empty());
+}
+
 TEST_CASE("BuildController restores the cut when a replacement is reverted or fails",
           "[viewer][build_controller]") {
     BuildHarness h;

@@ -17,26 +17,33 @@
 //
 // Protocol (worker -> main):
 //   { nh:'progress', phase, processed, total }   (emitted from wasm via EM_JS)
-//   { nh:'error', message }                       (emitted from wasm via EM_JS)
+//   { nh:'error', message, fatal?:true }          (fatal requests main-thread replay)
 //   { nh:'result', epoch, buffer:ArrayBuffer }    (NHR8 render bytes, transferred)
 
-// The MODULARIZEd loader defines the global NodehammerCompute factory.
-importScripts('nodehammer-compute.js');
-
-let modulePromise = null;
-function getModule() {
-    if (!modulePromise) {
-        modulePromise = NodehammerCompute();
+// An Emscripten abort can also reject the module promise or throw in ccall.
+// Report it once, even if a build was already waiting for the module.
+let failed = false;
+function fatal(message) {
+    if (!failed) {
+        failed = true;
+        self.postMessage({ nh: 'error', message, fatal: true });
     }
-    return modulePromise;
 }
 
-// Kick off module instantiation immediately so the wasm loads in parallel with
-// the app's scene fetch rather than lazily on the first build. A load failure is
-// surfaced (fatal) so the main thread can fall back to the cooperative path.
-getModule().catch(function (err) {
-    self.postMessage({ nh: 'error', message: 'compute: module load failed: ' + err, fatal: true });
-});
+// Start loading in parallel with the app's scene fetch.
+async function loadModule() {
+    try {
+        importScripts('nodehammer-compute.js');
+        return await NodehammerCompute({
+            onAbort: reason => fatal('compute: module aborted: ' + reason),
+        });
+    } catch (err) {
+        fatal('compute: module load failed: ' + err);
+    }
+}
+const modulePromise = loadModule();
+
+self.onmessageerror = () => fatal('compute: could not read build request');
 
 // Epoch whose scene bytes are already resident in the wasm cache. Lets re-aim
 // requests skip re-sending (and re-deserializing) the scene.
@@ -48,14 +55,28 @@ self.onmessage = async function (e) {
         return;
     }
 
-    let mod;
-    try {
-        mod = await getModule();
-    } catch (err) {
-        self.postMessage({ nh: 'error', message: 'compute: module load failed: ' + err, fatal: true });
+    const mod = await modulePromise;
+    if (failed) {
         return;
     }
+    // Exceptions in an async listener reject its promise and do not reach
+    // Worker.onerror. Without a reply the viewer would keep polling forever.
+    try {
+        build(mod, msg);
+    } catch (err) {
+        fatal('compute: worker build failed: ' + err);
+    }
+};
 
+function allocate(mod, size) {
+    const ptr = mod._malloc(size);
+    if (!ptr) {
+        throw new Error('out of memory staging build inputs');
+    }
+    return ptr;
+}
+
+function build(mod, msg) {
     const epoch = msg.epoch >>> 0;
     const wedge = msg.wedge || null;
 
@@ -66,11 +87,11 @@ self.onmessage = async function (e) {
     if (sendBytes) {
         const bytes = new Uint8Array(msg.sceneBytes);
         sceneLen = bytes.length;
-        scenePtr = mod._malloc(sceneLen);
+        scenePtr = allocate(mod, sceneLen);
         mod.HEAPU8.set(bytes, scenePtr);
     }
 
-    const lenPtr = mod._malloc(4);
+    const lenPtr = allocate(mod, 4);
     let configPtr = 0;
     let dataPtr = 0;
     try {
@@ -79,7 +100,7 @@ self.onmessage = async function (e) {
             // Flattened detector selections can be much larger than that stack;
             // stage UTF-8 on the growable heap, just like the scene bytes.
             const config = new TextEncoder().encode(msg.configToml || '');
-            configPtr = mod._malloc(config.length + 1);
+            configPtr = allocate(mod, config.length + 1);
             mod.HEAPU8.set(config, configPtr);
             mod.HEAPU8[configPtr + config.length] = 0;
         }
@@ -126,4 +147,4 @@ self.onmessage = async function (e) {
 
     loadedEpoch = epoch;
     self.postMessage({ nh: 'result', epoch: epoch, buffer: out.buffer }, [out.buffer]);
-};
+}

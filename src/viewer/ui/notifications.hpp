@@ -17,7 +17,7 @@ namespace nodehammer::viewer::ui {
 /// Implements `LogSink` so it can be passed to `ProjectFs::setLogSink` to
 /// receive backend warnings/errors as toasts.
 ///
-/// Font setup lives in `icon_font::initialize()` — call that once during
+/// Font setup lives in `icon_font::mergeIntoLastFont()` — call that once during
 /// ImGui init before constructing or rendering any `Notifications`.
 class Notifications : public LogSink {
   public:
@@ -75,7 +75,7 @@ class Notifications : public LogSink {
     /// failure itself is already surfaced as an error toast).
     void cancelProgress(ProgressHandle handle);
 
-    void render();
+    void render(bool compact = false);
 
     /// True while any toast is still live (fading in/out, counting down, or a
     /// sticky progress/error). Lets the frame loop know the overlay is still

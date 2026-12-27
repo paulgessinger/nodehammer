@@ -211,8 +211,11 @@ IblBakeData bakeIblGpu(const IblSettings &settings) {
     // Prefiltered specular cubemap — one pass per (face, mip).
     for (int mip = 0; mip < kPrefilterMips; ++mip) {
         const float roughness = static_cast<float>(mip) / static_cast<float>(kPrefilterMips - 1);
+        // At zero roughness every GGX sample is the same mirror direction.
+        // Avoid evaluating the sky hundreds of times per full-resolution texel.
+        const int samples = mip == 0 ? 1 : settings.prefilter_samples;
         for (int face = 0; face < 6; ++face) {
-            const auto u = makeUniforms(settings, face, roughness, settings.prefilter_samples);
+            const auto u = makeUniforms(settings, face, roughness, samples);
             const sg_range range{&u, sizeof(u)};
             sg_view view = makeColorAttachmentView(out.prefilter.get(), mip, face);
             runPass(view, pipe_pre, vbuf, &range, UB_ibl_bake_ibl_settings);

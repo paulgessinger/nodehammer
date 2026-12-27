@@ -30,8 +30,10 @@ void formatChoices(const std::function<void(std::string_view, std::optional<doub
     }
 }
 
+} // namespace
+
 // Keep Stop reachable during decode, even before the first event arrives.
-bool liveControls(const ViewerUiContext &ctx, const UiActions &actions) {
+bool renderLiveControls(const ViewerUiContext &ctx, const UiActions &actions) {
     if (!ctx.event_connection_error.empty()) {
         ImGui::TextWrapped("%.*s", static_cast<int>(ctx.event_connection_error.size()),
                            ctx.event_connection_error.data());
@@ -97,6 +99,8 @@ bool liveControls(const ViewerUiContext &ctx, const UiActions &actions) {
     }
     return true;
 }
+
+namespace {
 
 void eventSelector(const EventView &view, float scale, const UiActions &actions) {
     const auto &events = view.source;
@@ -555,7 +559,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
         return;
     }
     auto &view = *ctx.events;
-    const bool live = liveControls(ctx, actions);
+    const bool live = renderLiveControls(ctx, actions);
     if (!live) {
         if (ImGui::Button("Open events…")) {
             actions.pick_events("auto", std::nullopt);

@@ -7,9 +7,7 @@
 
 namespace nodehammer::viewer::ui::icon_font {
 
-/// Merges the vendored Font Awesome 7 solid font into the global ImGui font
-/// atlas. Must be called once after `ImGui_ImplSokol_Init` and before the
-/// first frame. Asserts on second call.
-void initialize();
+/// Merge the vendored Font Awesome glyphs once per base font, outside a frame.
+void mergeIntoLastFont();
 
 } // namespace nodehammer::viewer::ui::icon_font

@@ -140,6 +140,13 @@ void renderDragOverlay(const ViewerUiContext &ctx) {
 } // namespace
 
 void renderViewerUi(UiState &state, const ViewerUiContext &ctx, const UiActions &actions) {
+    if constexpr (platform::kIsWeb) {
+        if (state.compact) {
+            renderCompactUi(state, ctx, actions);
+            return;
+        }
+    }
+
     renderDockspace(state);
 
     if (state.show_project) {
