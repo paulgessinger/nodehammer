@@ -1,20 +1,28 @@
 #include <viewer/native_bag_project_fs.hpp>
 
 #include <detail/file_io.hpp>
+#include <viewer/archive_export.hpp>
 #include <viewer/filesystem_project_fs.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <exception>
 #include <format>
+#include <fstream>
 #include <span>
 #include <system_error>
 #include <utility>
 #include <vector>
 
 #if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
 #include <process.h>
+#include <share.h>
+#include <sys/stat.h>
 #else
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -41,23 +49,94 @@ std::string asciiLowerCopy(std::string_view s) {
     return out;
 }
 
-/// Allocate a unique storage dir under temp_directory_path(). PID + a
+/// Allocate a unique storage directory name. PID + a
 /// process-static counter + a wall-clock nanosecond suffix make collisions
 /// vanishingly unlikely without needing a UUID dependency.
-std::filesystem::path makeStorageDir() {
+std::string storageName() {
     static std::atomic<std::uint64_t> counter{0};
     const auto n = counter.fetch_add(1, std::memory_order_relaxed);
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now().time_since_epoch())
                         .count();
-    return std::filesystem::temp_directory_path() /
-           std::format("nodehammer-bag-{}-{}-{}", currentPid(), n, ns);
+    return std::format("nodehammer-bag-{}-{}-{}", currentPid(), n, ns);
+}
+
+bool isSaveDirectory(std::string_view name) {
+    constexpr std::string_view prefix = ".nodehammer-save-";
+    if (!name.starts_with(prefix)) {
+        return false;
+    }
+    name.remove_prefix(prefix.size());
+    const auto dash = name.find('-');
+    const auto digits = [](std::string_view field) {
+        return !field.empty() && field.find_first_not_of("0123456789") == std::string_view::npos;
+    };
+    return dash != std::string_view::npos && digits(name.substr(0, dash)) &&
+           digits(name.substr(dash + 1));
+}
+
+// Only run while holding the slot lock. An interrupted writeBytesAtomic
+// leaves an empty directory or a single regular file named "payload".
+// Ignore links and anything with unexpected contents. Never recurse.
+void clearAbandonedSaves(const std::filesystem::path &active) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (fs::directory_iterator it(active, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code ignored;
+        if (!fs::is_directory(it->symlink_status(ignored)) ||
+            !isSaveDirectory(it->path().filename().string())) {
+            continue;
+        }
+        fs::directory_iterator child(it->path(), ignored);
+        if (ignored) {
+            continue;
+        }
+        if (child != end) {
+            const auto payload = child->path();
+            if (payload.filename() != "payload" ||
+                !fs::is_regular_file(child->symlink_status(ignored)) ||
+                fs::hard_link_count(payload, ignored) != 1) {
+                continue;
+            }
+            child.increment(ignored);
+            if (ignored || child != end) {
+                continue;
+            }
+            fs::remove(payload, ignored);
+        }
+        fs::remove(it->path(), ignored);
+    }
 }
 
 } // namespace
 
 struct NativeBagProjectFs::Impl {
     std::filesystem::path storage_dir;
+    ProjectManifest roots;
+    // Keep this descriptor open for the entire session. An OS lock survives
+    // overlapping viewers and releases automatically even on a crash.
+    int lock_fd{-1};
+
+    bool lock(const std::filesystem::path &path) {
+#if defined(_WIN32)
+        return _wsopen_s(&lock_fd, path.c_str(), _O_RDWR | _O_CREAT | _O_NOINHERIT, _SH_DENYRW,
+                         _S_IREAD | _S_IWRITE) == 0;
+#else
+        lock_fd = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        return lock_fd >= 0 && ::flock(lock_fd, LOCK_EX | LOCK_NB) == 0;
+#endif
+    }
+
+    ~Impl() {
+        if (lock_fd >= 0) {
+#if defined(_WIN32)
+            _close(lock_fd);
+#else
+            ::close(lock_fd);
+#endif
+        }
+    }
+
     std::unique_ptr<FilesystemProjectFs> inner;
 
     /// Per-file display entries, in addition order. Mirrors the in-memory
@@ -93,14 +172,17 @@ struct NativeBagProjectFs::Impl {
     }
 
     /// If a prior drop wrote the same basename under a different literal
-    /// case, remove that file before writing the new one. Prevents two
-    /// files coexisting on case-sensitive filesystems after a re-drop.
+    /// case, retire it only after committing the replacement. On a
+    /// case-insensitive volume both names already denote the new file.
     void removeStaleCaseVariant(std::string_view filename) const {
         const auto key = asciiLowerCopy(filename);
         for (const auto &p : entries) {
             if (asciiLowerCopy(p.url) == key && p.url != filename) {
                 std::error_code ec;
-                std::filesystem::remove(storage_dir / p.url, ec);
+                const auto old = storage_dir / p.url;
+                if (!std::filesystem::equivalent(old, storage_dir / filename, ec) && !ec) {
+                    std::filesystem::remove(old, ec);
+                }
                 return;
             }
         }
@@ -108,20 +190,139 @@ struct NativeBagProjectFs::Impl {
 };
 
 NativeBagProjectFs::NativeBagProjectFs() : impl_(std::make_unique<Impl>()) {
-    impl_->storage_dir = makeStorageDir();
+    impl_->storage_dir = std::filesystem::temp_directory_path() / storageName();
     std::error_code ec;
-    std::filesystem::create_directories(impl_->storage_dir, ec);
-    if (ec) {
+    if (!std::filesystem::create_directory(impl_->storage_dir, ec)) {
         pushError("failed to create bag storage dir " + impl_->storage_dir.string() + ": " +
                   ec.message());
+        impl_->storage_dir.clear();
         impl_->errored = true;
         return;
     }
-    impl_->inner = std::make_unique<FilesystemProjectFs>(impl_->storage_dir);
+    impl_->inner = std::make_unique<FilesystemProjectFs>(
+        impl_->storage_dir, FilesystemProjectFs::Options{.skip_hidden_files = false});
+}
+
+NativeBagProjectFs::NativeBagProjectFs(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+
+std::unique_ptr<NativeBagProjectFs>
+NativeBagProjectFs::openSession(const std::filesystem::path &slot, bool restore,
+                                std::string *warning) {
+    namespace fs = std::filesystem;
+    if (warning) {
+        warning->clear();
+    }
+    const auto fail = [&](std::string_view reason) -> std::unique_ptr<NativeBagProjectFs> {
+        if (warning) {
+            *warning = std::format("Could not open loose-file recovery at {}. {}",
+                                   slot.empty() ? "(unknown location)" : slot.string(), reason);
+        }
+        return nullptr;
+    };
+    if (!slot.is_absolute()) {
+        return fail("The application data directory is unavailable.");
+    }
+    try {
+        const auto active = slot / "current";
+        const auto files = active / "files";
+        if (restore && !fs::exists(fs::symlink_status(slot))) {
+            return nullptr;
+        }
+        fs::create_directories(slot);
+        auto impl = std::make_unique<Impl>();
+        if (fs::is_symlink(slot) || fs::is_symlink(slot / "lock")) {
+            return fail("The recovery directory or lock is a symbolic link.");
+        }
+        if (!impl->lock(slot / "lock")) {
+            return fail("Another viewer may be using the project, or access is denied.");
+        }
+        if (fs::is_symlink(active) || fs::is_symlink(files)) {
+            return fail("The project directory is a symbolic link.");
+        }
+        if (restore && !fs::exists(active)) {
+            return nullptr;
+        }
+        fs::create_directories(files);
+        clearAbandonedSaves(active);
+        for (const auto &entry : fs::directory_iterator(files)) {
+            if (!restore) {
+                return fail("A saved project already occupies this directory.");
+            }
+            if (!fs::is_regular_file(entry.symlink_status())) {
+                return fail("The project contains an unexpected directory or link.");
+            }
+            if (!std::ifstream(entry.path(), std::ios::binary)) {
+                return fail("Cannot read " + entry.path().filename().string() + ".");
+            }
+            impl->recordOrReplaceEntry(entry.path().filename().string(), entry.file_size());
+        }
+        if (restore && impl->entries.empty()) {
+            return nullptr;
+        }
+        const auto roots_path = active / "roots.toml";
+        if (restore && fs::is_regular_file(fs::symlink_status(roots_path))) {
+            const auto bytes = detail::file_io::readFile(roots_path);
+            impl->roots = parseProjectManifest(bytes).value_or(ProjectManifest{});
+        }
+        impl->storage_dir = files;
+        impl->inner = std::make_unique<FilesystemProjectFs>(
+            files, FilesystemProjectFs::Options{.skip_hidden_files = false});
+        return std::unique_ptr<NativeBagProjectFs>(new NativeBagProjectFs(std::move(impl)));
+    } catch (const std::exception &error) {
+        return fail(error.what());
+    }
+}
+
+bool NativeBagProjectFs::persistent() const { return impl_->lock_fd >= 0; }
+
+const ProjectManifest &NativeBagProjectFs::roots() const { return impl_->roots; }
+
+void NativeBagProjectFs::rememberRoots(const ProjectManifest &roots) {
+    if (!persistent() || impl_->entries.empty() ||
+        (roots.config_key == impl_->roots.config_key &&
+         roots.geometry_key == impl_->roots.geometry_key)) {
+        return;
+    }
+    const auto text = serializeProjectManifest(roots);
+    std::string err;
+    if (!writeBytesAtomic(storageDir().parent_path() / "roots.toml", std::as_bytes(std::span{text}),
+                          err)) {
+        pushWarning("Could not save project roots: " + err);
+        return;
+    }
+    impl_->roots = roots;
+}
+
+bool NativeBagProjectFs::discardSession() {
+    namespace fs = std::filesystem;
+    if (!persistent()) {
+        return true;
+    }
+    // A single rename withdraws the whole session from recovery. Clean up
+    // only the files we own, never recursively remove an arbitrary tree.
+    const auto active = storageDir().parent_path();
+    const auto retired = active.parent_path() / storageName();
+    std::error_code ec;
+    if (fs::is_symlink(active.parent_path(), ec) || ec || fs::is_symlink(active, ec) || ec ||
+        fs::is_symlink(storageDir(), ec) || ec) {
+        return false;
+    }
+    clearAbandonedSaves(active);
+    fs::rename(active, retired, ec);
+    if (ec) {
+        return false;
+    }
+    for (const auto &entry : impl_->entries) {
+        fs::remove(retired / "files" / entry.url, ec);
+    }
+    fs::remove(retired / "files", ec);
+    fs::remove(retired / "roots.toml", ec);
+    fs::remove(retired, ec);
+    return true;
 }
 
 NativeBagProjectFs::~NativeBagProjectFs() {
-    if (impl_->storage_dir.empty()) {
+    if (persistent() || impl_->storage_dir.empty()) {
         return;
     }
     try {
@@ -230,7 +431,9 @@ void NativeBagProjectFs::addBytes(std::string_view filename, std::span<const std
     // Reject anything that looks like a path: native bag is flat-content
     // by design, matching the in-memory bag.
     if (filename.find('/') != std::string_view::npos ||
-        filename.find('\\') != std::string_view::npos || filename == "." || filename == "..") {
+        filename.find('\\') != std::string_view::npos ||
+        filename.find('\0') != std::string_view::npos ||
+        std::filesystem::path{filename}.has_root_name() || filename == "." || filename == "..") {
         return;
     }
 
@@ -242,17 +445,15 @@ void NativeBagProjectFs::addBytes(std::string_view filename, std::span<const std
             break;
         }
     }
-    impl_->removeStaleCaseVariant(filename);
-
     const auto target = impl_->storage_dir / std::filesystem::path{filename};
-    try {
-        detail::file_io::writeFile(target, bytes);
-    } catch (const std::exception &e) {
-        pushError(std::string{"failed to write "} + target.string() + ": " + e.what());
+    std::string err;
+    if (!writeBytesAtomic(target, bytes, err, impl_->storage_dir.parent_path())) {
+        pushError(std::string{"failed to write "} + target.string() + ": " + err);
         impl_->errored = true;
         return;
     }
     if (replacing) {
+        impl_->removeStaleCaseVariant(filename);
         auto msg = "replaced " + std::string{filename};
         impl_->warning_msgs.push_back(msg);
         pushWarning(std::move(msg));

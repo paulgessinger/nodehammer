@@ -1,7 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <detail/file_io.hpp>
+#include <viewer/archive_export.hpp>
 #include <viewer/native_bag_project_fs.hpp>
+#include <viewer/project_change.hpp>
 
 #include <cstddef>
 #include <cstring>
@@ -12,6 +14,8 @@
 #include <vector>
 
 using nodehammer::viewer::NativeBagProjectFs;
+using nodehammer::viewer::ProjectChange;
+using nodehammer::viewer::SavePrompt;
 using Kind = nodehammer::viewer::ProjectDropDecision::Kind;
 using nodehammer::viewer::ResolveStatus;
 
@@ -159,4 +163,164 @@ TEST_CASE("NativeBagProjectFs rejects path-shaped filenames", "[viewer][native_b
 
     REQUIRE(bag.progress().empty());
     REQUIRE(bag.list("").empty());
+}
+
+TEST_CASE("NativeBagProjectFs restores the exclusive loose project until explicitly discarded",
+          "[viewer][native_bag_project_fs]") {
+    NativeBagProjectFs sandbox;
+    const auto slot = sandbox.storageDir() / "slot";
+    std::string warning = "stale";
+    REQUIRE_FALSE(NativeBagProjectFs::openSession(slot, true, &warning));
+    REQUIRE(warning.empty());
+    {
+        auto bag = NativeBagProjectFs::openSession(slot, false);
+        REQUIRE(bag);
+        REQUIRE(bag->persistent());
+        REQUIRE(projectSavePrompt(*bag, ProjectChange::Close, false) == SavePrompt::None);
+        bag->addBytes("scene.toml", bytes("first"));
+        bag->addBytes("scene.toml", bytes("replacement"));
+        bag->addBytes("detector.nhb", bytes("blob"));
+        bag->rememberRoots({"scene.toml", "detector.nhb"});
+        REQUIRE(projectSavePrompt(*bag, ProjectChange::Close, false) == SavePrompt::SaveAs);
+        REQUIRE(projectSavePrompt(*bag, ProjectChange::Replace, false) == SavePrompt::SaveAs);
+        REQUIRE(projectSavePrompt(*bag, ProjectChange::Quit, false) == SavePrompt::None);
+        REQUIRE_FALSE(NativeBagProjectFs::openSession(slot, true, &warning));
+        REQUIRE(warning.contains(slot.string()));
+        REQUIRE_FALSE(NativeBagProjectFs::openSession(slot, false));
+    }
+    // A second instance that missed restoration cannot claim a populated slot
+    // even after the first viewer has exited and released its lock.
+    REQUIRE_FALSE(NativeBagProjectFs::openSession(slot, false, &warning));
+    REQUIRE(warning.contains(slot.string()));
+    auto restored = NativeBagProjectFs::openSession(slot, true, &warning);
+    REQUIRE(restored);
+    REQUIRE(warning.empty());
+    REQUIRE(restored->list().size() == 2);
+    REQUIRE(restored->progress().size() == 2);
+    REQUIRE(restored->roots().config_key == "scene.toml");
+    REQUIRE(restored->roots().geometry_key == "detector.nhb");
+    REQUIRE(asString(restored->resolve("scene.toml").file.bytes.span()) == "replacement");
+    REQUIRE(restored->planAddBytes("SCENE.toml", {}).kind == Kind::Confirm);
+
+    auto sibling = slot / "unrelated";
+    nodehammer::detail::file_io::writeFile(sibling, bytes("keep"));
+    REQUIRE(restored->discardSession());
+    restored.reset();
+    REQUIRE_FALSE(NativeBagProjectFs::openSession(slot, true));
+    REQUIRE(asString(nodehammer::detail::file_io::readFile(sibling)) == "keep");
+    auto fresh = NativeBagProjectFs::openSession(slot, false);
+    REQUIRE(fresh);
+    REQUIRE(fresh->list().empty());
+    REQUIRE(fresh->roots().config_key.empty());
+    fresh.reset();
+    REQUIRE_FALSE(NativeBagProjectFs::openSession(slot, true, &warning));
+    REQUIRE(warning.empty());
+}
+
+TEST_CASE("NativeBagProjectFs protects temporary and incomplete projects on quit",
+          "[viewer][native_bag_project_fs]") {
+    NativeBagProjectFs bag;
+    REQUIRE_FALSE(bag.persistent());
+    REQUIRE(projectSavePrompt(bag, ProjectChange::Quit, false) == SavePrompt::None);
+    bag.addBytes("nodehammer.toml", bytes("custom = 1"));
+    REQUIRE(projectSavePrompt(bag, ProjectChange::Quit, false) == SavePrompt::SaveAs);
+    auto partial = buildLooseArchive(bag, {}, {});
+    REQUIRE(asString(partial.read("nodehammer.toml")->span()) == "custom = 1");
+    bag.addBytes("scene.nhb", bytes("geometry"));
+    auto complete = buildLooseArchive(bag, "nodehammer.toml", "scene.nhb");
+    REQUIRE(asString(complete.read("nodehammer.toml")->span()) == "custom = 1");
+    REQUIRE(complete.contains("scene.nhb"));
+    // A failed read must prevent a save-and-close from silently dropping a file.
+    REQUIRE(std::filesystem::remove(bag.storageDir() / "scene.nhb"));
+    REQUIRE_THROWS(buildLooseArchive(bag, "nodehammer.toml", "scene.nhb"));
+}
+
+TEST_CASE("NativeBagProjectFs leaves unknown recovery paths alone",
+          "[viewer][native_bag_project_fs]") {
+    NativeBagProjectFs sandbox;
+    const auto slot = sandbox.storageDir() / "recovery";
+    const auto foreign = slot / "current" / "files" / "unexpected-dir" / "keep";
+    std::filesystem::create_directories(foreign.parent_path());
+    nodehammer::detail::file_io::writeFile(foreign, bytes("untouched"));
+    std::string warning;
+    REQUIRE_FALSE(NativeBagProjectFs::openSession(slot, true, &warning));
+    REQUIRE(warning.contains(slot.string()));
+    REQUIRE_FALSE(NativeBagProjectFs::openSession(slot, false));
+    REQUIRE(asString(nodehammer::detail::file_io::readFile(foreign)) == "untouched");
+}
+
+TEST_CASE("NativeBagProjectFs reports unreadable recovery storage without replacing it",
+          "[viewer][native_bag_project_fs]") {
+    NativeBagProjectFs sandbox;
+    const auto slot = sandbox.storageDir() / "recovery";
+    std::filesystem::create_directories(slot / "current");
+    const auto files = slot / "current" / "files";
+    nodehammer::detail::file_io::writeFile(files, bytes("unexpected file"));
+    std::string warning;
+    REQUIRE_FALSE(NativeBagProjectFs::openSession(slot, true, &warning));
+    REQUIRE(warning.contains(slot.string()));
+    REQUIRE(asString(nodehammer::detail::file_io::readFile(files)) == "unexpected file");
+}
+
+TEST_CASE("NativeBagProjectFs clears abandoned saves only with the recovery lock",
+          "[viewer][native_bag_project_fs]") {
+    namespace fs = std::filesystem;
+    NativeBagProjectFs sandbox;
+    const auto slot = sandbox.storageDir() / "slot";
+    const auto current = slot / "current";
+    auto bag = NativeBagProjectFs::openSession(slot, false);
+    REQUIRE(bag);
+    bag->addBytes("scene.toml", bytes("committed"));
+    const auto abandoned = current / ".nodehammer-save-1234-56";
+    fs::create_directory(abandoned);
+    nodehammer::detail::file_io::writeFile(abandoned / "payload", bytes("partial"));
+    REQUIRE_FALSE(NativeBagProjectFs::openSession(slot, true));
+    REQUIRE(fs::exists(abandoned / "payload"));
+    bag.reset();
+
+    auto restored = NativeBagProjectFs::openSession(slot, true);
+    REQUIRE(restored);
+    REQUIRE_FALSE(fs::exists(abandoned));
+    REQUIRE(asString(restored->resolve("scene.toml").file.bytes.span()) == "committed");
+    fs::create_directory(abandoned);
+    nodehammer::detail::file_io::writeFile(abandoned / "payload", bytes("partial"));
+    fs::create_directory(current / ".nodehammer-save-2-0");
+    REQUIRE(restored->discardSession());
+    restored.reset();
+    for (const auto &entry : fs::directory_iterator(slot)) {
+        REQUIRE(entry.path().filename() == "lock");
+    }
+}
+
+TEST_CASE("NativeBagProjectFs cleanup ignores unrelated directories and links",
+          "[viewer][native_bag_project_fs]") {
+    namespace fs = std::filesystem;
+    NativeBagProjectFs sandbox;
+    const auto slot = sandbox.storageDir() / "slot";
+    const auto current = slot / "current";
+    const auto unrelated = current / ".nodehammer-save-123-456-other";
+    const auto mixed = current / ".nodehammer-save-8-0";
+    const auto outside = sandbox.storageDir() / "unrelated";
+    for (const auto &dir : {unrelated, mixed, outside}) {
+        fs::create_directories(dir);
+        nodehammer::detail::file_io::writeFile(dir / "payload", bytes("keep"));
+    }
+    nodehammer::detail::file_io::writeFile(mixed / "extra", bytes("keep"));
+#if !defined(_WIN32)
+    const auto linked_dir = current / ".nodehammer-save-1-2";
+    const auto linked_file = current / ".nodehammer-save-3-4" / "payload";
+    fs::create_directory_symlink(outside, linked_dir);
+    fs::create_directory(linked_file.parent_path());
+    fs::create_symlink(outside / "payload", linked_file);
+#endif
+    auto bag = NativeBagProjectFs::openSession(slot, false);
+    REQUIRE(bag);
+    for (const auto &dir : {unrelated, mixed, outside}) {
+        REQUIRE(asString(nodehammer::detail::file_io::readFile(dir / "payload")) == "keep");
+    }
+    REQUIRE(fs::exists(mixed / "extra"));
+#if !defined(_WIN32)
+    REQUIRE(fs::is_symlink(linked_dir));
+    REQUIRE(fs::is_symlink(linked_file));
+#endif
 }

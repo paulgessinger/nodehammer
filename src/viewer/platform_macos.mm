@@ -28,6 +28,40 @@ void macPushMagnification(Platform::Impl &impl, NSMagnificationGestureRecognizer
                           CGFloat &last_magnification);
 } // namespace nodehammer::viewer::platform
 
+// The pinned Sokol implementation declares this delegate privately in
+// sokol_app.h. Extend only that class and leave its launch and cleanup intact.
+@interface _sapp_macos_app_delegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation _sapp_macos_app_delegate (NodehammerQuit)
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    if (!sapp_isvalid()) {
+        return NSTerminateNow;
+    }
+
+    // Dock Quit and terminate: bypass window close. Ask Sokol's normal veto
+    // point directly so we don't recursively close the last window here.
+    // It emits QUIT_REQUESTED unless the viewer already approved the quit.
+    NSWindow *window = (__bridge NSWindow *)sapp_macos_get_window();
+    id<NSWindowDelegate> delegate = [window delegate];
+    if (![delegate respondsToSelector:@selector(windowShouldClose:)] ||
+        [delegate windowShouldClose:window]) {
+        return NSTerminateNow;
+    }
+
+    // The prompt needs the frame loop. A later Save or Discard calls
+    // sapp_quit(), which closes the window and allows termination to proceed.
+    [sender unhide:nil];
+    if ([window isMiniaturized]) {
+        [window deminiaturize:nil];
+    }
+    [window makeKeyAndOrderFront:nil];
+    return NSTerminateCancel;
+}
+
+@end
+
 @interface NodehammerMacWindowBridge : NSObject {
   @public
     nodehammer::viewer::platform::Platform::Impl *impl;
@@ -576,8 +610,7 @@ void Platform::downloadArchive(const std::string &, std::span<const std::byte>) 
 // Web application-mode IDB persistence has no native equivalent, so these are
 // no-ops (native modes persist through their own on-disk backing).
 void Platform::loadProjectBlob() {}
-void Platform::saveProjectBlob(std::span<const std::byte>) {}
-void Platform::clearProjectBlob() {}
+void Platform::saveProjectBlob(std::span<const std::byte>, std::uint32_t) {}
 
 // Publish-package assembles the web runtime; native publish (copying a staged
 // runtime) is not wired yet (§6.6), so this is a no-op.

@@ -47,6 +47,18 @@ bool isProjectArchivePath(const std::filesystem::path &p) {
 
 std::unique_ptr<ProjectFs> makeEmptyBag() { return std::make_unique<NativeBagProjectFs>(); }
 
+std::filesystem::path nativeRecoverySlot() {
+    try {
+        const std::filesystem::path home{sago::getDataHome()};
+        if (home.is_absolute()) {
+            return home / "nodehammer" / "loose-files";
+        }
+    } catch (const std::exception &e) {
+        std::println(stderr, "viewer: no project recovery directory: {}", e.what());
+    }
+    return {};
+}
+
 void NativePickerState::openFilePicker() { pending_file_picker_ = true; }
 void NativePickerState::openEventPicker(std::uint32_t request_id) {
     pending_event_picker_ = request_id;
@@ -139,18 +151,29 @@ void NativePickerState::runArchivePickerModal(App &app) {
     app.setProject(std::make_unique<ArchiveProjectFs>(std::filesystem::path{picked.get()}));
 }
 
-void NativePickerState::runSaveArchivePickerModal(App &app) {
+void NativePickerState::runSaveArchivePickerModal(App &app) try {
     NFD::Guard nfd;
-    NFD::UniquePath picked;
+    NFD::UniquePathU8 picked;
     nfdu8filteritem_t filters[] = {{"Nodehammer project", "nhproj"}};
-    if (NFD::SaveDialog(picked, filters, 1, nullptr, "project.nhproj") != NFD_OKAY) {
+    const auto result = NFD::SaveDialog(picked, filters, 1, nullptr, "project.nhproj");
+    if (result != NFD_OKAY) {
+        const auto *error = result == NFD_ERROR ? NFD::GetError() : nullptr;
+        app.saveActiveArchiveTo({}, error ? error : "");
         return;
     }
-    std::filesystem::path path{picked.get()};
+    const std::string_view selected{picked.get()};
+    std::filesystem::path path{std::u8string(selected.begin(), selected.end())};
     if (!isProjectArchivePath(path)) {
         path += ".nhproj";
+        // The picker only confirmed overwriting the literal selection.
+        if (std::filesystem::exists(path)) {
+            app.saveActiveArchiveTo({}, "Select the existing .nhproj file to replace it.");
+            return;
+        }
     }
     app.saveActiveArchiveTo(path);
+} catch (const std::exception &error) {
+    app.saveActiveArchiveTo({}, error.what());
 }
 
 #else // NH_VIEWER_NATIVE_DIALOG
@@ -178,9 +201,8 @@ void NativePickerState::runArchivePickerModal(App &) {
                          "drag a .nhproj archive onto the window instead.");
 }
 
-void NativePickerState::runSaveArchivePickerModal(App &) {
-    std::println(stderr, "viewer: built without a native file dialog; "
-                         "cannot pick a save path for the archive.");
+void NativePickerState::runSaveArchivePickerModal(App &app) {
+    app.saveActiveArchiveTo({}, "This build has no native save dialog.");
 }
 
 #endif // NH_VIEWER_NATIVE_DIALOG

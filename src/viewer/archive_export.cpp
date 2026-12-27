@@ -9,6 +9,7 @@
 #include <deque>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -19,6 +20,9 @@
 #ifndef __EMSCRIPTEN__
 #include <detail/file_io.hpp>
 
+#include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <exception>
 #include <system_error>
@@ -157,7 +161,30 @@ void collectClosure(const ProjectFs &fs, ZipWorkingSet &ws, std::string_view con
     }
 }
 
+void stampRoots(ZipWorkingSet &ws, std::string_view config_key, std::string_view geometry_key) {
+    if (!config_key.empty() && !geometry_key.empty()) {
+        const auto toml = serializeProjectManifest(
+            ProjectManifest{std::string{config_key}, std::string{geometry_key}});
+        const auto *bytes = reinterpret_cast<const std::byte *>(toml.data());
+        ws.writeEntry(kProjectManifestKey, std::vector<std::byte>(bytes, bytes + toml.size()));
+    }
+}
+
 } // namespace
+
+ZipWorkingSet buildLooseArchive(const ProjectFs &bag, std::string_view config_key,
+                                std::string_view geometry_key) {
+    auto ws = ZipWorkingSet::create();
+    for (const auto &file : bag.progress()) {
+        if (!takeInto(bag, ws, file.url, nullptr)) {
+            throw std::runtime_error("could not read " + file.url);
+        }
+    }
+    if (!ws.contains(kProjectManifestKey)) {
+        stampRoots(ws, config_key, geometry_key);
+    }
+    return ws;
+}
 
 ZipWorkingSet buildArchiveWorkingSet(const ProjectFs &fs, std::string_view config_key,
                                      std::string_view geometry_key,
@@ -177,53 +204,61 @@ ZipWorkingSet buildArchiveWorkingSet(const ProjectFs &fs, std::string_view confi
     //
     // Written last so that on a complete backend it supersedes any manifest the
     // listing walk copied in: the roots being exported are the current ones.
-    if (!config_key.empty() && !geometry_key.empty()) {
-        const auto toml = serializeProjectManifest(
-            ProjectManifest{std::string{config_key}, std::string{geometry_key}});
-        const auto *bytes = reinterpret_cast<const std::byte *>(toml.data());
-        ws.writeEntry("nodehammer.toml", std::vector<std::byte>(bytes, bytes + toml.size()));
-    }
+    stampRoots(ws, config_key, geometry_key);
     return ws;
 }
 
 #ifndef __EMSCRIPTEN__
 
 bool writeBytesAtomic(const std::filesystem::path &target, std::span<const std::byte> bytes,
-                      std::string &err) {
-    std::filesystem::path tmp = target;
-    tmp += ".nhtmp";
-
-    try {
-        detail::file_io::writeFile(tmp, bytes);
-    } catch (const std::exception &e) {
-        err = e.what();
+                      std::string &err, const std::filesystem::path &staging_dir) {
+    namespace fs = std::filesystem;
+    const auto parent = target.has_parent_path() ? target.parent_path() : fs::path{"."};
+    const auto &staging = staging_dir.empty() ? parent : staging_dir;
+    // Own the temporary name exclusively. A fixed sibling like "a.nhtmp" could
+    // itself be a user file or belong to an overlapping save.
+    static std::atomic_uint64_t sequence{0};
+    const auto unique =
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+        std::to_string(sequence++);
+    const auto scratch = staging / (".nodehammer-save-" + unique);
+    std::error_code ec;
+    if (!fs::create_directory(scratch, ec)) {
+        err = ec ? ec.message() : "temporary save directory already exists";
         return false;
     }
-
+    const auto tmp = scratch / "payload";
+    try {
+        detail::file_io::writeFile(tmp, bytes);
 #if !defined(_WIN32)
-    if (int fd = ::open(tmp.c_str(), O_RDONLY); fd >= 0) {
-        ::fsync(fd);
-        ::close(fd);
-    }
-#endif
-
-    std::error_code ec;
-    std::filesystem::rename(tmp, target, ec);
-    if (ec) {
-        // Windows rename fails if the target exists; retry after removing it.
-        std::error_code rm_ec;
-        std::filesystem::remove(target, rm_ec);
-        std::filesystem::rename(tmp, target, ec);
-        if (ec) {
-            std::error_code cleanup_ec;
-            std::filesystem::remove(tmp, cleanup_ec);
-            err = ec.message();
-            return false;
+        const int fd = ::open(tmp.c_str(), O_RDONLY);
+        if (fd < 0 || ::fsync(fd) != 0) {
+            ec = std::error_code(errno, std::generic_category());
         }
+        if (fd >= 0) {
+            ::close(fd);
+        }
+#endif
+        if (!ec) {
+            // rename replaces a regular file. Never unlink the destination to
+            // work around an error: that would destroy the last good copy.
+            fs::rename(tmp, target, ec);
+        }
+    } catch (const std::exception &e) {
+        err = e.what();
+        fs::remove(tmp, ec);
+        fs::remove(scratch, ec);
+        return false;
     }
-
+    std::error_code ignored;
+    fs::remove(tmp, ignored);
+    fs::remove(scratch, ignored);
+    if (ec) {
+        err = ec.message();
+        return false;
+    }
 #if !defined(_WIN32)
-    if (int dfd = ::open(target.parent_path().c_str(), O_RDONLY); dfd >= 0) {
+    if (int dfd = ::open(parent.c_str(), O_RDONLY); dfd >= 0) {
         ::fsync(dfd);
         ::close(dfd);
     }

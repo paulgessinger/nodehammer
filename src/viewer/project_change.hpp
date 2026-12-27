@@ -1,0 +1,50 @@
+#pragma once
+
+#include <viewer/archive_project_fs.hpp>
+#ifndef __EMSCRIPTEN__
+#include <viewer/bag_project_fs.hpp>
+#include <viewer/native_bag_project_fs.hpp>
+#endif
+
+namespace nodehammer::viewer {
+
+enum class ProjectChange { Close, Replace, Quit };
+enum class SavePrompt { None, Save, SaveAs, Download };
+
+/// Closing and replacing both retire the active working set. A normal quit
+/// keeps recoverable loose files. A browser unload only flushes IndexedDB.
+inline SavePrompt projectSavePrompt(const ProjectFs &project, ProjectChange change, bool web,
+                                    [[maybe_unused]] std::uint64_t initial_generation = 0) {
+    if (web && change == ProjectChange::Quit) {
+        return SavePrompt::None;
+    }
+    if (const auto *archive = dynamic_cast<const ArchiveProjectFs *>(&project)) {
+        // Restoring an IDB blob opens a clean ZIP, even if it is the user's
+        // only copy. A dirty deletion of the last entry also needs a prompt.
+        const bool restored = web && archive->provenance() == ArchiveProjectFs::Provenance::Empty &&
+                              !archive->list().empty();
+        if (!archive->dirty() && !restored) {
+            return SavePrompt::None;
+        }
+        if (web) {
+            return SavePrompt::Download;
+        }
+        return archive->isBound() ? SavePrompt::Save : SavePrompt::SaveAs;
+    }
+#ifndef __EMSCRIPTEN__
+    // The CLI can seed an in-memory bag with explicit input files. Only
+    // additions since that install belong to this interactive session.
+    if (dynamic_cast<const BagProjectFs *>(&project) &&
+        project.generation() != initial_generation) {
+        return SavePrompt::SaveAs;
+    }
+    if (const auto *bag = dynamic_cast<const NativeBagProjectFs *>(&project)) {
+        if (!bag->progress().empty() && (change != ProjectChange::Quit || !bag->persistent())) {
+            return SavePrompt::SaveAs;
+        }
+    }
+#endif
+    return SavePrompt::None;
+}
+
+} // namespace nodehammer::viewer

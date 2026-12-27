@@ -1,5 +1,6 @@
 #include <viewer/app_state.hpp>
 #include <viewer/lighting.hpp>
+#include <viewer/web_project_persistence.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -8,6 +9,55 @@
 #include <string_view>
 
 using namespace nodehammer::viewer;
+
+TEST_CASE("A delayed or failed browser restore protects the previous project") {
+    using namespace std::chrono_literals;
+    WebProjectPersistence state;
+    const auto now = WebProjectPersistence::Clock::now();
+    state.beginRestore(1);
+    CHECK_FALSE(state.unsaved(1));
+    CHECK_FALSE(state.due(2, now));
+    CHECK_FALSE(state.due(2, now + 5s));
+    CHECK(state.beginWrite(2) == 0);
+    SECTION("A miss lets a new edit save after the debounce") {
+        state.finishRestore(true);
+        CHECK_FALSE(state.due(2, now + 1s));
+        CHECK(state.due(2, now + 2s));
+    }
+    SECTION("A skipped restore remains protected across a project swap") {
+        state.finishRestore(false);
+        state.reset();
+        CHECK(state.unsaved(1));
+        CHECK(state.beginWrite(1) == 0);
+    }
+}
+
+TEST_CASE("Browser autosave waits for a successful commit of the current project") {
+    using namespace std::chrono_literals;
+    WebProjectPersistence state;
+    const auto now = WebProjectPersistence::Clock::now();
+    const auto first = state.beginWrite(3);
+    REQUIRE(first != 0);
+    CHECK(state.unsaved(3));
+    CHECK(state.beginWrite(3) == 0);
+    CHECK(state.complete(first, false));
+    CHECK(state.unsaved(3));
+    CHECK_FALSE(state.due(3, now + 5s)); // avoid a quota-error loop
+    const auto retry = state.beginWrite(3);
+    REQUIRE(retry != 0);
+    CHECK_FALSE(state.due(4, now));
+    CHECK(state.complete(retry, true));
+    CHECK_FALSE(state.unsaved(3));
+    CHECK(state.due(4, now + 2s));
+    const auto late = state.beginWrite(4);
+    state.reset();
+    const auto replacement = state.beginWrite(4);
+    REQUIRE(replacement != 0);
+    CHECK_FALSE(state.complete(late, true));
+    CHECK(state.unsaved(4));
+    CHECK(state.complete(replacement, true));
+    CHECK_FALSE(state.unsaved(4));
+}
 
 TEST_CASE("published archives keep independent viewer settings on a shared origin") {
     const std::string cld = "https://example.org/cld/scene.nhproj?token=private";

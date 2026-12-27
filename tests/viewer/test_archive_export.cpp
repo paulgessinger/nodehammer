@@ -3,6 +3,7 @@
 #include <detail/file_io.hpp>
 #include <viewer/archive_project_fs.hpp>
 #include <viewer/filesystem_project_fs.hpp>
+#include <viewer/project_change.hpp>
 #include <viewer/project_manifest.hpp>
 #include <viewer/zip_working_set.hpp>
 
@@ -238,4 +239,69 @@ TEST_CASE("buildArchiveWorkingSet refreshes a stale manifest on a complete backe
     REQUIRE(parsed.has_value());
     REQUIRE(parsed->config_key == "scene.toml");
     REQUIRE(parsed->geometry_key == "scene.nhb.zst");
+}
+
+TEST_CASE("Archive save prompts guard dirty working sets and failed writes",
+          "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    TempDir dir{"save_prompt"};
+    ArchiveProjectFs project{ZipWorkingSet::create(), ArchiveProjectFs::Provenance::Empty};
+    REQUIRE(projectSavePrompt(project, ProjectChange::Close, true) == SavePrompt::None);
+    project.addBytes("config.toml", asBytes("a = 1"));
+    REQUIRE(projectSavePrompt(project, ProjectChange::Close, false) == SavePrompt::SaveAs);
+    REQUIRE(projectSavePrompt(project, ProjectChange::Replace, true) == SavePrompt::Download);
+    REQUIRE(projectSavePrompt(project, ProjectChange::Quit, true) == SavePrompt::None);
+    const auto original = project.serialize();
+    ArchiveProjectFs restored{ZipWorkingSet::openFromBytes(original),
+                              ArchiveProjectFs::Provenance::Empty};
+    REQUIRE_FALSE(restored.dirty());
+    REQUIRE(projectSavePrompt(restored, ProjectChange::Close, true) == SavePrompt::Download);
+    REQUIRE(projectSavePrompt(project, ProjectChange::Close, true) == SavePrompt::Download);
+
+    const auto archive = dir.root / "project.nhproj";
+    REQUIRE(project.saveTo(archive));
+    ArchiveProjectFs bound{archive};
+    REQUIRE(projectSavePrompt(bound, ProjectChange::Replace, false) == SavePrompt::None);
+    bound.removeKey("config.toml");
+    REQUIRE(bound.list().empty());
+    for (auto action : {ProjectChange::Close, ProjectChange::Replace, ProjectChange::Quit}) {
+        REQUIRE(projectSavePrompt(bound, action, false) == SavePrompt::Save);
+    }
+    const auto blocked = dir.root / "directory.nhproj";
+    std::filesystem::create_directory(blocked);
+    REQUIRE_FALSE(bound.saveTo(blocked));
+    REQUIRE(std::filesystem::is_directory(blocked));
+    REQUIRE(bound.dirty());
+    REQUIRE(bound.path() == archive);
+    REQUIRE(nodehammer::detail::file_io::readFile(archive) == original);
+    REQUIRE(bound.save());
+    REQUIRE(projectSavePrompt(bound, ProjectChange::Quit, false) == SavePrompt::None);
+}
+
+TEST_CASE("Atomic saves preserve an existing sibling and failed-save destinations",
+          "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    TempDir dir{"safe_rename"};
+    dir.write("scene.toml", "original");
+    dir.write("scene.toml.nhtmp", "sibling");
+    std::string err;
+    const auto path = dir.root / "scene.toml";
+    REQUIRE(writeBytesAtomic(path, asBytes("updated"), err));
+    REQUIRE(asString(nodehammer::detail::file_io::readFile(path)) == "updated");
+    REQUIRE(asString(nodehammer::detail::file_io::readFile(dir.root / "scene.toml.nhtmp")) ==
+            "sibling");
+    REQUIRE_FALSE(writeBytesAtomic(path, asBytes("cannot stage"), err, dir.root / "missing"));
+    REQUIRE_FALSE(err.empty());
+    REQUIRE(asString(nodehammer::detail::file_io::readFile(path)) == "updated");
+}
+
+TEST_CASE("The CLI's initial loose inputs are clean until another file is added",
+          "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    BagProjectFs bag;
+    bag.addBytes("config.toml", asBytes("a = 1"));
+    const auto initial = bag.generation();
+    REQUIRE(projectSavePrompt(bag, ProjectChange::Quit, false, initial) == SavePrompt::None);
+    bag.addBytes("extra.toml", asBytes("b = 2"));
+    REQUIRE(projectSavePrompt(bag, ProjectChange::Quit, false, initial) == SavePrompt::SaveAs);
 }

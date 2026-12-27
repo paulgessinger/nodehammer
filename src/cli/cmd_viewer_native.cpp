@@ -430,7 +430,9 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
 
             // An event-only session has no implicit detector project.
             cfg->live_events = eventPort->count() != 0;
-            if (projectPath.empty() && inputPath.empty() && !hasEvents && !cfg->live_events) {
+            const bool implicitProject =
+                projectPath.empty() && inputPath.empty() && !hasEvents && !cfg->live_events;
+            if (implicitProject) {
                 std::error_code cwd_ec;
                 const auto cwd = std::filesystem::current_path(cwd_ec);
                 if (cwd_ec) {
@@ -454,6 +456,11 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
                              eventServer.port());
             }
             nodehammer::viewer::App::Handle application(std::move(windowConfig));
+            if (implicitProject && configPath.empty() && mode == NativeMode::Open &&
+                application->restoreNativeProject()) {
+                runViewer(application);
+                return;
+            }
             if (cfg->event_demo) {
                 application->setEvents(nodehammer::viewer::demoEvents());
             } else if (*win.eventFileOpt) {

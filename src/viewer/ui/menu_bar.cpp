@@ -54,7 +54,7 @@ void renderMenuBar(UiState &state, const ViewerUiContext &ctx, const UiActions &
                 actions.publish_package();
             }
         }
-        if (ctx.has_detector && ImGui::MenuItem("Close project") && actions.close_project) {
+        if (ctx.can_close_project && ImGui::MenuItem("Close project") && actions.close_project) {
             actions.close_project();
         }
         ImGui::Separator();

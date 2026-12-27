@@ -35,6 +35,7 @@
 #include "ui/notifications.hpp"
 #include "ui/perf_history.hpp"
 #include "ui/viewer_ui.hpp"
+#include "web_project_persistence.hpp"
 #ifdef __EMSCRIPTEN__
 #include "web_touch_input.hpp"
 #endif
@@ -44,6 +45,7 @@
 #include <viewer/backend_caps.hpp>
 #include <viewer/platform.hpp>
 #include <viewer/png_export.hpp>
+#include <viewer/project_change.hpp>
 #include <viewer/project_manifest.hpp>
 #include <viewer/render_quality.hpp>
 
@@ -105,6 +107,8 @@ struct RetainedModal {
     std::string cancel_label{"Cancel"};
     bool show_cancel{false};
     bool opened{false};
+    std::string save_label;
+    std::function<void()> on_save;
     std::function<void()> on_confirm;
     std::function<void()> on_cancel;
 };
@@ -193,6 +197,18 @@ struct App::Impl {
     std::shared_ptr<const ir::render::Scene> scene;
     std::shared_ptr<const ir::render::Scene> cut_scene;
     std::unique_ptr<ProjectFs> project_;
+    std::uint64_t initial_generation_{0};
+    struct PendingChange {
+        ProjectChange action;
+        std::unique_ptr<ProjectFs> replacement;
+        bool locked;
+    };
+    std::optional<PendingChange> pending_change_;
+#ifndef __EMSCRIPTEN__
+    std::filesystem::path recovery_slot_;
+    // Keep recovery and the lock through promotion to an unbound archive.
+    std::unique_ptr<ProjectFs> promoted_bag_;
+#endif
     /// Platform impl: native vs web. Constructed by App's ctor body
     /// after this Impl is in place, so the impl can hold a back-pointer
     /// to the live App. State that would otherwise live in file-static
@@ -202,12 +218,7 @@ struct App::Impl {
     platform::PlatformWindowState platform_window_state;
     std::vector<platform::PlatformGestureEvent> platform_gesture_events;
 
-    // Web application-mode IDB persistence: debounce a working-set flush keyed on
-    // the project generation. `flushed_gen == seen_gen` means IDB is up to date.
-    std::uint64_t persist_seen_gen_{0};
-    std::uint64_t persist_flushed_gen_{0};
-    std::chrono::steady_clock::time_point persist_dirty_at_{};
-    bool persist_pending_{false};
+    WebProjectPersistence web_persistence_;
 
     // Web viewer mode: a sidecar-driven, content-locked presentation. Ingestion is
     // ignored while locked (edits go through Save-as-archive → open in app mode).
@@ -585,7 +596,11 @@ struct App::Impl {
     void openArchiveFromBytes(std::span<const std::byte> bytes);
     void openArchiveRemote(std::span<const std::byte> bytes, bool locked);
     void reportArchiveError(std::string message);
-    void installArchiveProject(std::unique_ptr<ProjectFs> proj, bool locked);
+    void requestProjectChange(ProjectChange action, std::unique_ptr<ProjectFs> next = {},
+                              bool locked = false);
+    void finishProjectChange();
+    void closeProject();
+    void installProject(std::unique_ptr<ProjectFs> proj, bool locked);
     void applyProjectManifest();
     /// Apply the archive manifest's preconfig, then (web app mode) override with
     /// the user's persisted double-click root selection for keys that still
@@ -609,7 +624,8 @@ struct App::Impl {
     [[nodiscard]] bool webAppModeProject() const;
     void tickWebProjectPersistence();
     void flushWebProjectPersistence();
-    void onProjectBlobLoaded(std::span<const std::byte> bytes);
+    void onProjectBlobLoaded(std::span<const std::byte> bytes, bool success);
+    void onProjectBlobSaved(std::uint32_t request, bool success);
     void restoreWebProjectFromIdb();
     void saveActiveArchiveTo(const std::filesystem::path &path);
     void enqueueModal(RetainedModal modal);
@@ -734,9 +750,8 @@ std::string App::Impl::currentViewerConfigStateToml() const {
     state.url_sync_continuous = ui_state.url_sync_continuous;
     state.url_sync_camera = ui_state.url_sync_camera;
     state.url_sync_view = ui_state.url_sync_view;
-    // Persist the active build-root selection only in web app mode: it is a
-    // property of the persisted IDB project, not of a native/filesystem session
-    // whose keys are re-derived per launch.
+    // The browser stores selection alongside its IDB project. Native loose
+    // projects store the same keys in their own recovery directory.
     if (webAppModeProject()) {
         state.root_config_key = build_controller_.rootConfigKey();
         state.root_geometry_key = build_controller_.rootGeometryKey();
@@ -794,6 +809,12 @@ void App::Impl::savePersistentState(bool force) {
         return;
     }
 
+#ifndef __EMSCRIPTEN__
+    if (auto *bag = dynamic_cast<NativeBagProjectFs *>(project_.get())) {
+        bag->rememberRoots(
+            {build_controller_.rootConfigKey(), build_controller_.rootGeometryKey()});
+    }
+#endif
     persistViewerConfigState(force);
 
     // Bench and headless screenshot modes intentionally override quality/view
@@ -1492,9 +1513,17 @@ void App::Impl::onEvent(const sapp_event *ev) {
         fps_window_start = last_time;
         frame_count = 0;
     } else if (ev->type == SAPP_EVENTTYPE_QUIT_REQUESTED) {
+        if (cfg.presentation != PresentationMode::Surface &&
+            (pending_change_ || projectSavePrompt(*project_, ProjectChange::Quit, platform::kIsWeb,
+                                                  initial_generation_) != SavePrompt::None)) {
+            sapp_cancel_quit();
+            requestProjectChange(ProjectChange::Quit);
+            return;
+        }
         savePersistentState(true);
         quit = true;
-    } else if (ev->type == SAPP_EVENTTYPE_FILES_DROPPED) {
+    } else if (ev->type == SAPP_EVENTTYPE_FILES_DROPPED &&
+               cfg.presentation != PresentationMode::Surface) {
         // Platform code pushes the dropped files into the App's existing
         // project (synchronously on native, via per-file fetch callbacks
         // on web). Lives in platform-specific code.
@@ -2952,6 +2981,10 @@ void App::Impl::tickCameraTransition() {
 
 void App::Impl::addProjectPath(const std::filesystem::path &path) {
     using enum ProjectDropDecision::Kind;
+    if (pending_change_) {
+        notifications.warning("Finish the project change, then add the file again.");
+        return;
+    }
     if (path.empty() || project_ == nullptr || viewer_locked_) {
         return; // viewer mode is a locked presentation — no ingestion
     }
@@ -3004,6 +3037,10 @@ bool isNhprojName(std::string_view name) {
 
 void App::Impl::addProjectBytes(const std::string &filename, std::span<const std::byte> bytes) {
     using enum ProjectDropDecision::Kind;
+    if (pending_change_) {
+        notifications.warning("Finish the project change, then add " + filename + " again.");
+        return;
+    }
     if (filename.empty() || project_ == nullptr || viewer_locked_) {
         return; // viewer mode is a locked presentation — no ingestion
     }
@@ -3020,13 +3057,16 @@ void App::Impl::addProjectBytes(const std::string &filename, std::span<const std
     }
 
     if (decision.kind == Confirm) {
-        enqueueProjectDropModal(std::move(decision), [this, filename = filename, bytes = bytes]() {
-            if (project_ == nullptr) {
-                return;
-            }
-            project_->addBytes(filename, std::span<const std::byte>{bytes.data(), bytes.size()});
-            build_controller_.clearError();
-        });
+        enqueueProjectDropModal(
+            std::move(decision),
+            [this, filename, bytes = std::vector<std::byte>(bytes.begin(), bytes.end())]() {
+                if (project_ == nullptr) {
+                    return;
+                }
+                project_->addBytes(filename,
+                                   std::span<const std::byte>{bytes.data(), bytes.size()});
+                build_controller_.clearError();
+            });
     } else {
         enqueueProjectDropModal(std::move(decision), {});
     }
@@ -3034,7 +3074,7 @@ void App::Impl::addProjectBytes(const std::string &filename, std::span<const std
 
 void App::Impl::removeProjectKey(const std::string &key) {
     using enum ProjectDropDecision::Kind;
-    if (key.empty() || project_ == nullptr || viewer_locked_) {
+    if (key.empty() || project_ == nullptr || viewer_locked_ || pending_change_) {
         return; // viewer mode is a locked presentation — no edits
     }
     auto decision = project_->planRemove(key);
@@ -3067,7 +3107,7 @@ void App::Impl::removeProjectKey(const std::string &key) {
 
 void App::Impl::moveProjectKey(const std::string &from_key, const std::string &dest_dir_key) {
     using enum ProjectDropDecision::Kind;
-    if (from_key.empty() || project_ == nullptr || viewer_locked_) {
+    if (from_key.empty() || project_ == nullptr || viewer_locked_ || pending_change_) {
         return; // viewer mode is a locked presentation — no edits
     }
     const std::string basename = std::filesystem::path{from_key}.filename().string();
@@ -3108,20 +3148,154 @@ void App::Impl::moveProjectKey(const std::string &from_key, const std::string &d
     }
 }
 
-void App::Impl::installArchiveProject(std::unique_ptr<ProjectFs> proj, bool locked) {
-    // Install like setProject: swap the backend, re-point the log sink, clear the
-    // stale root keys, and drop any pending modals. Then honor the archive's
-    // project manifest (which may re-seed the root keys) and set the viewer lock.
+void App::Impl::requestProjectChange(ProjectChange action, std::unique_ptr<ProjectFs> next,
+                                     bool locked) {
+    if (pending_change_) {
+        if (action == ProjectChange::Replace) {
+            notifications.warning("Finish the project change, then open the project again.");
+        }
+        return;
+    }
+    if (action == ProjectChange::Replace &&
+        (!next || (initialized && next->status() == ProjectFsStatus::Error))) {
+        notifications.error("Could not open project. The current project is unchanged.");
+        return;
+    }
+    // Host-controlled surfaces have no dialog layer and accept no file drops.
+    const auto prompt =
+        cfg.presentation == PresentationMode::Surface
+            ? SavePrompt::None
+            : projectSavePrompt(*project_, action, platform::kIsWeb, initial_generation_);
+    pending_change_.emplace(PendingChange{action, std::move(next), locked});
+    if (prompt == SavePrompt::None) {
+        finishProjectChange();
+        return;
+    }
+
+    RetainedModal modal;
+    switch (action) {
+    case ProjectChange::Close:
+        modal.title = "Close project?";
+        break;
+    case ProjectChange::Replace:
+        modal.title = "Replace current project?";
+        break;
+    case ProjectChange::Quit:
+        modal.title = "Quit Nodehammer?";
+        break;
+    }
+    modal.message = "Save your changes before continuing?";
+    modal.confirm_label = "Discard";
+    modal.show_cancel = true;
+    modal.on_confirm = [this]() { finishProjectChange(); };
+    modal.on_cancel = [this]() { pending_change_.reset(); };
+    if (prompt == SavePrompt::Download) {
+        modal.message = "Download a copy before discarding this project. Check that the download "
+                        "finished, then choose Discard to continue.";
+        modal.save_label = "Download archive...";
+        modal.on_save = [this]() {
+            try {
+                const auto &archive = static_cast<const ArchiveProjectFs &>(*project_);
+                platform_->downloadArchive("project.nhproj", archive.serialize());
+            } catch (const std::exception &error) {
+                notifications.error(std::format("Could not download archive: {}", error.what()));
+            }
+        };
+    } else if (prompt == SavePrompt::Save) {
+        modal.save_label = "Save";
+        modal.on_save = [this]() {
+            const auto &archive = static_cast<const ArchiveProjectFs &>(*project_);
+            saveActiveArchiveTo(archive.path());
+        };
+    } else {
+        modal.save_label = "Save archive as...";
+        modal.on_save = [this]() { platform_->saveArchivePicker(); };
+    }
+    enqueueModal(std::move(modal));
+}
+
+void App::Impl::finishProjectChange() {
+    if (!pending_change_) {
+        return;
+    }
+    auto change = std::move(*pending_change_);
+    pending_change_.reset();
+#ifndef __EMSCRIPTEN__
+    auto *bag =
+        dynamic_cast<NativeBagProjectFs *>(promoted_bag_ ? promoted_bag_.get() : project_.get());
+    if (bag && !bag->discardSession()) {
+        notifications.error("Could not clear the recovery session. The project is still open.");
+        return;
+    }
+    promoted_bag_.reset();
+#endif
+    switch (change.action) {
+    case ProjectChange::Close:
+        closeProject();
+        break;
+    case ProjectChange::Replace:
+        installProject(std::move(change.replacement), change.locked);
+        break;
+    case ProjectChange::Quit:
+        savePersistentState(true);
+        quit = true;
+        sapp_quit();
+        break;
+    }
+}
+
+void App::Impl::closeProject() {
+    scene_uploaded = false;
+    clearEvents();
+    resetGeometry();
+    scene_renderer.clearScene();
+    cut_renderer.clearScene();
+    scene.reset();
+    cut_scene.reset();
+    // Web application mode: closing clears the persisted IDB slot so the empty
+    // project doesn't get restored on the next reload.
+    const bool clear_slot = webAppModeProject() && web_persistence_.writable();
+    project_.reset(); // release any old recovery lock before opening a fresh slot
+#ifndef __EMSCRIPTEN__
+    if (!recovery_slot_.empty()) {
+        project_ = NativeBagProjectFs::openSession(recovery_slot_, /*restore=*/false);
+    }
+    if (!project_) {
+        notifications.warning("Loose files are temporary. Save an archive before quitting.");
+    }
+#endif
+    if (!project_) {
+        project_ = platform::makeEmptyBag();
+    }
+    web_root_keys_applied_ = true;
+    initial_generation_ = project_->generation();
+    quality.background_override = startup_overrides.background;
+    project_->setLogSink(&notifications);
+    web_persistence_.reset(clear_slot ? 0 : initial_generation_);
+    if (clear_slot) {
+        flushWebProjectPersistence();
+    }
+    // Drops the pristine cache, root keys, session keys, the pending-cut
+    // flag, and the persistent error in one shot.
+    build_controller_.reset();
+    active_modals.clear();
+    cut_uploaded = false;
+    camera_framed = false;
+    scene_presented_ = false;
+    scene_radius = 0.f;
+    notifications.info("Project closed");
+}
+
+void App::Impl::installProject(std::unique_ptr<ProjectFs> proj, bool locked) {
     project_ = std::move(proj);
+    initial_generation_ = project_->generation();
     project_->setLogSink(&notifications);
     build_controller_.setRootKeys({}, {});
     active_modals.clear();
     viewer_locked_ = locked;
     archive_fetch_pending = false;
     // Reset IDB persistence bookkeeping; the debounce re-evaluates from the new set.
-    persist_seen_gen_ = 0;
-    persist_flushed_gen_ = 0;
-    persist_pending_ = false;
+    web_persistence_.reset();
     // An explicit open (or viewer-mode install) is a distinct project: honor its
     // own manifest and suppress the persisted-selection safety net so a previous
     // session's choice isn't imposed on it.
@@ -3205,8 +3379,7 @@ void App::Impl::openArchiveFromBytes(std::span<const std::byte> bytes) {
         notifications.error(std::string{"Failed to open archive: "} + e.what());
         return;
     }
-    installArchiveProject(std::move(proj), /*locked=*/false);
-    notifications.info("Opened archive");
+    requestProjectChange(ProjectChange::Replace, std::move(proj));
 }
 
 void App::Impl::openArchiveRemote(std::span<const std::byte> bytes, bool locked) {
@@ -3219,7 +3392,9 @@ void App::Impl::openArchiveRemote(std::span<const std::byte> bytes, bool locked)
         reportArchiveError(std::string{"Failed to load viewer project: "} + e.what());
         return;
     }
-    installArchiveProject(std::move(proj), locked);
+    // The download is complete even if the user cancels the replacement.
+    archive_fetch_pending = false;
+    requestProjectChange(ProjectChange::Replace, std::move(proj), locked);
 }
 
 void App::Impl::reportArchiveError(std::string message) {
@@ -3287,14 +3462,7 @@ void App::Impl::tickWebProjectPersistence() {
     if (!web_root_keys_applied_ && project_ != nullptr && !project_->list("").empty()) {
         applyPersistedRootKeyOverride();
     }
-    const auto gen = project_->generation();
-    if (gen != persist_seen_gen_) {
-        persist_seen_gen_ = gen;
-        persist_dirty_at_ = std::chrono::steady_clock::now();
-        persist_pending_ = gen != persist_flushed_gen_;
-    }
-    if (persist_pending_ &&
-        std::chrono::steady_clock::now() - persist_dirty_at_ > std::chrono::milliseconds(1500)) {
+    if (web_persistence_.due(project_->generation(), WebProjectPersistence::Clock::now())) {
         flushWebProjectPersistence();
     }
 }
@@ -3303,27 +3471,47 @@ void App::Impl::flushWebProjectPersistence() {
     if (!webAppModeProject()) {
         return;
     }
-    const auto gen = project_->generation();
-    if (gen == persist_flushed_gen_) {
-        return; // IDB already matches the working set
+    const auto request = web_persistence_.beginWrite(project_->generation());
+    if (!request) {
+        return;
     }
-    auto *ar = static_cast<ArchiveProjectFs *>(project_.get());
-    const auto blob = ar->serialize();
-    platform_->saveProjectBlob(blob);
-    persist_flushed_gen_ = gen;
-    persist_pending_ = false;
+    try {
+        auto *ar = static_cast<ArchiveProjectFs *>(project_.get());
+        if (ar->provenance() == ArchiveProjectFs::Provenance::Empty && !ar->dirty() &&
+            ar->list().empty()) {
+            platform_->saveProjectBlob({}, request);
+        } else {
+            platform_->saveProjectBlob(ar->serialize(), request);
+        }
+    } catch (const std::exception &) {
+        onProjectBlobSaved(request, false);
+    }
 }
 
-void App::Impl::onProjectBlobLoaded(std::span<const std::byte> bytes) {
+void App::Impl::onProjectBlobSaved(std::uint32_t request, bool success) {
+    if (web_persistence_.complete(request, success) && !success) {
+        notifications.error("Browser storage update failed. Download the project before leaving.");
+    }
+}
+
+void App::Impl::onProjectBlobLoaded(std::span<const std::byte> bytes, bool success) {
+    if (!success) {
+        notifications.error("Could not read browser storage. Autosave paused to protect your "
+                            "previous project. Download changes before leaving.");
+        return;
+    }
     if (bytes.empty()) {
+        web_persistence_.finishRestore(true);
         return; // IDB miss — keep the fresh empty project
     }
     // Only restore if the user hasn't already started working while the async load
     // was in flight: the current project must still be a pristine empty scratch
     // working set (Empty provenance, nothing dropped yet).
     auto *ar = dynamic_cast<ArchiveProjectFs *>(project_.get());
-    if (ar == nullptr || ar->provenance() != ArchiveProjectFs::Provenance::Empty ||
-        !project_->list("").empty()) {
+    if (web_root_keys_applied_ || ar == nullptr || ar->dirty() ||
+        ar->provenance() != ArchiveProjectFs::Provenance::Empty || !project_->list("").empty()) {
+        notifications.warning("A saved project was found after you started working. Autosave "
+                              "paused. Download your changes, then reload to restore it.");
         return;
     }
     std::unique_ptr<ProjectFs> proj;
@@ -3331,7 +3519,8 @@ void App::Impl::onProjectBlobLoaded(std::span<const std::byte> bytes) {
         proj = std::make_unique<ArchiveProjectFs>(ZipWorkingSet::openFromBytes(bytes),
                                                   ArchiveProjectFs::Provenance::Empty);
     } catch (const std::exception &e) {
-        notifications.warning(std::string{"Could not restore saved project: "} + e.what());
+        notifications.warning(std::string{"Autosave paused. Could not restore saved project: "} +
+                              e.what());
         return;
     }
     project_ = std::move(proj);
@@ -3342,9 +3531,8 @@ void App::Impl::onProjectBlobLoaded(std::span<const std::byte> bytes) {
     applyRestoredRootKeys();
     // The restored set already matches IDB, so seed the flushed generation so the
     // debounce doesn't immediately re-write identical bytes.
-    persist_seen_gen_ = project_->generation();
-    persist_flushed_gen_ = persist_seen_gen_;
-    persist_pending_ = false;
+    web_persistence_.reset(project_->generation());
+    web_persistence_.finishRestore(true);
     notifications.info("Restored your saved project");
 }
 
@@ -3367,6 +3555,9 @@ void App::Impl::restoreWebProjectFromIdb() {
     // load: onProjectBlobLoaded applies it, and it can fire before onInit runs
     // loadViewerConfigState. Without this the override would see an empty stash,
     // apply nothing, and latch out the real keys (blank scene on reload).
+    // A slow or failed read must never let the initial empty project
+    // overwrite the stored one, even if the tab closes during startup.
+    web_persistence_.beginRestore(project_->generation());
     stashPersistedRootKeys();
     platform_->loadProjectBlob();
 }
@@ -3408,8 +3599,8 @@ void App::Impl::finalizePackage() {
     notifications.info("Published package downloaded — unzip onto any static host");
 }
 
-void App::Impl::createArchiveFromScene() {
-    if (!project_) {
+void App::Impl::createArchiveFromScene() try {
+    if (!project_ || pending_change_ || dynamic_cast<ArchiveProjectFs *>(project_.get())) {
         return;
     }
     // Snapshot the root keys before we walk/replace the project: rootConfigKey()
@@ -3418,7 +3609,9 @@ void App::Impl::createArchiveFromScene() {
     const std::string geometry_key = build_controller_.rootGeometryKey();
 
     std::vector<std::string> skipped;
-    auto ws = buildArchiveWorkingSet(*project_, config_key, geometry_key, &skipped);
+    auto ws = project_->name() == "bag"
+                  ? buildLooseArchive(*project_, config_key, geometry_key)
+                  : buildArchiveWorkingSet(*project_, config_key, geometry_key, &skipped);
 
     // The scene can be non-null while the build roots are empty (e.g. after
     // setProject()/setScene() before roots are re-established): the closure walk
@@ -3431,7 +3624,13 @@ void App::Impl::createArchiveFromScene() {
 
     // Swap in a live, unbound archive seeded with the collected content, then
     // re-seed the same root keys so the identical scene rebuilds from the bundle.
-    project_ = std::make_unique<ArchiveProjectFs>(std::move(ws));
+    auto archive = std::make_unique<ArchiveProjectFs>(std::move(ws));
+#ifndef __EMSCRIPTEN__
+    if (auto *bag = dynamic_cast<NativeBagProjectFs *>(project_.get()); bag && bag->persistent()) {
+        promoted_bag_ = std::move(project_);
+    }
+#endif
+    project_ = std::move(archive);
     project_->setLogSink(&notifications);
     active_modals.clear();
     build_controller_.setRootKeys(config_key, geometry_key);
@@ -3441,14 +3640,69 @@ void App::Impl::createArchiveFromScene() {
                               " file(s) could not be read and were omitted");
     }
     notifications.info("Archive bundle created — drop files to add, then Save");
+} catch (const std::exception &error) {
+    notifications.error(std::format("Could not create archive: {}", error.what()));
 }
 
 void App::Impl::saveActiveArchiveTo(const std::filesystem::path &path) {
 #ifndef __EMSCRIPTEN__
-    if (auto *archive = dynamic_cast<ArchiveProjectFs *>(project_.get())) {
-        if (archive->saveTo(path)) {
-            notifications.info("Saved archive to " + path.filename().string());
+    if (path.empty()) {
+        pending_change_.reset(); // picker cancelled or unavailable
+        return;
+    }
+    try {
+        auto *archive = dynamic_cast<ArchiveProjectFs *>(project_.get());
+        auto *bag = dynamic_cast<NativeBagProjectFs *>(promoted_bag_ ? promoted_bag_.get()
+                                                                     : project_.get());
+        if (bag && path.has_parent_path() &&
+            (std::filesystem::equivalent(path.parent_path(), bag->storageDir()) ||
+             (bag->persistent() &&
+              std::filesystem::equivalent(path.parent_path(), bag->storageDir().parent_path())))) {
+            notifications.error("Choose a save location outside the loose project storage.");
+            pending_change_.reset();
+            return;
         }
+        std::optional<ArchiveProjectFs> exported;
+        if (!archive) {
+            // A loose project can be incomplete. Export it without promoting
+            // or changing the active project if the write fails.
+            auto ws = buildLooseArchive(*project_, build_controller_.rootConfigKey(),
+                                        build_controller_.rootGeometryKey());
+            exported.emplace(std::move(ws));
+            exported->setLogSink(&notifications);
+            archive = &*exported;
+        }
+        if (!archive->saveTo(path)) {
+            pending_change_.reset();
+            return;
+        }
+        notifications.info("Saved archive to " + path.filename().string());
+        if (pending_change_) {
+            // The incoming archive was read before we saved. Reopening the
+            // same file must present the saved contents, never its old bytes.
+            auto &next = pending_change_->replacement;
+            auto *incoming = dynamic_cast<ArchiveProjectFs *>(next.get());
+            std::error_code ec;
+            if (incoming && incoming->isBound() &&
+                std::filesystem::equivalent(incoming->path(), path, ec)) {
+                next = std::make_unique<ArchiveProjectFs>(path);
+                if (next->status() == ProjectFsStatus::Error) {
+                    notifications.error("Could not reopen the saved archive");
+                    pending_change_.reset();
+                    return;
+                }
+            }
+            finishProjectChange();
+        } else if (promoted_bag_) {
+            if (static_cast<NativeBagProjectFs &>(*promoted_bag_).discardSession()) {
+                promoted_bag_.reset();
+            } else {
+                notifications.warning("Saved the archive but could not clear loose-file recovery");
+            }
+        }
+    } catch (const std::exception &error) {
+        notifications.error(std::format("Could not save archive: {}", error.what()));
+        pending_change_.reset();
     }
 #else
     (void)path;
@@ -3469,6 +3723,9 @@ void App::Impl::enqueueProjectDropModal(ProjectDropDecision decision,
 }
 
 void App::Impl::enqueueModal(RetainedModal modal) {
+    if (!active_modals.empty()) {
+        active_modals.back().opened = false;
+    }
     modal.id = next_modal_id++;
     active_modals.push_back(std::move(modal));
 }
@@ -3494,6 +3751,21 @@ void App::Impl::renderActiveModal() {
         ImGui::TextWrapped("%s", modal.message.c_str());
         ImGui::Separator();
 
+        if (modal.on_save) {
+            if (ImGui::Button(modal.save_label.c_str())) {
+                // A browser download may be cancelled. Leave the decision
+                // open until the user explicitly discards or cancels.
+                auto save = modal.on_save;
+                if constexpr (!platform::kIsWeb) {
+                    ImGui::CloseCurrentPopup();
+                    active_modals.pop_back();
+                }
+                save();
+                ImGui::EndPopup();
+                return;
+            }
+            ImGui::SameLine();
+        }
         if (ImGui::Button(modal.confirm_label.c_str())) {
             auto on_confirm = std::move(modal.on_confirm);
             ImGui::CloseCurrentPopup();
@@ -3574,7 +3846,8 @@ void App::Impl::onFrame() {
                                   camera_framed && booleanCutStalled(booleanCutStatus());
     // Screenshot exports span several frames and must also bypass idle gates.
     const bool exporting = exporter_.active();
-    const bool keep_loop_awake = exporting || startup_screenshot_pending || present_fallback;
+    const bool keep_loop_awake =
+        exporting || startup_screenshot_pending || present_fallback || pending_change_.has_value();
 
     // Idle gate, with a dynamic cadence based on whether there's
     // anything that wants visible progress. Two cases:
@@ -3798,6 +4071,10 @@ void App::Impl::onFrame() {
         .archive_dirty = archive_dirty,
         .archive_unbound = archive_unbound,
         .can_create_archive = can_create_archive,
+        .can_close_project =
+            !viewer_locked_ &&
+            (scene || !project_->listingIsComplete() || !project_->progress().empty() ||
+             (is_archive_mode && (archive_dirty || !archive_unbound || !project_->list().empty()))),
         .has_scene = content().interactive(),
         .scene_uploaded = displayReady(),
         .build_in_progress = build_controller_.inProgress(),
@@ -3983,35 +4260,7 @@ void App::Impl::onFrame() {
             scene_radius = camera.frameBounds(bmin, bmax, frameMargin(1.2f));
         }
     };
-    ui_actions.close_project = [this]() {
-        scene_uploaded = false;
-        clearEvents();
-        resetGeometry();
-        scene_renderer.clearScene();
-        cut_renderer.clearScene();
-        scene.reset();
-        cut_scene.reset();
-        // Web application mode: closing clears the persisted IDB slot so the empty
-        // project doesn't get restored on the next reload.
-        if (webAppModeProject()) {
-            platform_->clearProjectBlob();
-        }
-        project_ = platform::makeEmptyBag();
-        quality.background_override = startup_overrides.background;
-        project_->setLogSink(&notifications);
-        persist_seen_gen_ = 0;
-        persist_flushed_gen_ = 0;
-        persist_pending_ = false;
-        // Drops the pristine cache, root keys, session keys, the pending-cut
-        // flag, and the persistent error in one shot.
-        build_controller_.reset();
-        active_modals.clear();
-        cut_uploaded = false;
-        camera_framed = false;
-        scene_presented_ = false;
-        scene_radius = 0.f;
-        notifications.info("Project closed");
-    };
+    ui_actions.close_project = [this]() { requestProjectChange(ProjectChange::Close); };
     ui_actions.rescan_project = [this]() {
         if (project_) {
             project_->rescan();
@@ -4270,22 +4519,29 @@ void App::requestBench(std::string json_out_path, std::string scene_label, float
 }
 
 void App::setProject(std::unique_ptr<ProjectFs> project) {
-    impl_->project_ = std::move(project);
-    if (impl_->project_) {
-        impl_->project_->setLogSink(&impl_->notifications);
-    }
-    // Reset session-side state so the BuildSession doesn't keep walking
-    // an old project's stale keys against a new backend. Root keys
-    // either come back via setRootKeys (URL mode) or via App-side
-    // recognition on the next generation bump (bag mode).
-    impl_->build_controller_.setRootKeys({}, {});
-    impl_->active_modals.clear();
-    // An explicit setProject is always an editable (app-mode / native) install —
-    // viewer mode installs via openArchiveRemote. Honor a self-describing archive's
-    // project manifest (re-seeds the root keys if present).
-    impl_->viewer_locked_ = false;
-    impl_->applyProjectManifest();
+    impl_->requestProjectChange(ProjectChange::Replace, std::move(project));
 }
+
+#ifndef __EMSCRIPTEN__
+bool App::restoreNativeProject() {
+    impl_->recovery_slot_ = platform::nativeRecoverySlot();
+    std::string warning;
+    auto bag = NativeBagProjectFs::openSession(impl_->recovery_slot_, /*restore=*/true, &warning);
+    if (!bag) {
+        if (!warning.empty()) {
+            impl_->notifications.warning(std::move(warning));
+        }
+        return false;
+    }
+    const auto roots = bag->roots();
+    setProject(std::move(bag));
+    if (!roots.config_key.empty() && !roots.geometry_key.empty()) {
+        setRootKeys(roots.config_key, roots.geometry_key);
+    }
+    impl_->notifications.info("Restored loose files");
+    return true;
+}
+#endif
 
 void App::setRootKeys(std::string config_key, std::string geometry_key) {
     impl_->build_controller_.setRootKeys(std::move(config_key), std::move(geometry_key));
@@ -4319,11 +4575,19 @@ void App::addPackageFile(const std::string &name, std::span<const std::byte> byt
 
 void App::finalizePackage() { impl_->finalizePackage(); }
 
-void App::onProjectBlobLoaded(std::span<const std::byte> bytes) {
-    impl_->onProjectBlobLoaded(bytes);
+void App::onProjectBlobLoaded(std::span<const std::byte> bytes, bool success) {
+    impl_->onProjectBlobLoaded(bytes, success);
 }
 
-void App::flushWebProjectPersistence() { impl_->flushWebProjectPersistence(); }
+void App::onProjectBlobSaved(std::uint32_t request, bool success) {
+    impl_->onProjectBlobSaved(request, success);
+}
+
+bool App::flushWebProjectPersistence() {
+    impl_->flushWebProjectPersistence();
+    return impl_->webAppModeProject() &&
+           impl_->web_persistence_.unsaved(impl_->project_->generation());
+}
 
 void App::restoreWebProjectFromIdb() { impl_->restoreWebProjectFromIdb(); }
 
@@ -4334,7 +4598,10 @@ void App::setCameraPose(const Camera &camera, bool animate) {
 }
 
 #ifndef __EMSCRIPTEN__
-void App::saveActiveArchiveTo(const std::filesystem::path &path) {
+void App::saveActiveArchiveTo(const std::filesystem::path &path, std::string_view error) {
+    if (!error.empty()) {
+        impl_->notifications.error(std::format("Could not save archive: {}", error));
+    }
     impl_->saveActiveArchiveTo(path);
 }
 #endif
