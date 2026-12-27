@@ -22,11 +22,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <vector>
@@ -110,6 +112,17 @@ class ScopedEnv {
 };
 
 } // namespace
+
+TEST_CASE("the browser publisher requests the full runtime, including its stamp",
+          "[web][runtime]") {
+    TempDir dir;
+    makeGoodRuntime(dir);
+    for (const auto &entry : fs::directory_iterator(dir.path())) {
+        const auto name = entry.path().filename().string();
+        CAPTURE(name);
+        CHECK(std::ranges::find(web::kRuntimeFiles, name) != std::end(web::kRuntimeFiles));
+    }
+}
 
 TEST_CASE("an explicit directory that is a runtime answers the ladder", "[web][runtime]") {
     TempDir dir;

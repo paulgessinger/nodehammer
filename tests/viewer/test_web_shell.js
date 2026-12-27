@@ -229,6 +229,159 @@ test('only an explicit local standalone URL opts into live events', async () => 
     assert.deepEqual(await viewerOptions('', { liveEvents: 1 }, local), {});
 });
 
+// Run the actual EM_JS bodies against small browser and Wasm stand-ins.
+const platform = fs.readFileSync(path.join(__dirname, '../../src/viewer/platform_web.cpp'), 'utf8');
+const publish = new vm.Script(platform.match(
+    /EM_JS\(void, nh_viewer_publish_fetch_runtime,[^{]+\{([\s\S]*?)\n\}\);/)[1]);
+const runtime = {
+    'nh_runtime.json': '{"schema":4,"version":"test"}',
+    'index.html': '<!doctype html>',
+    'compute_worker.js': 'self.onmessage = () => {};',
+};
+for (const variant of ['gles3', 'wgpu', 'compute']) {
+    runtime['nodehammer-' + variant + '.js'] = '/* ' + variant + ' */';
+    runtime['nodehammer-' + variant + '.wasm'] = Buffer.from('0061736d01000000', 'hex');
+}
+
+async function publishRuntime(overrides = {}, timers = { setTimeout, clearTimeout }) {
+    const staged = {};
+    const finishes = [];
+    const heap = new Uint8Array(128);
+    await publish.runInNewContext({
+        window: { location: new URL('https://example.org/viewer/index.html?embed=1') },
+        files: JSON.stringify(Object.keys(runtime)), UTF8ToString: value => value,
+        schema: 4, TextDecoder, AbortController, Response, TransformStream, ...timers,
+        fetch: async (url, options) => {
+            assert.equal(options.cache, 'no-store');
+            assert.ok(url.startsWith('/viewer/'));
+            const name = url.slice('/viewer/'.length);
+            if (overrides[name] instanceof Error) { throw overrides[name]; }
+            if (typeof overrides[name] === 'function') { return overrides[name](options.signal); }
+            return overrides[name] || { status: 200, arrayBuffer: async () => Buffer.from(runtime[name]) };
+        },
+        Module: {
+            HEAPU8: heap, _malloc: () => 1, _free: () => heap.fill(0),
+            ccall(name, result, types, [key, ptr, length]) {
+                if (name === 'nh_viewer_publish_finalize') {
+                    finishes.push(key);
+                    return;
+                }
+                assert.equal(name, 'nh_viewer_publish_add_file');
+                staged[key] = Buffer.from(heap.slice(ptr, ptr + length));
+            },
+            _nh_viewer_publish_finalize: error => finishes.push(error),
+        },
+    });
+    return { staged, finishes };
+}
+
+test('Publish package passes every runtime file intact before finishing successfully', async () => {
+    const { staged, finishes } = await publishRuntime({
+        'compute_worker.js': new Response(runtime['compute_worker.js']),
+    });
+    assert.deepEqual(finishes, [0]);
+    assert.deepEqual(Object.keys(staged), Object.keys(runtime));
+    for (const [name, content] of Object.entries(runtime)) {
+        assert.deepEqual(staged[name], Buffer.from(content), name);
+    }
+});
+
+test('Publish package keeps queued files alive while another file makes progress', async () => {
+    const timers = new Set();
+    let stream, release;
+    const result = publishRuntime({
+        'nodehammer-wgpu.wasm': new Response(new ReadableStream({
+            start(controller) { stream = controller; },
+        })),
+        'compute_worker.js': signal => new Promise((resolve, reject) => {
+            release = () => resolve(new Response(runtime['compute_worker.js']));
+            signal.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    }, {
+        setTimeout(fn, delay) {
+            assert.equal(delay, 60000);
+            timers.add(fn);
+            return fn;
+        },
+        clearTimeout: fn => timers.delete(fn),
+    });
+    await tick();
+    const [initial] = timers;
+    assert.equal(timers.size, 1);
+    stream.enqueue(runtime['nodehammer-wgpu.wasm']);
+    await tick();
+    assert.equal(timers.size, 1);
+    assert.ok(!timers.has(initial));
+    stream.close();
+    release();
+    const { staged, finishes } = await result;
+    assert.deepEqual(finishes, [0]);
+    assert.deepEqual(staged['nodehammer-wgpu.wasm'], runtime['nodehammer-wgpu.wasm']);
+    assert.equal(timers.size, 0);
+});
+
+test('Publish package reports a batch stall without blaming a queued file', async () => {
+    const timers = new Set();
+    const pending = signal => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+    const result = publishRuntime({
+        'compute_worker.js': pending,
+        'nodehammer-wgpu.wasm': pending,
+    }, {
+        setTimeout: fn => timers.add(fn) && fn,
+        clearTimeout: fn => timers.delete(fn),
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(timers.size, 1);
+    for (const timeout of timers) { timeout(); }
+    const { staged, finishes } = await result;
+    assert.deepEqual(staged, {});
+    assert.deepEqual(finishes, ['package download stalled']);
+    assert.equal(timers.size, 0);
+});
+
+test('A browser download failure is returned to the viewer and releases the URL', () => {
+    const body = platform.match(/EM_JS\(int, nh_viewer_download_bytes,[^{]+\{([\s\S]*?)\n\}\);/)[1];
+    const download = new vm.Script('(function() {' + body + '})()');
+    let removed = false;
+    let revoked = false;
+    const result = download.runInNewContext({
+        filename: 'project.zip', mime: 'application/zip', HEAPU8: new Uint8Array(4),
+        data: 0, size: 4, UTF8ToString: value => value, Blob,
+        URL: { createObjectURL: () => 'blob:test', revokeObjectURL: () => { revoked = true; } },
+        setTimeout: fn => fn(), console: { error() {} },
+        document: {
+            createElement: () => ({
+                style: {}, remove() { removed = true; }, click() { throw new Error('blocked'); },
+            }),
+            body: { appendChild() {} },
+        },
+    });
+    assert.equal(result, 0);
+    assert.ok(removed && revoked);
+});
+
+test('Publish package reports the failed file and never stages a partial runtime', async () => {
+    const body = value => ({ status: 200, arrayBuffer: async () => Buffer.from(value) });
+    for (const [name, response, reason] of [
+        ['compute_worker.js', { status: 404 }, 'HTTP 404'],
+        ['index.html', new Error('network error'), 'network error'],
+        ['nh_runtime.json', { status: 404 }, 'HTTP 404'],
+        ['nh_runtime.json', body('{"schema":3,"version":"old"}'), 'incompatible runtime stamp'],
+        ['compute_worker.js', body('<!doctype html>'), 'received HTML'],
+        ['nodehammer-wgpu.wasm', body('<!doctype html>'), 'invalid WebAssembly'],
+        ['nodehammer-gles3.js', body(''), 'empty file'],
+        ['nodehammer-compute.wasm', { status: 200, arrayBuffer() { throw new Error('offline'); } }, 'offline'],
+    ]) {
+        const { staged, finishes } = await publishRuntime({ [name]: response });
+        assert.deepEqual(staged, {});
+        assert.equal(finishes.length, 1);
+        assert.ok(finishes[0].startsWith(name + ': '), finishes[0]);
+        assert.ok(finishes[0].includes(reason), finishes[0]);
+    }
+});
+
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const payload = '{"e":{"event number":18446744073709551615}}';
 const sequence = '18446744073709551615';

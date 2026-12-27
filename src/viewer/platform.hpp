@@ -167,7 +167,8 @@ class Platform {
     /// Deliver a `.nhproj` archive blob to the user. Web triggers a browser
     /// download under `filename` (how unbound web archives persist). Native is a
     /// no-op — native archives are written to a path picked via
-    /// `saveArchivePicker()`. `bytes` is consumed during the call.
+    /// `saveArchivePicker()`. `bytes` is consumed during the call. Throws on
+    /// failure to start a download. The browser does not report cancellation.
     void downloadArchive(const std::string &filename, std::span<const std::byte> bytes);
 
     /// Web application-mode project persistence to IndexedDB (the working set that
@@ -181,11 +182,9 @@ class Platform {
     void saveProjectBlob(std::span<const std::byte> bytes);
     void clearProjectBlob();
 
-    /// Web "Publish package": fetch the running app's own same-origin runtime
-    /// siblings (index.html + the gles3/wgpu/compute js+wasm) and hand each back
-    /// to `App::addPackageFile`, then call `App::finalizePackage` to serialize the
-    /// self-contained deployable and download it. Native is a no-op for now — a
-    /// native publish would copy a staged web runtime (§6.6, feasibility TBD).
+    /// Fetch all runtime files for web publishing. Pass them to App::addPackageFile
+    /// and finish with App::finalizePackage, reporting failures there too.
+    /// The native CLI stages the web runtime directly.
     void fetchRuntimeForPublish();
 
     /// Request a "pick files" gesture. Web dispatches the browser's

@@ -35,7 +35,7 @@ readers who never open this document — keep the two in sync when a term change
 | **Working set** | the live editable `ZipWorkingSet` that *is* the project (web always; native archive mode). |
 | **Archive** | a serialized **`.nhproj`** (ZIP container; PK magic intact) of a working set — the portable, publishable content unit. No `.zip` projects, no legacy formats. |
 | **Project manifest** | root `nodehammer.toml` *inside* the archive: `[project]` (entry config/geometry keys) + `[view]` (initial steer). Makes an archive self-describing on every platform. |
-| **Sidecar** | the `nh_manifest.json` next to `viewer.html` (already fetched by convention on load; 404 → app mode). Points at archive(s) + carries deployment presentation (lock, steer overrides). |
+| **Sidecar** | the `nh_manifest.json` next to `index.html` (already fetched by convention on load; 404 → app mode). Points at archive(s) + carries deployment presentation (lock, steer overrides). |
 | **Steer** (view-state) | camera / angle-cut / rotation / toggles / selected-archive — the ephemeral per-link layer that lives in the URL query. |
 | **Provenance** | `Empty \| Local(name) \| Remote(url)` — where the working set came from; drives persistence + posture. |
 | **Package** | the self-contained deployable folder emitted by "Publish". |
@@ -285,12 +285,9 @@ not a scratchpad:
   app's saved view and project selection intact when visiting a publication on
   the same origin. A publication waits for the first framed scene before saving
   or syncing its view. Dock layout and render quality remain shared.
-- **Publish package** emits a self-contained static folder (`viewer.html` + the three
-  runtime pairs + `nh_manifest.json` + `project.<hash>.nhproj`), droppable on any
-  static host with zero server code (§6.6). Web app-mode publish fetches its own
-  same-origin runtime siblings and zips them with the generated sidecar + archive into
-  a download; native publish writes the same folder *if* the distribution ships the web
-  runtime (§6.6, feasibility TBD). Content-hashed archive filename = free cache-bust.
+- **Publish package** in the web viewer downloads a ZIP containing the
+  viewer, sidecar and archive. The native CLI writes a directory. See
+  [§6.6](#66-the-publish-package) for runtime contents and archive naming.
 
 ---
 
@@ -556,38 +553,40 @@ only by provenance/persistence/posture.
 
 ### 6.6 The publish package
 
-**Publish package** emits a self-contained static folder — the deployable form of an
-archive:
+The web viewer's **Publish package** download contains these files.
 
 ```
-viewer.html                              # shell; fetches nh_manifest.json → viewer mode
+index.html                               # shell; fetches nh_manifest.json → viewer mode
+nh_runtime.json                          # runtime schema and version
+compute_worker.js                        # worker for tessellation and boolean cuts
 nodehammer-gles3.js  / .wasm             # WebGL2 runtime
 nodehammer-wgpu.js   / .wasm             # WebGPU runtime
-nodehammer-compute.js/ .wasm             # compute worker
-nh_manifest.json                         # sidecar: { archive: "project.<hash>.nhproj", lock, view }
+nodehammer-compute.js/ .wasm             # compute module
+nh_manifest.json                         # sidecar: { "archive": "project.<hash>.nhproj", "lock": true }
 project.<hash>.nhproj                    # serialized working set
 ```
 
-Drop the folder on any static host and open `viewer.html` → it fetches
-`nh_manifest.json` → **viewer mode** loads the archive. Zero server code. The web
-build already produces the three runtime pairs (`viewer.html` picks gles3/wgpu at
-runtime via `navigator.gpu`), so the payload is a known, enumerable set of files.
+Serve the folder over HTTP or HTTPS. The `index.html` shell fetches
+`nh_manifest.json` and loads the named archive in viewer mode.
 
-**Runtime source:**
-- **Web (app mode):** the running app is served from `basePath`; it `fetch()`es its
-  own same-origin siblings (`viewer.html` + the three `*.js`/`*.wasm` pairs), adds the
-  generated sidecar + archive, and zips → download. Always version-matched.
-- **Native:** the CLI writes the same folder *only if* the native distribution ships
-  the web runtime (staged e.g. under `share/nodehammer/web/`). Coupling native
-  packaging to a prior wasm build (build wasm → stage → include) is a **feasibility to
-  establish**; until wired, native publish emits only the archive + sidecar.
-- **Thin (later):** `viewer.html` gains an overridable runtime base URL so a package
-  can reference a hosted, versioned, CORS-enabled runtime instead of bundling it —
-  additive, needs a runtime host, out of scope now.
+- **Web viewer** — **File > Publish package** downloads `nodehammer-package.zip`
+  with a content hash in the archive name. Unzip it before deploying.
+  The [publisher](../src/viewer/platform_web.cpp) fetches the
+  [required runtime files](../src/web/runtime_locator.hpp) from the viewer's
+  own directory. If a file is missing or the runtime stamp is incompatible,
+  it reports the file and cancels the download.
+- **Native CLI** — `nodehammer project publish scene.nhproj -o site/` writes
+  the site with the [same runtime files](../src/web/runtime_locator.hpp). It keeps the input
+  archive's filename or uses `project.nhproj` when packing from `-c` and
+  `-i`. For a matching web runtime, use
+  [`just bundle`](../README.md#building) or pass `--web-assets DIR` to point
+  at an existing runtime. The native viewer has no Publish menu item.
+- **Deferred** — a thin package could reference a hosted, versioned runtime
+  instead of bundling it.
 
 ---
 
-## 7. Editor windows (above `ProjectFs`)
+## 7. Proposed editor windows (above `ProjectFs`)
 
 Editor windows are an App-level component, not part of `ProjectFs`. They:
 

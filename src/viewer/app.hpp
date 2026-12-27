@@ -129,11 +129,11 @@ class App {
     /// Publish the current project as a self-contained web package (§6.6). Web
     /// only: seeds a package with the sidecar + `.nhproj`, then the platform fetches
     /// the app's own runtime siblings — `addPackageFile` collects each and
-    /// `finalizePackage` serializes + downloads `nodehammer-package.zip`. The two
-    /// callbacks are invoked by the runtime; `publishPackage` is the entry point.
+    /// `finalizePackage` downloads `nodehammer-package.zip` on success or
+    /// discards the pending package and shows the error.
     void publishPackage();
     void addPackageFile(const std::string &name, std::span<const std::byte> bytes);
-    void finalizePackage();
+    void finalizePackage(std::string_view error);
 
     /// Web application-mode IDB persistence hooks (no-ops on native / viewer mode):
     ///   - `restoreWebProjectFromIdb()` kicks the async cold-load at startup.

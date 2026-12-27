@@ -16,29 +16,6 @@ namespace nodehammer::web {
 namespace {
 
 constexpr std::string_view kEnvVar = "NODEHAMMER_WEB_ASSETS";
-constexpr std::string_view kStampFile = "nh_runtime.json";
-constexpr std::string_view kShellFile = "index.html";
-
-/// What a runtime has to contain to be servable.
-///
-/// The stamp alone is not enough, and the gap was not hypothetical: the wasm
-/// *build tree* carries a stamp and the bundles but neither the shell nor the
-/// worker script, because those two are only ever installed. A schema check
-/// passed it, and the server then answered 404 on `/` -- the blank page the
-/// stamp exists to prevent, arriving through the stamp check.
-///
-/// So the schema says whether the contract matches and this says whether there
-/// is anything to serve. Two different questions; both have to be asked.
-constexpr std::string_view kRequiredFiles[] = {
-    kShellFile,
-    "compute_worker.js",
-    "nodehammer-gles3.js",
-    "nodehammer-gles3.wasm",
-    "nodehammer-wgpu.js",
-    "nodehammer-wgpu.wasm",
-    "nodehammer-compute.js",
-    "nodehammer-compute.wasm",
-};
 
 /// Why a candidate is not a runtime we can serve, or empty if it is.
 ///
@@ -94,8 +71,8 @@ std::string reject(const std::filesystem::path &dir, int *schemaOut, std::string
     // Only now that the contract matches: a payload complaint about a runtime
     // built for another schema would be the less useful of two true things.
     std::string missing;
-    for (const auto name : kRequiredFiles) {
-        if (!std::filesystem::is_regular_file(dir / name, ec)) {
+    for (const auto name : kRuntimeFiles) {
+        if (name != kStampFile && !std::filesystem::is_regular_file(dir / name, ec)) {
             if (!missing.empty()) {
                 missing += ", ";
             }

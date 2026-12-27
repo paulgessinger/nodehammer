@@ -104,9 +104,9 @@ endfunction()
 # WebGL2 flags are kept for the SOKOL_GLES3 build; the WebGPU build adds
 # -sUSE_WEBGPU=1 separately at its target site.
 #
-# Output is .js + .wasm (no .html). web/viewer.html is served separately as
+# Output is .js + .wasm (no .html). web/index.html is served separately as
 # a static page that probes navigator.gpu and dynamically loads the matching
-# nodehammer-{gles3,wgpu}.js — see web/viewer.html and Justfile wasm-serve.
+# nodehammer-{gles3,wgpu}.js — see web/index.html and Justfile wasm-serve.
 function(nh_apply_emscripten_viewer_options target)
     if(NOT EMSCRIPTEN)
         return()
