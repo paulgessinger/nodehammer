@@ -6,6 +6,7 @@
 #include "event/event_crc.hpp"
 #include "event/event_data.hpp"
 #include "event/event_identity.hpp"
+#include "event/event_record_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -103,10 +104,7 @@ Footer readFooter(Bytes footer, std::uint64_t fileSize) {
 }
 
 void verify(const EventIndexEntry &entry, Bytes record) {
-    if (entry.length != record.size() || eventRecordSize(record) != entry.length ||
-        detail::eventCrc32(record) != entry.checksum) {
-        fail("NHE record does not match the index");
-    }
+    detail::verifyEventRange(record, entry.length, entry.checksum);
 }
 
 struct Input {
@@ -177,13 +175,24 @@ EventIndex decodeEventIndex(Bytes tail, std::uint64_t fileSize) {
     return index;
 }
 
-EventScene decodeIndexedEvent(const EventIndexEntry &entry, Bytes record) {
-    verify(entry, record);
-    auto scene = decodeEventRecord(record);
+void detail::verifyEventRange(Bytes record, std::uint64_t length, std::uint32_t checksum) {
+    if (length != record.size() || eventRecordSize(record) != length ||
+        eventCrc32(record) != checksum) {
+        fail("NHE record does not match the index");
+    }
+}
+
+void detail::verifyEventIdentity(const EventIndexEntry &entry, const EventScene &scene) {
     if (entry.key != scene.key() || entry.runNumber != scene.runNumber() ||
         entry.eventNumber != scene.eventNumber()) {
         fail("NHE event identity mismatch");
     }
+}
+
+EventScene decodeIndexedEvent(const EventIndexEntry &entry, Bytes record) {
+    verify(entry, record);
+    auto scene = decodeEventRecord(record);
+    detail::verifyEventIdentity(entry, scene);
     return scene;
 }
 
@@ -261,10 +270,7 @@ std::vector<EventScene> EventRecording::readRange(std::size_t first, std::size_t
         budget -= static_cast<std::size_t>(decoded);
         verify(entry, data);
         auto scene = detail::decodeBudgetedEvent(data, remaining);
-        if (entry.key != scene.key() || entry.runNumber != scene.runNumber() ||
-            entry.eventNumber != scene.eventNumber()) {
-            fail("NHE event identity mismatch");
-        }
+        detail::verifyEventIdentity(entry, scene);
         scenes.push_back(std::move(scene));
     }
     return scenes;

@@ -703,19 +703,24 @@ test('connection failures retry a bounded number of times', async () => {
     assert.match(client.calls[0][1], /offline/);
 });
 
-function eventReader(fetch) {
+function eventReader(fetch, browser = {}) {
     const received = [], errors = [], ranges = [];
     const module = {
-        HEAPU8: new Uint8Array(4096), _malloc: () => 1, _free() {},
+        HEAPU8: new Uint8Array(4096),
+        _malloc(size) {
+            if (size >= this.HEAPU8.length) this.HEAPU8 = new Uint8Array(size + 1);
+            return 1;
+        },
+        _free() {},
         ccall(name, type, types, args) {
             if (name === 'nh_events_error') { errors.push(args[1]); return; }
             assert.equal(name, 'nh_events_receive');
-            const [request, token, size, key, ordinal, ptr, length, , published] = args;
-            received.push({request, token, size, key, ordinal, published,
+            const [request, token, size, key, ordinal, ptr, length, , published, decoded] = args;
+            received.push({request, token, size, key, ordinal, published, decoded,
                 bytes: Buffer.from(this.HEAPU8.subarray(ptr, ptr+length))});
         },
     };
-    const page = { location: new URL('http://localhost/'), URL, AbortController,
+    const page = { location: new URL('http://localhost/'), URL, AbortController, ArrayBuffer, ...browser,
         fetch: (url, opts) => {
             if (url === '/nh_manifest.json') return pending();
             ranges.push(opts.headers?.Range);
@@ -723,6 +728,7 @@ function eventReader(fetch) {
         } };
     page.window = page;
     script.runInNewContext(page);
+    module.createComputeJob = page.createComputeJob;
     page.installEventFiles(module);
     return { module, received, errors, ranges };
 }
@@ -736,6 +742,136 @@ function recordingTail(offset) {
 }
 
 const recordingUrl = new URL('https://example.org/run.nhe');
+
+// Compressible events can have tiny stored records and large decoded payloads.
+function largeEvent(id) {
+    const record = Buffer.alloc(40, id);
+    record.write('NHE1');
+    record.writeBigUInt64LE(1048576n, 16);
+    return record;
+}
+
+function workerReader() {
+    const jobs = [], timers = new Set();
+    const file = Buffer.concat([largeEvent(1), largeEvent(2), recordingTail(80)]);
+    class Worker {
+        constructor(url) { assert.equal(url, 'compute_worker.js?events=1'); }
+        postMessage(message, transfer) {
+            jobs.push({worker: this, message: structuredClone(message, {transfer})});
+        }
+        terminate() { this.stopped = true; }
+    }
+    const client = eventReader(async () => new Response(file), {
+        Worker,
+        setTimeout(fn) { timers.add(fn); return fn; },
+        clearTimeout(fn) { timers.delete(fn); },
+    });
+    return {...client, jobs, timers};
+}
+
+test('NHE worker receives one indexed record and leaves the read window reusable', async () => {
+    const {module, jobs, received, errors, ranges, timers} = workerReader();
+    await module.openEventFile(recordingUrl, 1);
+    const {token} = received[0];
+    for (const id of [1, 2]) {
+        const request = id === 1 ? 2 : -1;
+        const seek = module.seekEvent(token, request, (id-1)*40, 40, id === 1 ? 80 : 40, -1);
+        await tick();
+        const {worker, message} = jobs.at(-1);
+        assert.equal(message.request, request);
+        assert.equal(message.indexedLength, 40);
+        assert.equal(message.checksum >>> 0, 0xffffffff);
+        assert.deepEqual(Buffer.from(message.buffer), largeEvent(id));
+        worker.onmessage({data: {nh: 'event-error', request: 99, message: 'stale'}});
+        worker.onmessage({data: {nh: 'event', request: request >>> 0, buffer: new ArrayBuffer(1048576)}});
+        await seek;
+        assert.equal(received.at(-1).decoded, 1);
+        assert.equal(received.at(-1).published, 1);
+        assert.equal(received.at(-1).bytes.length, 1048576);
+    }
+    assert.equal(jobs[0].worker, jobs[1].worker);
+    assert.equal(timers.size, 1);
+    [...timers][0]();
+    assert.ok(jobs[1].worker.stopped);
+    assert.deepEqual(ranges, ['bytes=-32']);
+    assert.deepEqual(errors, []);
+});
+
+test('rapid seeks keep only the latest waiter and corruption never retries inline', async () => {
+    const {module, jobs, received, errors} = workerReader();
+    await module.openEventFile(recordingUrl, 1);
+    const {token} = received[0];
+    const seek = request => module.seekEvent(token, request, 0, 40, 40, 123);
+    const first = seek(2);
+    await tick();
+    const second = seek(3);
+    await tick();
+    const third = seek(4);
+    await tick();
+    assert.equal(jobs.length, 1);
+    jobs[0].worker.onmessage({data: {nh: 'event-error', request: 2, message: 'Superseded'}});
+    assert.equal(jobs.length, 2);
+    assert.equal(jobs[1].message.request, 4);
+    assert.equal(jobs[0].worker, jobs[1].worker);
+    jobs[1].worker.onmessage({data: {nh: 'event-error', request: 4, message: 'Bad checksum'}});
+    await Promise.all([first, second, third]);
+    const last = seek(5);
+    await tick();
+    module.releaseEvents(token);
+    await last;
+    jobs[2].worker.onmessage({data: {nh: 'event', request: 5, buffer: new ArrayBuffer(1048576)}});
+    await tick();
+    assert.deepEqual(received.map(r => r.request), [1]);
+    assert.deepEqual(errors, ['Bad checksum']);
+});
+
+test('worker boot failure or timeout falls back once and preserves the standalone record', async () => {
+    for (const failure of ['error', 'timeout', 'fatal']) {
+        const {module, jobs, timers, received, errors} = workerReader();
+        const file = new Blob([largeEvent(1)]);
+        const load = module.openEventFile(file, 1, 'key', '0');
+        await tick();
+        assert.equal(jobs[0].message.indexedLength, 0);
+        if (failure === 'error') jobs[0].worker.onerror();
+        if (failure === 'timeout') [...timers][0]();
+        if (failure === 'fatal') jobs[0].worker.onmessage({data: {nh: 'error', fatal: true}});
+        await load;
+        await module.openEventFile(file, 2);
+        assert.deepEqual(errors, []);
+        assert.equal(jobs.length, 1);
+        assert.equal(received[0].key, 'key');
+        assert.equal(received[0].published, 0);
+        assert.deepEqual(received.map(r => r.decoded), [0, 0]);
+        assert.deepEqual(received[0].bytes, largeEvent(1));
+    }
+});
+
+test('a failed worker falls back only for the latest queued seek', async () => {
+    const {module, jobs, received, errors} = workerReader();
+    await module.openEventFile(recordingUrl, 1);
+    const {token} = received[0];
+    const old = module.seekEvent(token, 2, 0, 40, 80, 123);
+    await tick();
+    const latest = module.seekEvent(token, 3, 40, 40, 40, 456);
+    await tick();
+    jobs[0].worker.onerror();
+    await Promise.all([old, latest]);
+    assert.deepEqual(errors, []);
+    assert.equal(jobs.length, 1);
+    assert.deepEqual(received.map(r => r.request), [1, 3]);
+    assert.equal(received[1].decoded, 0);
+    assert.deepEqual(received[1].bytes, largeEvent(2));
+});
+
+test('small records bypass the event worker', async () => {
+    const {module, jobs, received} = workerReader();
+    const record = largeEvent(1);
+    record.writeBigUInt64LE(32n, 16);
+    await module.openEventFile(new Blob([record]), 2);
+    assert.equal(jobs.length, 0);
+    assert.equal(received[0].decoded, 0);
+    assert.deepEqual(received[0].bytes, record);
+});
 
 test('NHE fetches only footer, index and requested range above 4 GiB', async () => {
     const offset = 2 ** 32 + 3;
@@ -830,4 +966,156 @@ test('a later event request invalidates an out-of-order local read', async () =>
     if (release) release(new Uint8Array(36).buffer);
     await old;
     assert.deepEqual(received.map(r=>r.request),[7]);
+});
+
+// Run the geometry EM_JS bridge with the real shell. The fake workers only
+// supply the browser transport, including detaching transferred buffers.
+const sceneBridge = fs.readFileSync(
+    path.join(__dirname, '../../src/viewer/scene_build_job_web_worker.cpp'), 'utf8');
+function workerFunction(name, args = '') {
+    const body = sceneBridge.match(new RegExp(
+        'EM_JS\\(\\w+, nh_worker_' + name + ',[^{]+\\{([\\s\\S]*?)\\n\\}\\);'))[1];
+    return new vm.Script('(function(' + args + ') {' + body + '})');
+}
+const createGeometry = workerFunction('create');
+const postGeometry = workerFunction('post',
+    'epoch,scene_ptr,scene_len,config_toml,has_wedge,start_deg,end_deg,margin');
+const resetGeometry = workerFunction('reset');
+
+function computePage(query = '', { blockWorker, compact = false, malloc = () => 32 } = {}) {
+    const workers = [], events = [];
+    class Worker {
+        constructor(url) {
+            if (blockWorker) throw new Error('Worker blocked by policy');
+            this.url = url;
+            this.messages = [];
+            workers.push(this);
+        }
+        postMessage(message, transfer) {
+            this.messages.push(structuredClone(message, {transfer}));
+        }
+        reply(data) { this.onmessage({data}); }
+        terminate() { this.stopped = true; }
+    }
+    const heap = new Uint8Array(1048576 + 64);
+    const page = vm.createContext({
+        Worker, location: new URL('http://localhost/' + query), URL, URLSearchParams,
+        AbortController, ArrayBuffer, navigator: {}, console: { log() {}, error() {} }, fetch: pending,
+        setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
+        addEventListener() {}, matchMedia: () => ({ matches: compact }),
+        document: {
+            getElementById: () => ({style: {}, addEventListener() {}, removeAttribute() {}}),
+            createElement: () => ({}),
+            body: {appendChild() {}},
+        },
+        HEAPU8: heap, _malloc: malloc, UTF8ToString: value => value,
+    });
+    page.window = page.top = page;
+    script.runInContext(page);
+    page.boot({});
+    const module = page.Module;
+    Object.assign(module, {
+        HEAPU8: heap, _malloc: page._malloc, _free() {},
+        ccall(name, type, types, args) {
+            if (name === 'nh_viewer_start') return 0;
+            assert.equal(name, 'nh_events_receive');
+            events.push({request: args[0], decoded: args[9]});
+        },
+    });
+    module.onRuntimeInitialized();
+    return {module, heap, workers, events, create: createGeometry.runInContext(page),
+        post: postGeometry.runInContext(page), reset: resetGeometry.runInContext(page)};
+}
+
+test('geometry progress, result and cached wedge rebuild survive concurrent NHE decoding', async () => {
+    const {module, heap, workers, events, create, post, reset} = computePage();
+    assert.equal(typeof module.createComputeJob, 'function');
+    assert.equal(create(), 1);
+    heap.set([7, 8, 9], 4);
+    post(11, 4, 3, 'config', 0, 0, 0, 0);
+    const load = module.openEventFile(new Blob([largeEvent(1)]), 11);
+    await tick();
+    assert.deepEqual(workers.map(w => w.url), ['compute_worker.js', 'compute_worker.js?events=1']);
+    const [geometry, replay] = workers;
+    const build = geometry.messages[0];
+    assert.equal(build.nh, 'build');
+    assert.equal(build.epoch, 11);
+    assert.equal(build.configToml, 'config');
+    assert.deepEqual([...new Uint8Array(build.sceneBytes)], [7, 8, 9]);
+    assert.deepEqual([...heap.slice(4, 7)], [7, 8, 9]);
+    assert.equal(replay.messages[0].nh, 'event');
+
+    geometry.reply({nh: 'progress', phase: 3, processed: 4, total: 15});
+    replay.reply({nh: 'event', request: 11, buffer: new ArrayBuffer(1048576)});
+    await load;
+    assert.deepEqual(events, [{request: 11, decoded: 1}]);
+    const state = module.__nhWorker;
+    geometry.reply({nh: 'result', epoch: 10, buffer: Uint8Array.of(9).buffer});
+    assert.deepEqual([state.status, state.phase, state.processed, state.total], [1, 3, 4, 15]);
+    geometry.reply({nh: 'result', epoch: 11, buffer: Uint8Array.of(1, 2).buffer});
+    assert.deepEqual([state.status, state.resultPtr, state.resultLen], [2, 32, 2]);
+    assert.deepEqual([...heap.slice(32, 34)], [1, 2]);
+    reset();
+    assert.deepEqual([state.status, state.resultPtr, state.resultLen], [0, 0, 0]);
+
+    post(11, 0, 0, 0, 1, 30, 75, 2);
+    assert.deepEqual(geometry.messages[1], {
+        nh: 'build', epoch: 11, wedge: {startDeg: 30, endDeg: 75, margin: 2},
+    });
+    assert.deepEqual([state.processed, state.total], [0, 0]);
+    assert.equal(replay.messages.length, 1);
+    geometry.reply({nh: 'result', epoch: 11, buffer: Uint8Array.of(3).buffer});
+    assert.equal(state.status, 2);
+    assert.equal(heap[state.resultPtr], 3);
+});
+
+test('geometry content errors stay recoverable, worker failure requests fallback', () => {
+    for (const failure of ['boot', 'crash']) {
+        const {module, workers, create, post, reset} = computePage();
+        assert.equal(create(), 1);
+        const geometry = workers[0], state = module.__nhWorker;
+        if (failure === 'boot') {
+            geometry.reply({nh: 'error', fatal: true, message: 'Load failed'});
+        } else {
+            post(1, 4, 3, 'invalid', 0, 0, 0, 0);
+            geometry.reply({nh: 'error', message: 'Invalid configuration'});
+            assert.equal(state.status, 3);
+            assert.equal(state.error, 'Invalid configuration');
+            assert.ok(!state.fatal);
+            reset();
+            post(2, 4, 3, 'corrected', 0, 0, 0, 0);
+            assert.equal(state.status, 1);
+            assert.equal(geometry.messages.length, 2);
+            geometry.onerror({message: 'Worker crashed'});
+        }
+        assert.ok(state.fatal);
+        assert.equal(state.status, 3);
+        assert.ok(geometry.stopped);
+    }
+});
+
+test('geometry and NHE share device policy, overrides and fallback for blocked workers', async () => {
+    for (const [query, options] of [
+        ['?compute=main', {}], ['?compute=Cooperative', {}], ['', { compact: true }],
+        ['', { blockWorker: true }],
+    ]) {
+        const {module, workers, events, create} = computePage(query, options);
+        assert.equal(create(), 0);
+        await module.openEventFile(new Blob([largeEvent(1)]), 5);
+        assert.deepEqual(events, [{request: 5, decoded: 0}]);
+        assert.deepEqual(workers, []);
+    }
+    const {create, workers} = computePage('?compute=worker', { compact: true });
+    assert.equal(create(), 1);
+    assert.equal(workers.length, 1);
+});
+
+test('geometry worker releases its heap before falling back on result allocation failure', () => {
+    const {module, workers, create, post} = computePage('', { malloc: () => 0 });
+    assert.equal(create(), 1);
+    post(1, 4, 3, 'config', 0, 0, 0, 0);
+    workers[0].reply({nh: 'result', epoch: 1, buffer: Uint8Array.of(1, 2).buffer});
+    assert.ok(workers[0].stopped);
+    assert.ok(module.__nhWorker.fatal);
+    assert.match(module.__nhWorker.error, /out of memory/);
 });

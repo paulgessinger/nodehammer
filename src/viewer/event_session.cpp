@@ -43,13 +43,18 @@ void EventSession::install(EventSource source, std::size_t index, EventRenderDat
 }
 
 bool EventSession::open(std::uint32_t id, EventSource source, std::size_t index,
-                        const EventDisplayOptions &options, const Upload &upload) {
+                        const EventDisplayOptions &options, const Upload &upload,
+                        EventRenderData prepared) {
     if (!current(id)) {
         return false;
     }
-    auto data = view.prepare(source, index, options);
-    upload(data);
-    install(std::move(source), index, std::move(data));
+    if (prepared.source.valid()) {
+        view.applyStyles(prepared);
+    } else {
+        prepared = view.prepare(source, index, options);
+    }
+    upload(prepared);
+    install(std::move(source), index, std::move(prepared));
     paused_ = false;
     deferred_.reset();
     step_.reset();
@@ -59,7 +64,12 @@ bool EventSession::open(std::uint32_t id, EventSource source, std::size_t index,
 
 void EventSession::select(std::size_t index, const EventDisplayOptions &options,
                           const Upload &upload) {
-    auto data = view.prepare(index, options);
+    // A unit change needs only the resident scene. In particular it must not
+    // contend with a worker seeking the same recording on disk.
+    auto data = index == view.index && view.current.source.valid()
+                    ? prepareEvent(view.current.source, options)
+                    : prepareEvent(view.source.read(index), options);
+    view.applyStyles(data);
     upload(data);
     view.current = std::move(data);
     view.select(std::nullopt);

@@ -80,14 +80,17 @@ struct EventView {
 };
 
 /// Seek recordings from disk. Interpret a single record without a footer too.
+/// On inconclusive auto detection, save the original bytes for a reader choice.
 [[nodiscard]] EventSource openEventPath(const std::filesystem::path &path,
                                         std::string_view format = "auto",
-                                        std::optional<double> energy_scale = {});
+                                        std::optional<double> energy_scale = {},
+                                        std::string *undecided_json = nullptr);
 
 /// Read the event map in source order. The scale converts Phoenix energies
 /// to GeV. EDM4hep already supplies GeV. An empty map cannot be displayed.
 [[nodiscard]] EventSource loadEvents(std::string_view json, std::string_view format = "auto",
-                                     std::optional<double> energy_scale = std::nullopt);
+                                     std::optional<double> energy_scale = std::nullopt,
+                                     std::string *undecided_json = nullptr);
 
 /// A producer step must have exactly one event. Stop at a second key,
 /// before parsing its payload.

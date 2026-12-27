@@ -110,8 +110,8 @@ Keep the displayed event until its replacement has decoded, validated and
 uploaded successfully. Request IDs invalidate late file reads after a seek
 or detach. Live commands retain the exact step handle. Native HTTP workers
 decode and prepare events before the viewer thread installs GPU resources.
-Browser downloads are asynchronous, but WASM still decodes events on the
-main thread. Moving large decodes to a worker remains open.
+For large NHE file and HTTP reads, a [browser worker](#5-static-hosting-and-wasm)
+checks and decompresses the record before the viewer builds the event scene.
 On failure, identify the requested event and keep the previous one usable.
 
 Preserve the camera, detector cut and styles keyed by collection kind and
@@ -121,6 +121,39 @@ refresh the depth bounds and restart progressive AA. Changing events must
 leave detector tessellation untouched. Resolve element keys only against a
 [matching geometry and alignment](event-data-and-outlines.md#resolving-identifiers).
 World-space objects can still draw when their frame is compatible.
+
+### How geometry and event work run together
+
+The viewer runs geometry builds and event reads independently. For example,
+while a detector is being cut, a user can jump from event 10 to 11 to 20.
+If 10 is still decoding, 20 replaces 11 in the queue. The viewer discards
+the result for 10 and keeps showing the previous event until 20 is ready.
+The geometry build keeps its progress and its copy of the uncut detector.
+
+On native platforms, [SceneBuildJob](../src/viewer/scene_build_job_native.cpp)
+and [EventLoadJob](../src/viewer/event_load_job_native.cpp) each own a
+[NativeJob](../src/viewer/native_job.hpp). Each active job has a thread
+and a future. The geometry thread drives the existing build pipeline and
+publishes progress counters. The event thread reads a path, owned project
+bytes or an indexed recording and prepares the display instances. The
+viewer polls both jobs each frame. At startup, it waits for an explicit
+`--event-file` before opening the window so invalid selections produce a
+CLI diagnostic and a nonzero exit code.
+
+If a detector revision, projection or unit setting changes while a native
+event is loading, the viewer checks the effective settings against the
+decoded event. It can prepare the same rows again on the worker without
+reading the file twice. The viewer thread applies the latest collection
+styles, uploads the buffers and then replaces the displayed event.
+
+In the browser, [the viewer shell](../web/index.html) creates independent
+workers from the same script and WASM module. The geometry worker retains
+the pristine scene for later cuts. The [event worker](#5-static-hosting-and-wasm)
+starts on demand. If one worker fails, the other can keep running.
+Compact devices default to a single WASM heap to conserve memory.
+Use `?compute=worker` to opt in there or `?compute=main` to exercise
+both fallbacks on any device. Geometry then advances within
+a per-frame time budget and event records decode in the viewer.
 
 ## 3. Stepping through a running job
 
@@ -259,6 +292,23 @@ accepts offsets exactly representable in JavaScript, up to 2⁵³ − 1.
 By default it fetches one event. An [optional read window](event-viewer.md#open-or-publish-a-recording)
 combines consecutive requests and bounds retained stored bytes. Measure
 index size and startup time before adding paged indexes. Static browsing needs no running experiment or session server.
+
+For local and published NHE files, the browser starts a separate instance of
+[the compute worker](../src/web/compute_worker.js) when the selected record
+or its declared payload is at least 1 MiB. Only the selected record crosses
+the boundary. The worker checks the index length and checksum when present,
+checks the record header and payload checksum, decompresses zstd and verifies
+the NHF2 FlatBuffer. It transfers the resulting bytes back to the viewer.
+No shared memory or special isolation headers are needed.
+
+The viewer expands the rows in its own WASM heap, enforces allocation and
+semantic checks and compares the event identity to the pending index entry
+before upload. During rapid navigation the worker finishes its current
+record, discards stale results and processes only the newest waiting seek.
+After 30 seconds idle the worker releases its heap. If workers are unavailable or the runtime
+fails, the viewer decodes the retained record locally. A corrupt record
+reports an error and leaves the displayed event intact. Small records, text
+files, archive members and live steps still decode on the viewer thread.
 
 ## 6. Native, web and embedded control
 

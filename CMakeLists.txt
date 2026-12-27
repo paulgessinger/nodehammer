@@ -188,7 +188,8 @@ include(cmake/Connector.cmake)
 # Schema 3 viewers require NHE1 records with NHF2 FlatBuffers payloads.
 # Schema 4 workers preserve detector placement identity through tessellation.
 # Schema 5 supports NHE drift circles.
-set(NH_WEB_RUNTIME_SCHEMA 5)
+# Schema 6 adds the event decoder to the compute worker.
+set(NH_WEB_RUNTIME_SCHEMA 6)
 set(NH_WEB_RUNTIME_STAMP "nh_runtime.json")
 set(NH_WEB_RUNTIME_DIR "${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/web")
 
@@ -520,7 +521,7 @@ if(NOT EMSCRIPTEN)
     )
     # The native event listener depends on the viewer mailbox, which lives
     # in the application archive, outside the installed headless library.
-    list(APPEND NH_APP_SOURCES src/web/event_server.cpp)
+    list(APPEND NH_APP_SOURCES src/web/event_server.cpp src/viewer/event_load_job_native.cpp)
     include(cmake/EventHttp.cmake)
     add_executable(nodehammer_event_producer examples/event_display/producer.cpp)
     if(NOT NODEHAMMER_BUILD_TESTS)
@@ -879,10 +880,8 @@ if(NODEHAMMER_WITH_VIEWER)
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/nodehammer_webgpu_port.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/web/webgpu_bindings.js")
 
-        # Headless compute module for the viewer's Web Worker: tessellation +
-        # wedge cut off the main thread, no sokol/GL. Links the pipeline core
-        # only (nodehammer_lib), so it stays small. Driven by
-        # src/web/compute_worker.js — see nh_compute_build.
+        # Headless compute module for geometry builds and event replay.
+        # Both workers run src/web/compute_worker.js without sokol/GL.
         add_executable(nodehammer-compute src/web/compute_worker_main.cpp)
         target_link_libraries(nodehammer-compute PRIVATE nodehammer_lib)
         if(NODEHAMMER_PROFILING)

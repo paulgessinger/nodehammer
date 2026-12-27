@@ -407,15 +407,16 @@ EM_JS(void, nh_viewer_open_file_picker, (), {
 // clang-format on
 
 EM_JS(void, nh_seek_event,
-      (uint32_t token, uint32_t request, double offset, uint32_t length, uint32_t span),
-      { Module['seekEvent'](token, request, offset, length, span); });
+      (uint32_t token, uint32_t request, double offset, uint32_t length, uint32_t span,
+       uint32_t checksum),
+      { Module['seekEvent'](token, request, offset, length, span, checksum); });
 
 EM_JS(void, nh_release_events, (uint32_t token), { Module['releaseEvents'](token); });
 
 // A local event overlay bypasses both the project upload batch and IndexedDB.
 // Carry the request ID across the asynchronous read, even for an error.
 // clang-format off
-EM_JS(void, nh_viewer_open_event_picker, (uint32_t request_id), {
+EM_JS(void, nh_viewer_open_event_picker, (), {
     var input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json,.nhe,.xml';
@@ -427,7 +428,7 @@ EM_JS(void, nh_viewer_open_event_picker, (uint32_t request_id), {
         if (!file) {
             return;
         }
-        request_id = Module['ccall']('nh_events_begin', 'number', [], []);
+        var request_id = Module['ccall']('nh_events_begin', 'number', [], []);
         if (file.name.toLowerCase().endsWith('.nhe') && Module['openEventFile']) {
             Module['openEventFile'](file,request_id);
             return;
@@ -657,9 +658,7 @@ void Platform::clearProjectBlob() { nh_viewer_idb_delete(kProjectBlobKey); }
 void Platform::fetchRuntimeForPublish() { nh_viewer_publish_fetch_runtime(); }
 
 void Platform::openFilePicker() { nh_viewer_open_file_picker(); }
-void Platform::openEventPicker(std::uint32_t request_id) {
-    nh_viewer_open_event_picker(request_id);
-}
+void Platform::openEventPicker() { nh_viewer_open_event_picker(); }
 void Platform::openFolderPicker() {} // no folder picker on web today
 void Platform::openArchivePicker() { nh_viewer_open_archive_picker(); }
 void Platform::saveArchivePicker() {} // web archives persist via downloadArchive
@@ -757,7 +756,7 @@ void nh_events_error(std::uint32_t request, const char *message) {
 EMSCRIPTEN_KEEPALIVE
 void nh_events_receive(std::uint32_t request, std::uint32_t token, double total, const char *key,
                        const char *position, const std::uint8_t *data, std::size_t length,
-                       std::size_t window, bool published) {
+                       std::size_t window, bool published, bool worker_decoded) {
     using namespace nodehammer;
     auto *app = viewer::App::instance();
     if (!app) {
@@ -797,12 +796,13 @@ void nh_events_receive(std::uint32_t request, std::uint32_t token, double total,
                 }
                 nh_seek_event(token, id, static_cast<double>(entry.offset),
                               static_cast<std::uint32_t>(entry.length),
-                              static_cast<std::uint32_t>(length));
+                              static_cast<std::uint32_t>(length), entry.checksum);
             };
             recording->index = decodeEventIndex(bytes, static_cast<std::uint64_t>(total));
             app->onEventIndex(request, std::move(recording), key, ordinal);
         } else {
-            app->onPublishedEvent(request, bytes, key, ordinal, total < 0, published);
+            app->onPublishedEvent(request, bytes, key, ordinal, total < 0, published,
+                                  worker_decoded);
         }
     } catch (const std::exception &error) {
         if (token) {

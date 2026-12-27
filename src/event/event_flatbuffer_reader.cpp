@@ -1,11 +1,11 @@
 #include "event_flatbuffer.hpp"
+#include "event_record_internal.hpp"
 #include "event_record_validation.hpp"
 
 #include <event_generated.h>
 
 #include <bit>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 
 namespace nodehammer::detail {
@@ -481,16 +481,7 @@ class EventReader {
 
 } // namespace
 
-std::shared_ptr<EventData> decodeEventFlatBuffer(std::span<const std::byte> bytes,
-                                                 std::size_t &remaining) {
-    // Raw payloads can start at any byte in a range response. The generated
-    // accessors need an aligned base even when all relative offsets are valid.
-    std::vector<std::uint64_t> aligned;
-    if (reinterpret_cast<std::uintptr_t>(bytes.data()) % alignof(std::uint64_t)) {
-        aligned.resize((bytes.size() + 7) / 8);
-        std::memcpy(aligned.data(), bytes.data(), bytes.size());
-        bytes = std::as_bytes(std::span{aligned}).first(bytes.size());
-    }
+void verifyEventFlatBuffer(std::span<const std::byte> bytes) {
     const auto *data = reinterpret_cast<const std::uint8_t *>(bytes.data());
     flatbuffers::Verifier::Options options;
     // Nested objects alternate between Attribute and Value tables.
@@ -506,6 +497,10 @@ std::shared_ptr<EventData> decodeEventFlatBuffer(std::span<const std::byte> byte
     if ((root->required_features() & ~event_record::supportedFeatures) != 0) {
         unsupported("Unsupported event payload features");
     }
+}
+
+EventScene materializeEvent(std::span<const std::byte> bytes, std::size_t &remaining) {
+    const auto *root = fb::GetSizePrefixedEvent(bytes.data());
     EventBudget budget(remaining);
     auto event = std::make_shared<EventData>();
     EventReader{budget}.read(*event, *root);
@@ -513,7 +508,7 @@ std::shared_ptr<EventData> decodeEventFlatBuffer(std::span<const std::byte> byte
         malformed("Inconsistent event payload features");
     }
     remaining -= budget.used();
-    return event;
+    return EventAccess::freeze(std::move(event));
 }
 
 } // namespace nodehammer::detail

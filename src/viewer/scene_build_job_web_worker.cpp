@@ -33,17 +33,14 @@ namespace nodehammer::viewer {
 // handler so C++ can deserialize them directly.
 
 // clang-format off
-// The shell chooses whether to allocate a second Wasm instance for this device.
-EM_JS(int, nh_worker_probe, (), {
-    return Module['useWorker'] !== false && typeof Worker === "function" ? 1 : 0;
-});
-
-// Create the worker and wire its onmessage. Returns 1 on success.
+// The same host-side transport drives event decoding. Only the geometry
+// adapter knows the progress phases, epoch cache and cooperative fallback.
 EM_JS(int, nh_worker_create, (), {
     try {
-        if (Module['__nhWorker'] && Module['__nhWorker'].worker) return 1;
+        if (Module['__nhWorker']) return 1;
+        if (!Module['createComputeJob']) return 0;
         var st = {
-            worker: null,
+            job: null,
             status: 0,      // 0 idle, 1 building, 2 done, 3 error
             resultPtr: 0,
             resultLen: 0,
@@ -53,18 +50,7 @@ EM_JS(int, nh_worker_create, (), {
             processed: 0,
             total: 0,
         };
-        var w = new Worker("compute_worker.js");
-        st.fail = function (message) {
-            if (st.fatal) { return; }
-            st.fatal = 1;
-            st.status = 3;
-            // Release the worker heap before replaying the build on the main thread.
-            w.terminate();
-            if (Module['printErr']) { Module['printErr'](message); }
-        };
-        w.onmessage = function (e) {
-            if (st.fatal) { return; }
-            var m = e.data || {};
+        st.job = Module['createComputeJob']('build', function (m) {
             // Quoted keys: messages cross the worker boundary between separate
             // Closure compilations (viewer / compute module) and the
             // non-Closure'd compute_worker.js. Unquoted keys get renamed
@@ -74,30 +60,24 @@ EM_JS(int, nh_worker_create, (), {
             } else if (m['nh'] === "error") {
                 st.error = m['message'] || "compute worker error";
                 st.status = 3;
-                if (m['fatal']) { st.fail(st.error); }
             } else if (m['nh'] === "result") {
                 var bytes = new Uint8Array(m['buffer']);
                 var ptr = _malloc(bytes.length);
                 if (!ptr) {
-                    st.fail("compute: out of memory copying worker result");
-                    return;
+                    throw new Error("compute: out of memory copying worker result");
                 }
                 HEAPU8.set(bytes, ptr);
                 st.resultPtr = ptr;
                 st.resultLen = bytes.length;
                 st.status = 2;
             }
-        };
-        w.onerror = function (e) {
-            // An error on the worker itself (bad script, importScripts failure)
-            // means the worker can't be used — fatal, fall back.
-            e.preventDefault();
-            st.fail("compute worker error: " + (e.message || "could not load worker script"));
-        };
-        w['onmessageerror'] = function () {
-            st.fail("compute: could not read worker response");
-        };
-        st.worker = w;
+        }, function (message) {
+            st.error = message;
+            st.fatal = 1;
+            st.status = 3;
+            if (Module['printErr']) { Module['printErr'](message); }
+        });
+        if (!st.job) return 0;
         Module['__nhWorker'] = st;
         return 1;
     } catch (e) {
@@ -131,9 +111,9 @@ EM_JS(void, nh_worker_post, (unsigned epoch, const uint8_t *scene_ptr, unsigned 
             msg['configToml'] = config_toml ? UTF8ToString(config_toml) : "";
             transfer.push(buf);
         }
-        st.worker.postMessage(msg, transfer);
+        st.job['post'](msg, transfer);
     } catch (e) {
-        st.fail("compute: could not send worker request: " + e);
+        st.job['fail'](new Error("compute: could not send worker request: " + e));
     }
 });
 
@@ -341,9 +321,6 @@ class WorkerBackend final : public IWebBackend {
 } // namespace
 
 std::unique_ptr<IWebBackend> makeWorkerBackend() {
-    if (nh_worker_probe() == 0) {
-        return nullptr;
-    }
     if (nh_worker_create() == 0) {
         return nullptr;
     }

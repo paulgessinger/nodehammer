@@ -26,8 +26,11 @@ class EventSession {
     /// Starting a new file request, seeking or detaching invalidates late file reads.
     std::uint32_t request();
     [[nodiscard]] bool current(std::uint32_t id) const;
+    /// A native worker may supply the already prepared selection. Presentation
+    /// styles are always taken from the view at installation time.
     bool open(std::uint32_t id, EventSource source, std::size_t index,
-              const EventDisplayOptions &options, const Upload &upload);
+              const EventDisplayOptions &options, const Upload &upload,
+              EventRenderData prepared = {});
     void select(std::size_t index, const EventDisplayOptions &options, const Upload &upload);
     /// Change display geometry without a seek, a new step or a selection reset.
     void rebuild(const EventDisplayOptions &options, const Upload &upload);

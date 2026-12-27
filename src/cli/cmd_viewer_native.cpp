@@ -457,10 +457,9 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
             if (cfg->event_demo) {
                 application->setEvents(nodehammer::viewer::demoEvents());
             } else if (*win.eventFileOpt) {
-                application->setEvents(nodehammer::viewer::openEventPath(
-                    cfg->event_file, cfg->event_format,
-                    *win.eventEnergyScaleOpt ? std::optional{cfg->event_energy_scale}
-                                             : std::nullopt));
+                const auto scale = *win.eventEnergyScaleOpt ? std::optional{cfg->event_energy_scale}
+                                                            : std::nullopt;
+                application->startEventFile(scale);
             }
             if (mode == NativeMode::Shot) {
                 application->requestScreenshot(outPath, *screenshot);

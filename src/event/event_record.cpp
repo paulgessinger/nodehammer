@@ -3,6 +3,7 @@
 #include "diagnostic_codes.hpp"
 #include "event_crc.hpp"
 #include "event_flatbuffer.hpp"
+#include "event_record_internal.hpp"
 #include "event_record_validation.hpp"
 
 #include <zstd.h>
@@ -112,27 +113,36 @@ std::vector<std::byte> encodeEventRecord(const EventScene &scene, bool compress)
     return record;
 }
 
-EventScene detail::decodeBudgetedEvent(std::span<const std::byte> record, std::size_t &remaining) {
+Bytes detail::unpackEventRecord(Bytes record, std::vector<std::byte> &scratch) {
     const auto h = parseHeader(record);
     auto bytes = record.subspan(eventRecordHeaderSize);
     if (bytes.size() != h.stored || eventCrc32(bytes) != h.crc) {
         malformed("Event record length or checksum mismatch");
     }
-    std::vector<std::byte> decompressed;
     if (h.compressed) {
         if (ZSTD_getFrameContentSize(bytes.data(), bytes.size()) != h.decoded ||
             ZSTD_findFrameCompressedSize(bytes.data(), bytes.size()) != bytes.size()) {
             malformed("Expected a single zstd frame of the declared size");
         }
-        decompressed.resize(h.decoded);
-        const auto n =
-            ZSTD_decompress(decompressed.data(), decompressed.size(), bytes.data(), bytes.size());
-        if (ZSTD_isError(n) || n != decompressed.size()) {
+        scratch.resize(h.decoded);
+        const auto n = ZSTD_decompress(scratch.data(), scratch.size(), bytes.data(), bytes.size());
+        if (ZSTD_isError(n) || n != scratch.size()) {
             malformed("Cannot decompress event record");
         }
-        bytes = decompressed;
+        bytes = scratch;
+    } else if (reinterpret_cast<std::uintptr_t>(bytes.data()) % alignof(std::uint64_t)) {
+        // Raw records can start at any byte in a range response. The generated
+        // FlatBuffer accessors require an aligned base.
+        scratch.assign(bytes.begin(), bytes.end());
+        bytes = scratch;
     }
-    return EventAccess::freeze(decodeEventFlatBuffer(bytes, remaining));
+    verifyEventFlatBuffer(bytes);
+    return bytes;
+}
+
+EventScene detail::decodeBudgetedEvent(Bytes record, std::size_t &remaining) {
+    std::vector<std::byte> scratch;
+    return materializeEvent(unpackEventRecord(record, scratch), remaining);
 }
 
 EventScene decodeEventRecord(std::span<const std::byte> record) {
