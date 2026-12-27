@@ -1,22 +1,18 @@
-# Maintainability follow-up: Stage 6 + Stage 7 roadmap
+# Maintainability follow-up: completed stages 6 and 7
 
-Overview and sequencing for the two remaining items from the 2026-07
-maintainability review, based on `maintainability-1-6`. The full design detail
-for each lives in its own guide:
+This document records the last two changes from the July 2026 maintainability
+review and the original plan for implementing them on `maintainability-1-6`.
 
 - **Stage 7** — [build-pipeline-dedup.md](build-pipeline-dedup.md)
 - **Rest of Stage 6** — [viewer-app-decomposition.md](viewer-app-decomposition.md)
-
-This document is the top-level roadmap: what the two efforts are, the decisions
-that shape them, the order to land them in, and how much is machine-verifiable.
 
 ## Status
 
 Implemented. All items landed: Stage 7 (`BuildPipeline` core + the four
 call-site rewires) and the rest of Stage 6 (`DynamicRenderScale`, `IblBaker`,
-`PngExporter`, `BuildController`). The CI-verifiable pieces are covered by unit
+`PngExporter`, `BuildController`). The CI-verifiable pieces were covered by unit
 tests — `tests/tessellation/test_build_pipeline.cpp` (7a/7e, six cases) and
-`tests/viewer/test_dynamic_render_scale.cpp` (6f) — and the full suite passes.
+`tests/viewer/test_dynamic_render_scale.cpp` (6f) — and the full suite passed.
 The viewer-coupled pieces (7b native, 6g/6h/6i) were compiled *and* run-verified
 in a native D3D11 viewer build: loading the ODD through the reworked
 `SceneBuildJob`/`BuildPipeline`, applying an angle cut, tessellating (1299 nodes

@@ -303,6 +303,14 @@ its own archive. Append `--web-assets build/emscripten/RelWithDebInfo`
 for a local WASM build. Both commands also accept a JSON map up to 64 MiB
 and the same format and energy options as native replay.
 
+[WebGPU](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/gpu)
+requires a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts).
+The default `viewer serve` address, `http://127.0.0.1`, qualifies on the
+machine running the browser. An SSH tunnel works too if you open its local
+port on that address. For a phone connecting to a computer by LAN address
+or hostname, use trusted HTTPS to enable WebGPU. The default viewer selects
+WebGL2 when the browser does not expose WebGPU.
+
 Share a particular event with `?event=8504001%2F330000` or `?eventIndex=1`.
 A URL choice overrides the manifest default. Repeated keys require the
 zero-based index. For a published source, **Sync to URL** writes the

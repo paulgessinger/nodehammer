@@ -2,9 +2,8 @@ Canonical tessellation
 ======================
 
 TessellationPass and TessellationJob now accept semantic::Scene directly.
-The CLI, public tessellate/build API, and viewer BuildPipeline use that path
-when no boolean wedge is requested. Shared geometry catalogs are borrowed,
-not copied into an expanded scene.
+The CLI, public tessellate/build API and viewer BuildPipeline use that path.
+Tessellation borrows the shared geometry catalogs.
 
 OccurrenceNodes indexes subtree sizes and daughter preorder offsets once per
 reachable volume definition. A lookup resolves one occurrence's transforms,
@@ -27,10 +26,10 @@ This is not a promise of constant memory for rendering a large detector.
 Rule evaluation and the progress-count traversal still visit occurrences;
 merge-cache lookup still follows descendant rule resolution.
 
-Boolean wedge cutting mutates individual placements and still uses the
-expanded path. BuildPipeline expands only when a wedge is requested, releases
-the canonical preparation copy, then runs the existing cut and tessellation
-jobs. Removing that expansion is a separate follow-up.
+The viewer BuildPipeline now carries wedge cuts in an occurrence overlay
+that tessellation reads directly (see canonical-wedge-cut.txt). The separate
+convert --wedge-cut command still expands the scene before cutting so it can
+write the modified placements to semantic outputs.
 
 Validation and reproduction
 ---------------------------

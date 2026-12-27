@@ -10,10 +10,10 @@ consumes that overlay, including filtered child lists for merge_descendants.
 Bounds/classification/pruning iterate in budgeted slices and retain the single
 progress notification from the preceding commit.
 
-The expanded overload remains as a differential reference and for the existing
-CLI convert --angle-cut semantic-export path. The overlay is transient and is
-not serialized as NHS9: converting that CLI path requires folding occurrence
-edits into exportable shared definitions. No fixture or codec changes here.
+The expanded overload remains as a differential reference and for the CLI.
+The viewer's overlay is transient. To preserve the cut in semantic outputs,
+convert --wedge-cut expands the scene, applies the cut and rebuilds the
+canonical scene before writing any output.
 
 Validation
 ----------

@@ -1,8 +1,10 @@
 Shared geometry migration: review order
 ======================================
 
-The implementation is split into three draft PRs, each based on the previous one.
-Review and merge them bottom-up; retarget the next PR after its base merges.
+This historical guide records the original three-PR migration. Later work
+added canonical tessellation and wedge cutting, accelerated selection and
+changed the NHS9 encoding. See canonical-tessellation.txt, canonical-wedge-cut.txt,
+selection-evaluation.txt and nhs9-current.txt for the current implementation.
 
 1. #109 — expanded types and common catalogs
    https://github.com/paulgessinger/nodehammer/pull/109
@@ -35,9 +37,8 @@ independently. Three real NHS9 detector files re-encode byte-identically.
 The native benchmark is manual-only: build nodehammer_selection_bench explicitly,
 then use scripts/selection-bench.sh. It is excluded from default builds and CI.
 
-The ROOT quadrilateral-facet conversion fix remains separate (#108); FCC-ee
-configs and generated geometries stay in locally ignored analysis/fccee. ALLEGRO's
-DD4hep fix remains #106. Fully lazy tessellation, large-IDEA filter acceleration,
-encoding-size optimization and project-level upgrade are follow-ups. WASM timing
-requires an SDK environment. The format uses FlatBuffers and whole-file zstd;
-chunking remains deferred.
+The original review excluded the ROOT quadrilateral-facet fix (#108) and
+ALLEGRO's DD4hep fix (#106). See fixtures/configs/fccee/ for the published
+presets and docs/wasm-profiling.md for later IDEA measurements. The upgrade
+command handles geometry files only. Project-level upgrades and chunking
+remain deferred.

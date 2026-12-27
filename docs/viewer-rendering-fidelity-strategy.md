@@ -4,33 +4,31 @@ Plan for improving the viewer's visual quality while keeping rendering
 features additive, configurable, and safe for geometry with very close
 surfaces.
 
-This document is forward-looking. It describes a staged target shape for the
-viewer renderer; it is not an implementation record.
-
 ## Status
 
-Steps 1–12 of the implementation order are landed: the full offscreen
-post-process stack (color+depth target, composite pass, depth debug,
-FXAA, HDR + tonemap with ACES/Reinhard/AgX selector), the cheap
-GPU-material wiring (emissive, alpha mask, per-material `doubleSided`),
-screen-space ambient occlusion (GTAO, depth-only, full resolution,
-single FS pass), a Nishita-style procedural sky baked through the IBL
-pipeline, and a visible background dome sampled from the IBL prefilter
-cubemap in the composite pass. The analytical directional light and
-the IBL bake share a single sun-direction source of truth. Reversed-Z
-is preserved end-to-end; ImGui still renders in the swapchain pass.
+Steps 1–12 of the original plan shipped. Subsequent changes added the
+following features.
 
-**Quality settings + UI** (`src/viewer/render_quality.hpp`,
-`src/viewer/ui/view_panel.cpp`). Live: `debug_view`, `enable_fxaa`,
-`enable_hdr`, `enable_tonemap`, `exposure_stops`, `tonemap_mode`
-(ACES/Reinhard/AgX), `enable_ao`, `ao_intensity`, `ao_radius`,
-`ao_thickness`, `background`. Stubs (wired into the UI but
-no-op): `render_scale`, `msaa_samples`, `ibl_quality`, `enable_bloom`.
-The View panel also exposes the tri-state cull override (`auto / force
-on / force off`) introduced in step 9, and a **Lighting** section with
-sun azimuth/elevation, sun intensity, sky model selector
-(Gradient/Nishita), turbidity, and ground albedo. Edits flip
-`IblSettings` and trigger the existing 300 ms debounced rebake.
+- The viewer uses FXAA during navigation. Dynamic resolution scaling is
+  off by default. Enable it to let the viewer adjust resolution as the
+  camera moves. [Progressive AA](../README.md#progressive-antialiasing)
+  averages subpixel samples after motion stops. [Hull LOD](calo-moire-plan.md)
+  selects a representation for each stack based on its projected size.
+- [Live GTAO](live-ao-plan.md) uses the current frame's depth with optional
+  bilateral denoising. WebGL2 skips AO and uses logarithmic depth. The other
+  backends use reversed-Z.
+- [Studio lighting and the wedge light](../README.md#lighting-a-cutaway)
+  have independent directional shadows. The [visible background](../README.md#viewer-background)
+  can use a solid color without changing the lighting. Studio has a fixed
+  backdrop when the sky option is selected.
+- **View > Render Quality** controls rendering and antialiasing. The debug
+  panel exposes IBL bake sample counts. Bloom and MSAA remain proposals.
+
+## Original design and implementation notes
+
+The following notes describe the renderer at earlier stages. The status
+above and the [current settings](../src/viewer/render_quality.hpp) take
+precedence over the original sequencing and examples below.
 
 **Pass topology** (`src/viewer/app.cpp::App::Impl::render`):
 
@@ -123,26 +121,15 @@ in FS), `doubleSided` (per-material cull pipeline selection;
 debug-override knob preserved). BLEND, transmission, specular/IOR,
 clearcoat, anisotropy still on the IR side, not yet uploaded.
 
-What this unlocks: bloom, MSAA, render scale, TAA, contact shadows,
-specular/IOR/clearcoat material upgrades, and the remaining
-environment-content work (HDRI loading, look-dev split between visible
-background and lighting environment) all hang off the existing pass
-topology, the existing UBO shapes, or the existing `RenderMaterial`
-fields without further structural surgery.
-
-Remaining (steps 13+): HDRI loading (`.hdr`/`.exr` equirectangular),
-specular/IOR/clearcoat material upgrades, bloom, multi-scattering BRDF
-+ bent-normal AO into IBL diffuse, MSAA, adaptive quality, contact
-shadows, then BLEND/transmission and TAA. See section 13 for the full
-ordered list.
+Section 13 lists the original implementation order and follow-up ideas.
 
 ---
 
-## 1. Current rendering shape
+## 1. Rendering before the offscreen pipeline
 
-The viewer currently renders the scene directly into the swapchain pass, then
-submits Dear ImGui into the same pass and commits. The scene renderer is a
-forward renderer built on sokol_gfx:
+The original viewer rendered the scene directly into the swapchain pass,
+then submitted Dear ImGui into the same pass and committed. Its forward
+renderer used sokol_gfx:
 
 - one generated scene shader (`shaders/scene.glsl`)
 - two scene pipelines, differing by cull mode
@@ -152,9 +139,8 @@ forward renderer built on sokol_gfx:
 - reversed-Z depth testing (`GREATER_EQUAL`, depth clear = `0.0`)
 - optional shader branch for metallic-roughness PBR with procedural IBL
 
-The PBR path already exists, but the current pipeline has no offscreen render
-target, HDR/tonemap pass, post-processing stack, explicit anti-aliasing pass,
-or adaptive quality controller.
+This initial pipeline supported PBR. Offscreen targets, HDR tonemapping,
+post-processing, antialiasing and adaptive render scale came later.
 
 ---
 
@@ -681,12 +667,8 @@ when `BackgroundMode::Sky` is active. Solid mode uses the chosen RGB
 color directly, bypassing exposure and tonemapping for those pixels.
 Lighting and reflections continue to use the IBL cubemap in either mode.
 
-Still optional, **not yet done**: decouple the *visible* background
-from the *lighting* environment so a user can light with a real HDRI
-but display a neutral gradient on screen — this is the standard
-look-dev pattern. Scheduled as step 18 (after HDRI loading and the
-material-fidelity passes); the current single-cubemap behavior matches
-the simpler "what you light with is what you see" mode.
+Studio uses a fixed backdrop independent of light rotation. A separate
+environment map for the background remains a proposal (step 18).
 
 ### 12.4 Bounce-light approximation
 
@@ -866,11 +848,10 @@ Done:
     landed in the same pass: all three operators live in
     `composite.glsl` and the CPU side packs `tonemap_mode` into
     `tonemap_params.y` (-1 for passthrough when tonemap is off).
-    **Look-dev split** (decouple visible background from lighting
-    environment) is *not* yet implemented; the dome currently always
-    shows the same content that drives the IBL.
+    Solid colors and the Studio backdrop now allow the visible background
+    to differ from the lighting environment.
 
-Next, ordered by perceived-quality ROI:
+Original follow-up proposals, in their initial order
 
 13. **HDRI loading** (`.hdr` / `.exr` equirectangular) with a small
     built-in set; reuse the existing IBL bake path. (Tonemap
@@ -888,14 +869,15 @@ Next, ordered by perceived-quality ROI:
     neutral gradient generator) that drives the visible dome while
     the IBL keeps using the lit environment.
 19. Optional MSAA target allocation and resolve.
-20. Adaptive quality controller.
-21. Screen-space contact shadows; then optional single-cascade
-    directional shadow map.
+20. Adaptive quality beyond the existing dynamic render scale.
+21. Screen-space contact shadows. Directional shadows are available for
+    the Studio key and wedge lights.
 22. **`alphaMode = BLEND`** (needs sorting or OIT) and
     **`transmissionFactor`** (needs an opaque-color resolve target);
     land after the composite pass infrastructure can host them.
-23. TAA and **anisotropy** (needs a stable tangent frame from
-    generated geometry) once the core path is stable.
+23. Temporal antialiasing during motion and **anisotropy** (needs a
+    stable tangent frame from generated geometry). Progressive AA already
+    covers stationary views.
 
 The important sequencing rule still holds: any feature that touches
 depth comes after the offscreen target abstraction and depth debug

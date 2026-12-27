@@ -1,8 +1,9 @@
-# Calorimeter moiré: prefilter + hull-LOD plan / handoff
+# Calorimeter moiré, material prefiltering and hull LOD
 
-Working notes for the sampling-stack moiré work. Branch: `claude/zen-tharp-cfc5df`.
-Read this top-to-bottom before resuming — the "Diagnosis" section is why the
-later pieces exist, and "State" tells you exactly what's committed vs not.
+The viewer combines a material filter, per-instance hull level of detail
+(LOD) and [progressive antialiasing](../README.md#progressive-antialiasing)
+for still views. The [ODD calorimeter config](../fixtures/configs/odd/calorimeters.toml)
+enables stack averaging on merged staves.
 
 ## The problem
 
@@ -30,9 +31,9 @@ only ever touch axis 1. Axis 2 needs supersampling or geometric LOD.
 - Overdraw was already removed by `drop_coincident_faces` on the interior
   faces; the remaining gaps are **not coincident** (air-separated), so
   `drop_coincident_faces` can't touch them.
-- FXAA is useless here (post-process luma edges); per-object distance LOD is
-  wrong granularity (a stave spans near+far) — the fix must be per-pixel
-  (prefilter / accumulation) or finer-than-object geometry (hull LOD).
+- FXAA acts on image edges after shading. It cannot restore subpixel
+  coverage of the gaps. The prefilter acts per pixel while hull LOD
+  replaces the geometry of each distant stack.
 
 ## ODD geometry structure (verified via `nodehammer inspect tree`)
 
@@ -52,15 +53,13 @@ ECalBarrel [subdetector]            <- the ring (CONCAVE, has beam hole)
 - `merge_descendants` is already tagged on the `stave*` rules
   (`fixtures/configs/odd/calorimeters.toml`).
 
-## State
+## Implementation
 
-### Committed on `claude/zen-tharp-cfc5df`
-
-- `db38405` — **Overdraw diagnostic heatmap** (`DebugView::Overdraw`). Scene
+- **Overdraw diagnostic heatmap** (`DebugView::Overdraw`). Scene
   re-renders through an additive/no-depth pipeline; composite maps the per-pixel
   fragment count through a jet ramp. View panel → debug view → "overdraw" +
   range slider.
-- `8fdd8c6` — **Material-stack prefilter** (axis-1 shading fix):
+- **Material-stack prefilter** (axis-1 shading fix):
   - Config flag `average_material_stack` (per-rule, gated on `merge_descendants`,
     independent of `drop_coincident_faces`). Full TOML + Lua plumbing. Tags
     merged stack meshes with a `StackAverage` (avg color + feature size).
@@ -70,14 +69,7 @@ ECalBarrel [subdetector]            <- the ring (CONCAVE, has beam hole)
   - Runtime toggle `enable_material_prefilter` + `material_prefilter_scale`
     slider. Enabled on ECal/HCal staves in the ODD config (tracker excluded).
 
-### Uncommitted (working tree) — the hull-LOD prototype + a fix
-
-9 modified files (all part of ONE logical change, commit them together):
-`render.hpp`, `boolean_tessellator.{hpp,cpp}`, `tessellation_pass.cpp`,
-`render_quality.hpp`, `scene_renderer.{hpp,cpp}`, `app.cpp`,
-`view_panel.cpp`.
-
-What it does:
+### Hull generation and selection
 
 - **`convexHull(points)`** helper in `boolean_tessellator.cpp` — manifold
   `Hull()` + `manifoldToMesh` → flat-shaded watertight proxy. (Manifold has
@@ -87,10 +79,10 @@ What it does:
   hull of the whole stack, paint it the stack average (matte, metallic 0,
   roughness 1), and attach it as `RenderNode::lodProxyBindings`. Instanced per
   prototype via the merge cache (`MergeResult{detail, proxy}`).
-- Renderer: `DrawGroup::LodRole {Normal, Detail, Proxy}`; a stack emits a Detail
-  group (slabs) + a Proxy group (hull). The cull loop draws exactly one based on
-  `RenderFlags::hull_lod`. Runtime toggle `lod_hull_preview` ("hull LOD
-  (preview)" in the View panel) — GLOBAL swap for now, not per-distance.
+- [`HullFade`](../src/viewer/scene_visibility.hpp) measures the projected
+  size of each instance's bounding sphere. The renderer draws detailed
+  slabs up close and the hull farther away. Within the transition band it
+  draws both representations using complementary dither patterns.
 - **Cut-invariant, shape-agnostic average**: `C_avg` is **volume-weighted**
   (divergence theorem over each slab mesh), NOT area- or thickness-weighted.
   - Area-weighting was cut-sensitive (a phi wedge cut changes the tessellated
@@ -105,68 +97,26 @@ What it does:
     sets the prefilter transition distance (tunable via the scale slider), not
     the color — much less sensitive.
 
-Verified headlessly: compiles, all `[tessellation]`/`[ir]` tests pass, ODD
-converts clean — `Hull()` runs on all ~96 calo stack prototypes, +1632 tris
-total (~17/hull), meshes 1063→1159, materials 14→110.
+## Try it on the Open Data Detector
 
-NOT yet verified in the running viewer (the exe relink kept getting blocked by
-the running viewer — LNK1168 "cannot open nodehammer.exe for writing"; a
-non-issue on a fresh checkout).
+After a [native build](../README.md#building), run this command from the repository root.
 
-## Next steps (in order)
-
-1. **Relink + eyeball the hull LOD** in the viewer: View panel → "hull LOD
-   (preview)". Check the hulled far-field reads as approximately the calo, and
-   that the **cut vs uncut hull color is now consistent** (the volume-weighting
-   fix). If the inner-arc bulge of a wedge reads wrong, add the
-   `Hull() - beamCylinder` carve.
-2. **Commit the hull-LOD prototype** (the 9 uncommitted files) once it looks
-   right. Suggested message scope: hull LOD proxy generation + LOD-role draw
-   gating + volume-weighted cut-invariant average.
-3. **Per-distance LOD selection**: replace the global `hull_lod` toggle with
-   per-instance selection by projected screen size (detail up close, hull far).
-   The render IR (`lodProxyBindings`) and role-gated draw path already support
-   two representations; this is a per-instance choose-and-draw in the renderer.
-4. **Subdetector shell** (far LOD, concave): tessellate the mother volume solid
-   (currently `skip_geometry` on `ECalBarrel` etc.), or `Hull(allStaves) -
-   beamCylinder`, painted `C_avg`. Handles extreme zoom where ~16 wedges/ring
-   still leaves inter-wedge gaps.
-5. **Temporal accumulation** is available under
-   [View > Render Quality > progressive AA](../README.md#progressive-antialiasing).
-   The viewer jitters the projection and averages 2–32 samples in a single
-   window-sized target. The UI stays outside the average. This complements
-   geometric LOD and also covers tracker edges and gaps.
-6. Optional: a dedicated `lod_hull` config flag if we want the hull independent
-   of the shading prefilter (currently the hull reuses the
-   `average_material_stack` tag as its "this is a stack" marker). The
-   `average_material_stack` plumbing is the template — see the 9 layers it
-   touches (config_ast, config_keys, config_loader ×2, lua_config,
-   config_writer ×2, ResolvedTessellation + resolve + MergeCacheKey + hash).
-
-## Build / test / try
-
-Windows build goes through a VS dev env (the `just` recipes shell to
-`scripts/windows-msvc-cmake.ps1`, but `just`'s OS detection can pick the wrong
-branch here). The reliable incantation that worked this session:
-
-```
-# from the repo root, with build/RelWithDebInfo already conan-configured:
-"<VsDevCmd.bat>" -arch=x64 -host_arch=x64 && cd /d <repo> \
-  && call build\RelWithDebInfo\generators\conanbuild.bat \
-  && cmake --build --preset conan-relwithdebinfo --target nodehammer nodehammer_tests
+```sh
+build/RelWithDebInfo/nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd.toml open
 ```
 
-- First-time worktree setup: `conan install . -s build_type=RelWithDebInfo
-  --build=missing -c tools.cmake.cmaketoolchain:generator=Ninja -o '&:viewer=True'`
-  then `cmake --preset conan-relwithdebinfo --fresh -GNinja -DNODEHAMMER_WITH_VIEWER=ON`.
-- Run tests: `build/RelWithDebInfo/tests/nodehammer_tests.exe "[tessellation]"`.
-- Convert ODD end-to-end (exercises the merge/hull on real calo):
-  `build/RelWithDebInfo/nodehammer convert -i odd.nhb.zst -c fixtures/configs/odd.toml -o build/odd.glb`.
-- Viewer: `build/RelWithDebInfo/nodehammer viewer` (loads `odd.nhb.zst`).
-  Toggles live under View panel → Render Quality: "stack prefilter (AA)" +
-  "prefilter scale", "hull LOD (preview)", debug view → "overdraw".
-- Known gotcha: if the viewer is running, `nodehammer.exe` can't relink
-  (LNK1168). Close it first.
+Open **View > Render Quality** and try the following controls.
+
+- **hull LOD** is on by default. Zoom out to see the coarse representation.
+  **hull switch (px)** sets the midpoint of the transition (default 64 px)
+  and **hull fade band (px)** sets its half-width (default 24 px).
+  **force hull (debug)** shows all available hulls at any distance.
+  Disable hull LOD to compare with the detailed layers.
+- **stack prefilter (AA)** smooths the material colors. Under PBR,
+  [calorimeter filter](../README.md#calorimeter-reflections) also controls
+  how much metallic reflection survives as the layers become unresolved.
+- **progressive AA** averages subpixel samples once the view is still.
+  Set it to 1 to isolate the effect of the moving-view controls.
 
 ## Key files
 
@@ -180,7 +130,7 @@ branch here). The reliable incantation that worked this session:
   `mode_flags.w` enable).
 - `src/viewer/scene_renderer.{hpp,cpp}` — `GpuMesh` stack fields,
   `DrawGroup::LodRole`, LOD-gated cull/draw, `RenderFlags::{material_prefilter,
-  material_prefilter_scale, hull_lod}`.
+  material_prefilter_scale, lod_hull_enable, lod_hull_force}`.
 - `src/viewer/render_quality.hpp` — the runtime toggles/sliders.
 - `src/viewer/ui/view_panel.cpp` — the UI controls.
 - `fixtures/configs/odd/calorimeters.toml` — `average_material_stack = true` on
@@ -194,4 +144,7 @@ branch here). The reliable incantation that worked this session:
   hull (bulges toward the beam). Likely invisible at LOD distance / occluded;
   `Hull() - beamCylinder` is the fix if not.
 - Inter-wedge gaps remain at the per-stave hull level; only the subdetector
-  shell closes those (step 4).
+  shell would close those. A coarser shell could use the mother volume
+  or a hull of all staves with the beam cylinder subtracted.
+- A separate config flag for hull generation could make it independent of
+  `average_material_stack`. The two viewer toggles already work independently.

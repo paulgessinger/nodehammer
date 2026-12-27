@@ -65,12 +65,12 @@ and WebGPU keep live GTAO.
 
 ## Remaining / optional (not done here)
 
-Cost knobs, if live AO's per-frame cost still matters. The current default is
-`ao_quality` Ultra (8×8 = 64 taps) at full resolution with the 25-tap denoise:
+The default `ao_quality` is Medium (4×4 = 16 taps) at full scene resolution
+with the 25-tap denoise pass. Two options remain worth measuring.
 
-- Lower defaults (Medium + `ao_resolution_scale` 0.5 + explicit bilateral
-  upsample) reclaim most of the cost — AO is low-frequency. Two-line change;
-  measure before/after.
+- Try half resolution (`ao_resolution_scale` 0.5) with explicit bilateral
+  upsampling. This reduces the number of AO pixels by three quarters.
+  Compare frame time and silhouette quality against the full-resolution default.
 - The residual noise's root cause is depth-reconstructed normals (no normal
   buffer), which is why the denoise exists. If AO needs to look better, output
   view-space normals from the forward pass (MRT, WebGL2-safe) and shrink the

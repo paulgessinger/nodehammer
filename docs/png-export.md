@@ -1,34 +1,38 @@
 # High-resolution PNG export (viewer screenshots)
 
-Status: native/Metal path landed and verified. Backend-based readback in place
-for Metal (verified), WebGL2/GLES3 and WebGPU (both compile + link in the wasm
-build; browser runtime verification still pending), desktop GLCORE (Linux) and
-D3D11 (Windows) — the latter two compile + link in CI; runtime verification on
-those backends is still pending.
+Readback is implemented on all five backends. Metal output has been checked
+visually. The [Windows viewer verification](maintainability-stage-6-7-plan.md#status)
+exercised the D3D11 export state machine end to end. Separate pixel checks
+on Windows and runtime checks on Linux and in browsers are listed
+[below](#remaining-verification).
 
-## Goal
+## Export a screenshot
 
-Let the viewer export a PNG of the current view. The export dials every quality
-knob to maximum, renders the frame at a high (supersampled) resolution, then
-scales it down to a configurable output size and writes/downloads a PNG. Works
-on both native and web.
+Choose **File > Export PNG** in the viewer. For a one-shot capture with the
+native CLI, run the following from the repository root with a working GPU
+context. The viewer quits after exporting.
+
+```sh
+nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd.toml shot \
+  -o odd.png --shot-width 1280 --shot-height 720 --supersample 2
+```
 
 ## Design
 
 SSAA pipeline — render big, average down:
 
-1. **Render** the scene at `output × supersample` with a maxed quality snapshot
-   (FXAA Ultra, AO Ultra, full-res AO, HDR, no dynamic scale, no pause). The
-   output dimensions also drive the camera aspect ratio for the exported frame,
-   independent of the live window.
+1. **Render** the scene at `output × supersample` with FXAA Ultra, full-resolution
+   AO Ultra and HDR where supported. Export disables dynamic scaling,
+   progressive AA and pause. Output dimensions determine the camera aspect
+   ratio independently of the live window.
 2. **Composite** that converged frame into a dedicated offscreen LDR target
-   (`export_out_rt`), using the swapchain's color/depth formats so the existing
+   (`PngExporter::outTarget()`), using the swapchain's color/depth formats so the existing
    composite pipeline validates against it.
 3. **Read back** the LDR target GPU→CPU.
 4. **Downscale** by the supersample factor (exact integer box filter) and
    **encode** PNG (vendored `stb_image_write`).
-5. **Deliver**: native writes to the working directory; web triggers a browser
-   download.
+5. **Deliver** the PNG to the chosen CLI path, the native viewer's working
+   directory or a browser download.
 
 Only two things are platform/backend specific: **GPU readback** (per graphics
 backend) and **file delivery** (write vs. download). Everything else is shared.
@@ -58,14 +62,15 @@ freed with the `sg_image`.
   (`begin` / `poll` / `reset`, `ReadbackStatus`). Returns tightly-packed RGBA8,
   top-left origin (each backend handles BGRA→RGBA swizzle and bottom-left flips).
   Also declares `makeReadbackColorImage` — a per-backend hook for creating the
-  export target's color image (see the WebGPU `CopySrc` note below).
+  export target's color image (see the WebGPU `CopySrc` note above).
 - `src/viewer/png_export_readback_<backend>.{cpp,mm}` — one impl per graphics
   backend, selected in CMake by the `SOKOL_<backend>` being compiled.
-- `src/viewer/app.cpp` — export state machine + render integration.
+- `src/viewer/png_exporter.cpp` — export state machine and file delivery.
+- `src/viewer/app.cpp` — render integration.
 - `src/viewer/ui/{view_panel,menu_bar,ui_context}.*` — UI + action wiring.
 - `src/viewer/platform*.{cpp,mm}` + `src/viewer/platform.hpp` —
   `saveExportedImage` (native file write / web download).
-- `src/cli/cmd_viewer.cpp` — headless `--screenshot` CLI mode.
+- `src/cli/cmd_viewer_native.cpp` — native `viewer shot` CLI mode.
 
 ### Export state machine (driven from `App::Impl::onFrame`)
 
@@ -73,9 +78,8 @@ freed with the `sg_image`.
 
 - **Rendering**: reuse the live scene/AO pipeline, but `render()` overrides the
   target dims to the export resolution and swaps in the maxed quality snapshot
-  for the frame (restored before returning). Render ~8 frames so the GTAO
-  temporal denoise + frame-late AO history converge; on the last one, also
-  composite into `export_out_rt`.
+  for the frame (restored before returning). After eight warm-up frames,
+  composite the capture frame into the export target.
 - **WaitGpu**: a few normal frames so the capture frame's GPU work drains before
   readback (on Metal a later `sg_begin_pass` blocks on the in-flight semaphore,
   guaranteeing completion).
@@ -97,7 +101,7 @@ sokol_lib backend)` maps:
 | `SOKOL_WGPU`     | `png_export_readback_wgpu.cpp`      | Done (compiles/links); browser verify pending. `copyTextureToBuffer` + async map. |
 | `SOKOL_GLES3`    | `png_export_readback_gl.cpp`        | Done (compiles/links); browser verify pending. FBO + `glReadPixels` (flip rows). |
 | `SOKOL_GLCORE`   | `png_export_readback_gl.cpp`        | Done (compiles/links in CI); runtime verify pending. Same FBO path; libGL entry points via `GL_GLEXT_PROTOTYPES`. |
-| `SOKOL_D3D11`    | `png_export_readback_d3d11.cpp`     | Done (compiles/links in CI); runtime verify pending. Staging-texture `CopyResource` + `Map` (swizzle BGRA→RGBA). |
+| `SOKOL_D3D11`    | `png_export_readback_d3d11.cpp`     | Export state machine exercised on Windows. Staging-texture `CopyResource` + `Map` (swizzle BGRA→RGBA). |
 
 sokol exposes the native handles needed for each:
 `sg_mtl_device` / `sg_mtl_query_image_info`,
@@ -116,14 +120,10 @@ sokol exposes the native handles needed for each:
   - UI: width / height / supersample + "Export PNG" in the View panel and File
     menu, progress toast.
   - Platform delivery: native cwd write; web `nh_viewer_download_bytes` download.
-  - Headless `viewer --screenshot <path> [--screenshot-width/-height/-supersample]`
-    CLI mode (renders one PNG on startup, then quits).
-  - Verified: `nodehammer viewer --input odd.nhb.zst --config fixtures/configs/odd.toml
-    --screenshot out.png` produces a correct ODD render at the requested size and
-    aspect (tested 1280×720 @2× and 800×600 @3×). All 335 unit tests pass.
+  - The native one-shot capture produced correct ODD renders at the requested
+    size and aspect (1280×720 at 2× and 800×600 at 3×).
 
-- **Phase 2 — backend-based readback restructure + GL/WebGPU TUs**
-  (CMake restructure committed in `WIP png exporrt`; TUs uncommitted):
+- **Phase 2 — backend-based readback for GL, WebGPU and D3D11**
   - `nh_add_viewer_lib` takes the backend and selects the readback TU by
     `SOKOL_<backend>`; call sites in the root `CMakeLists.txt` updated. Removed
     the platform-named `png_export_readback_web.cpp` / `_native_other.cpp` stubs.
@@ -152,14 +152,15 @@ sokol exposes the native handles needed for each:
     changes; the emscripten build configures and both `nodehammer-{gles3,wgpu}`
     bundles compile + link with their readback TUs.
 
-## Next
+## Remaining verification
 
-1. **Verify web in a browser** (`just wasm-serve`) — export from both the gles3
-   and wgpu bundles and confirm the downloaded PNG is correct (not blank /
-   wrong-channel / vertically flipped). Watch the WebGPU path in particular: the
-   `AllowSpontaneous` map callback firing between frames is the one thing that
-   couldn't be checked at compile time.
-2. Commit Phase 2 (optionally fold the `WIP png exporrt` commit into it).
+- **Linux and Windows** — run the ODD command above. Check the image size,
+  orientation and color channels. The Windows run recorded above did not
+  document a separate pixel check.
+- **WebGL2 and WebGPU** — run `just wasm` and `just wasm-serve`. Confirm the
+  active backend for each run, export the same view and check each download
+  for blank frames, swapped channels or a vertical flip. On WebGPU, confirm
+  that the asynchronous map callback completes between frames.
 
 ## Open questions / possible follow-ups
 
