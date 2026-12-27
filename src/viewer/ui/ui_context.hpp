@@ -79,6 +79,7 @@ struct UiActions {
     std::function<void()> save_archive;
     /// Publish the current project as a self-contained web package (web only).
     std::function<void()> publish_package;
+    std::function<void()> replace_saved_copy;
     std::function<void()> frame_scene;
     std::function<DetectorTree *()> geometry_tree;
     std::function<void(GeometryAction, std::size_t)> geometry_action;
@@ -194,6 +195,8 @@ struct ViewerUiContext {
     /// The current project can be promoted to an archive bundle (has a scene and
     /// isn't already in archive mode).
     bool can_create_archive{false};
+    /// Also true for a folder or loose files before a scene has built.
+    bool can_close_project{false};
 
     bool has_scene{false};
     bool scene_uploaded{false};

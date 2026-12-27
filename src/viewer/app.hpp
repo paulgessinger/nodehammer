@@ -135,15 +135,15 @@ class App {
     void addPackageFile(const std::string &name, std::span<const std::byte> bytes);
     void finalizePackage(std::string_view error);
 
-    /// Web application-mode IDB persistence hooks (no-ops on native / viewer mode):
+    /// Web persistence and tab-close hooks. Only application mode writes to IndexedDB.
     ///   - `restoreWebProjectFromIdb()` kicks the async cold-load at startup.
-    ///   - `onProjectBlobLoaded(bytes)` is the runtime callback for that load;
-    ///     it restores the saved working set if the project is still pristine.
-    ///   - `flushWebProjectPersistence()` force-writes the working set to IDB
-    ///     (called on `beforeunload`).
+    ///   - Load and save callbacks report the outcome of each transaction.
+    ///   - `flushWebProjectPersistence()` requests a save and returns whether
+    ///     unsaved changes still require a browser unload warning.
     void restoreWebProjectFromIdb();
-    void onProjectBlobLoaded(std::span<const std::byte> bytes);
-    void flushWebProjectPersistence();
+    void onProjectBlobLoaded(std::span<const std::byte> bytes, bool success);
+    void onProjectBlobSaved(std::uint32_t request, bool success);
+    bool flushWebProjectPersistence();
 
     /// Promote the current project into an in-memory archive bundle seeded with
     /// its archivable content (build closure for filesystem mode, whole working
@@ -159,9 +159,13 @@ class App {
     void setCameraPose(const Camera &camera, bool animate = false);
 
 #ifndef __EMSCRIPTEN__
-    /// Serialize the active archive to `path`, binding it there (native save-as).
-    /// Called by the save-archive picker once the user has chosen a path.
-    void saveActiveArchiveTo(const std::filesystem::path &path);
+    /// Enable native loose-file recovery and try to resume a previous session.
+    /// Only invoked for the ordinary interactive launch without explicit inputs.
+    [[nodiscard]] bool restoreNativeProject();
+
+    /// Save the active archive or export a loose project. An empty path cancels
+    /// the pending save, including any deferred close, replacement or quit.
+    void saveActiveArchiveTo(const std::filesystem::path &path, std::string_view error = {});
 #endif
 
     /// Flush viewer state immediately. Normal frame/end-of-app saves call this

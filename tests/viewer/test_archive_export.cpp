@@ -3,6 +3,7 @@
 #include <detail/file_io.hpp>
 #include <viewer/archive_project_fs.hpp>
 #include <viewer/filesystem_project_fs.hpp>
+#include <viewer/project_change.hpp>
 #include <viewer/project_manifest.hpp>
 #include <viewer/zip_working_set.hpp>
 
@@ -238,4 +239,137 @@ TEST_CASE("buildArchiveWorkingSet refreshes a stale manifest on a complete backe
     REQUIRE(parsed.has_value());
     REQUIRE(parsed->config_key == "scene.toml");
     REQUIRE(parsed->geometry_key == "scene.nhb.zst");
+}
+
+TEST_CASE("Loose export changes only stale manifest roots", "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    BagProjectFs bag;
+    const std::string prefix = "\xEF\xBB\xBFproject = { title = 'caf\xC3\xA9', geometry = ";
+    const std::string suffix = ", custom = 7 } # keep this\r\n[view]\r\nauto_orbit = true\r\n";
+    const auto original = prefix + "'old.nhb', config = 'old.toml'" + suffix;
+    bag.addBytes("nodehammer.toml", asBytes(original));
+    bag.addBytes("today's.toml", asBytes("# scene"));
+    bag.addBytes("new.nhb", asBytes("detector"));
+    auto archive = buildLooseArchive(bag, "today's.toml", "new.nhb");
+    const auto file = archive.read("nodehammer.toml");
+    REQUIRE(file);
+    const auto roots = parseProjectManifest(file->span());
+    REQUIRE(roots);
+    CHECK(roots->config_key == "today's.toml");
+    CHECK(roots->geometry_key == "new.nhb");
+    const auto text = asString(file->span());
+    CHECK(text.starts_with(prefix));
+    CHECK(text.ends_with(suffix));
+    CHECK(asString(bag.resolve("nodehammer.toml").file.bytes.span()) == original);
+
+    auto incomplete = buildLooseArchive(bag, "today's.toml", {});
+    CHECK(asString(incomplete.read("nodehammer.toml")->span()) == original);
+}
+
+TEST_CASE("Loose export completes view-only and partial manifests", "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    const std::string view = "[view]\nauto_orbit = true # keep this";
+    for (const std::string prefix :
+         {"", "[project] # scene\nconfig = 'old.toml'\n", "[project]\ngeometry = 'old.nhb'\n",
+          "project = { config = 'old.toml' }\n", "project.geometry = 'old.nhb'\n"}) {
+        CAPTURE(prefix);
+        BagProjectFs bag;
+        bag.addBytes("nodehammer.toml", asBytes(prefix + view));
+        bool omitted = true;
+        auto archive = buildLooseArchive(bag, "scene.toml", "det.nhb", &omitted);
+        CHECK_FALSE(omitted);
+        const auto file = archive.read("nodehammer.toml");
+        REQUIRE(file);
+        const auto roots = parseProjectManifest(file->span());
+        REQUIRE(roots);
+        CHECK(roots->config_key == "scene.toml");
+        CHECK(roots->geometry_key == "det.nhb");
+        CHECK(asString(file->span()).contains(view));
+        if (prefix.contains("# scene")) {
+            CHECK(asString(file->span()).contains("[project] # scene\n"));
+        }
+    }
+}
+
+TEST_CASE("Loose export preserves active configs and incompatible TOML",
+          "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    const auto check = [](std::string_view original, std::string_view config) {
+        BagProjectFs bag;
+        bag.addBytes("nodehammer.toml", asBytes(original));
+        bool omitted = false;
+        auto archive = buildLooseArchive(bag, config, "det.nhb", &omitted);
+        CHECK(omitted);
+        CHECK(asString(archive.read("nodehammer.toml")->span()) == original);
+    };
+    check("[view]\nauto_orbit = true\n", "nodehammer.toml");
+    check("[project]\nconfig = 'old'\ngeometry = 'other'\n", "nodehammer.toml");
+    check("custom = 1", "scene.toml");
+    check("[view\n", "scene.toml");
+    check("[project]\ngeometry = 123\n", "scene.toml");
+}
+
+TEST_CASE("Archive save prompts guard dirty working sets and failed writes",
+          "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    TempDir dir{"save_prompt"};
+    ArchiveProjectFs project{ZipWorkingSet::create(), ArchiveProjectFs::Provenance::Empty};
+    REQUIRE(projectSavePrompt(project, ProjectChange::Close, true) == SavePrompt::None);
+    project.addBytes("config.toml", asBytes("a = 1"));
+    REQUIRE(projectSavePrompt(project, ProjectChange::Close, false) == SavePrompt::SaveAs);
+    REQUIRE(projectSavePrompt(project, ProjectChange::Replace, true) == SavePrompt::Download);
+    REQUIRE(projectSavePrompt(project, ProjectChange::Quit, true) == SavePrompt::None);
+    const auto original = project.serialize();
+    ArchiveProjectFs restored{ZipWorkingSet::openFromBytes(original),
+                              ArchiveProjectFs::Provenance::Empty};
+    REQUIRE_FALSE(restored.dirty());
+    REQUIRE(projectSavePrompt(restored, ProjectChange::Close, true) == SavePrompt::Download);
+    REQUIRE(projectSavePrompt(project, ProjectChange::Close, true) == SavePrompt::Download);
+
+    const auto archive = dir.root / "project.nhproj";
+    REQUIRE(project.saveTo(archive));
+    ArchiveProjectFs bound{archive};
+    REQUIRE(projectSavePrompt(bound, ProjectChange::Replace, false) == SavePrompt::None);
+    bound.removeKey("config.toml");
+    REQUIRE(bound.list().empty());
+    for (auto action : {ProjectChange::Close, ProjectChange::Replace, ProjectChange::Quit}) {
+        REQUIRE(projectSavePrompt(bound, action, false) == SavePrompt::Save);
+    }
+    const auto blocked = dir.root / "directory.nhproj";
+    std::filesystem::create_directory(blocked);
+    REQUIRE_FALSE(bound.saveTo(blocked));
+    REQUIRE(std::filesystem::is_directory(blocked));
+    REQUIRE(bound.dirty());
+    REQUIRE(bound.path() == archive);
+    REQUIRE(nodehammer::detail::file_io::readFile(archive) == original);
+    REQUIRE(bound.save());
+    REQUIRE(projectSavePrompt(bound, ProjectChange::Quit, false) == SavePrompt::None);
+}
+
+TEST_CASE("Atomic saves preserve an existing sibling and failed-save destinations",
+          "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    TempDir dir{"safe_rename"};
+    dir.write("scene.toml", "original");
+    dir.write("scene.toml.nhtmp", "sibling");
+    std::string err;
+    const auto path = dir.root / "scene.toml";
+    REQUIRE(writeBytesAtomic(path, asBytes("updated"), err));
+    REQUIRE(asString(nodehammer::detail::file_io::readFile(path)) == "updated");
+    REQUIRE(asString(nodehammer::detail::file_io::readFile(dir.root / "scene.toml.nhtmp")) ==
+            "sibling");
+    REQUIRE_FALSE(writeBytesAtomic(path, asBytes("cannot stage"), err, dir.root / "missing"));
+    REQUIRE_FALSE(err.empty());
+    REQUIRE(asString(nodehammer::detail::file_io::readFile(path)) == "updated");
+}
+
+TEST_CASE("The CLI's initial loose inputs are clean until another file is added",
+          "[viewer][archive_export]") {
+    using namespace nodehammer::viewer;
+    BagProjectFs bag;
+    bag.addBytes("config.toml", asBytes("a = 1"));
+    const auto initial = bag.generation();
+    REQUIRE(projectSavePrompt(bag, ProjectChange::Quit, false, initial) == SavePrompt::None);
+    bag.addBytes("extra.toml", asBytes("b = 2"));
+    REQUIRE(projectSavePrompt(bag, ProjectChange::Quit, false, initial) == SavePrompt::SaveAs);
 }

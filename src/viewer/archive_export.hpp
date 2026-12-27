@@ -33,13 +33,20 @@ ZipWorkingSet buildArchiveWorkingSet(const ProjectFs &fs, std::string_view confi
                                      std::string_view geometry_key,
                                      std::vector<std::string> *skipped = nullptr);
 
+/// Save a flat loose-file bag, including incomplete projects. Preserve every
+/// dropped file. If both roots are selected, update the manifest or report
+/// `roots_omitted` when nodehammer.toml must be kept intact (e.g. scene config).
+/// Throw if a file cannot be read.
+ZipWorkingSet buildLooseArchive(const ProjectFs &bag, std::string_view config_key,
+                                std::string_view geometry_key, bool *roots_omitted = nullptr);
+
 #ifndef __EMSCRIPTEN__
 /// Durably write `bytes` to `target`: sibling temp file + fsync + rename over the
-/// target + parent-dir fsync (POSIX); best-effort remove+rename on Windows. On
-/// failure returns false and fills `err`. Shared by `ArchiveProjectFs::saveTo`
-/// and the App's save-as path. Native only — web persists by download.
+/// target + parent-dir fsync (POSIX). An optional staging directory on the same
+/// filesystem keeps interrupted saves outside a recoverable bag's listing.
+/// On failure returns false and fills `err`, leaving the destination in place.
 bool writeBytesAtomic(const std::filesystem::path &target, std::span<const std::byte> bytes,
-                      std::string &err);
+                      std::string &err, const std::filesystem::path &staging_dir = {});
 #endif
 
 } // namespace nodehammer::viewer

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -29,13 +30,13 @@ inline constexpr bool kIsWeb = false;
 inline void webStartupStatus(const char *) {}
 #endif
 
-/// Construct the App's "empty project" backend. Native returns a
-/// write-through `NativeBagProjectFs` rooted at a process-owned tmp
-/// dir (strategy doc step 3); web returns an empty `ArchiveProjectFs`
-/// working set (provenance `Empty`, §0 reshape / R1) that loose drops
-/// accumulate into and application mode persists to IDB. Defined
-/// per-platform so the App TU stays free of backend headers.
+/// Temporary native bag or empty web archive working set.
 std::unique_ptr<ProjectFs> makeEmptyBag();
+
+#ifndef __EMSCRIPTEN__
+/// App-owned location reserved for a native interactive loose-file project.
+std::filesystem::path nativeRecoverySlot();
+#endif
 
 struct WindowCustomizationRequest {
     std::string persistence_id{"nodehammer.viewer.window"};
@@ -175,12 +176,11 @@ class Platform {
     /// makes the web app feel native — it survives reload). Native is a no-op:
     /// native modes persist through their own on-disk backing.
     ///   - `loadProjectBlob()` kicks an async IDB read; when it resolves the
-    ///     runtime calls `App::onProjectBlobLoaded(bytes)` (empty span on a miss).
-    ///   - `saveProjectBlob(bytes)` writes the blob (fire-and-forget).
-    ///   - `clearProjectBlob()` deletes it (Close project).
+    ///     runtime calls `App::onProjectBlobLoaded` (empty span on a miss).
+    ///   - `saveProjectBlob` writes the blob or clears it for an empty span.
+    ///     `App::onProjectBlobSaved` reports transaction completion or failure.
     void loadProjectBlob();
-    void saveProjectBlob(std::span<const std::byte> bytes);
-    void clearProjectBlob();
+    void saveProjectBlob(std::span<const std::byte> bytes, std::uint32_t request);
 
     /// Fetch all runtime files for web publishing. Pass them to App::addPackageFile
     /// and finish with App::finalizePackage, reporting failures there too.
@@ -214,8 +214,8 @@ class Platform {
 
     /// Request a "save archive as…" gesture for the active (unbound) archive.
     /// Native records a latch drained by `drainPickers()` that runs an NFD save
-    /// dialog and, on confirm, calls `App::saveActiveArchiveTo(path)` (binding the
-    /// archive to the chosen path). Web is a no-op — web archives persist via
+    /// dialog and calls `App::saveActiveArchiveTo(path)` with the selected path
+    /// or an empty path on cancellation. Web is a no-op — web archives persist via
     /// `downloadArchive`.
     void saveArchivePicker();
 

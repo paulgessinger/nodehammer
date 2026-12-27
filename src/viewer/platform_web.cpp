@@ -119,72 +119,88 @@ EM_JS(int, nh_viewer_download_bytes,
 });
 // clang-format on
 
-// IndexedDB blob store for web application-mode project persistence. One object
-// store ("blobs") in DB "nodehammer" keyed by a short string; values are the raw
-// `.nhproj` bytes as a Uint8Array. Reads are async: on completion the runtime is
-// called back at Module._nh_viewer_project_blob_loaded(ptr,len) (len 0 = miss).
+// Keep transactions on one connection. A queued clear or replacement must
+// run after an older save even when the previous write has not committed.
 // clang-format off
 EM_JS(void, nh_viewer_idb_open_helper, (), {
-    // Lazily define a shared open() helper the get/put/delete calls reuse.
     if (Module['__nhIdbOpen']) { return; }
-    Module['__nhIdbOpen'] = function() {
-        return new Promise(function(resolve, reject) {
-            var req = indexedDB.open('nodehammer', 1);
-            req.onupgradeneeded = function() {
-                var db = req.result;
-                if (!db.objectStoreNames.contains('blobs')) {
-                    db.createObjectStore('blobs');
-                }
-            };
-            req.onsuccess = function() { resolve(req.result); };
-            req.onerror = function() { reject(req.error); };
-        });
-    };
+    var opening = new Promise(function(resolve, reject) {
+        var req = indexedDB.open('nodehammer', 1);
+        req.onupgradeneeded = function() {
+            if (!req.result.objectStoreNames.contains('blobs')) {
+                req.result.createObjectStore('blobs');
+            }
+        };
+        req.onsuccess = function() {
+            var db = req.result;
+            if (Module['__nhIdbOpen'] !== opening) { db.close(); return; }
+            db.onversionchange = function() { db.close(); forget(); };
+            db.onclose = forget;
+            resolve(db);
+        };
+        req.onerror = function() { reject(req.error); };
+        req.onblocked = function() { reject(new Error('Browser storage is busy')); };
+    });
+    function forget() {
+        if (Module['__nhIdbOpen'] === opening) { Module['__nhIdbOpen'] = null; }
+    }
+    Module['__nhIdbOpen'] = opening;
+    opening.catch(forget);
 });
 
 EM_JS(void, nh_viewer_idb_get, (const char *key), {
     var k = UTF8ToString(key);
     nh_viewer_idb_open_helper();
-    Module['__nhIdbOpen']().then(function(db) {
-        var tx = db.transaction('blobs', 'readonly');
-        var req = tx.objectStore('blobs').get(k);
-        req.onsuccess = function() {
-            var val = req.result;
-            if (!val) {
-                Module['_nh_viewer_project_blob_loaded'](0, 0);
-                return;
-            }
-            var bytes = new Uint8Array(val);
-            var ptr = Module['_malloc'](bytes.length);
+    Module['__nhIdbOpen'].then(function(db) {
+        return new Promise(function(resolve, reject) {
+            var tx = db.transaction('blobs', 'readonly');
+            var req = tx.objectStore('blobs').get(k);
+            tx.oncomplete = function() { resolve(req.result); };
+            tx.onabort = function() { reject(tx.error); };
+        });
+    }).then(function(val) {
+        if (val === undefined) {
+            Module['_nh_viewer_project_blob_loaded'](0, 0, 1);
+            return;
+        }
+        var bytes = new Uint8Array(val);
+        if (!bytes.length) { throw new Error('Empty project data'); }
+        var ptr = Module['_malloc'](bytes.length);
+        if (!ptr) { throw new Error('Could not allocate project data'); }
+        try {
             Module['HEAPU8'].set(bytes, ptr);
-            Module['_nh_viewer_project_blob_loaded'](ptr, bytes.length);
+            Module['_nh_viewer_project_blob_loaded'](ptr, bytes.length, 1);
+        } finally {
             Module['_free'](ptr);
-        };
-        req.onerror = function() { Module['_nh_viewer_project_blob_loaded'](0, 0); };
+        }
     }).catch(function(e) {
         console.warn('nodehammer: IDB get failed', e);
-        Module['_nh_viewer_project_blob_loaded'](0, 0);
+        Module['_nh_viewer_project_blob_loaded'](0, 0, 0);
     });
 });
 
-EM_JS(void, nh_viewer_idb_put, (const char *key, const uint8_t *data, int size), {
+EM_JS(void, nh_viewer_idb_write,
+      (const char *key, const uint8_t *data, int size, uint32_t request), {
     var k = UTF8ToString(key);
-    // Copy out of the wasm heap now (it can move before the async write runs).
-    var copy = new Uint8Array(HEAPU8.subarray(data, data + size));
-    nh_viewer_idb_open_helper();
-    Module['__nhIdbOpen']().then(function(db) {
-        var tx = db.transaction('blobs', 'readwrite');
-        tx.objectStore('blobs').put(copy, k);
-    }).catch(function(e) { console.warn('nodehammer: IDB put failed', e); });
-});
-
-EM_JS(void, nh_viewer_idb_delete, (const char *key), {
-    var k = UTF8ToString(key);
-    nh_viewer_idb_open_helper();
-    Module['__nhIdbOpen']().then(function(db) {
-        var tx = db.transaction('blobs', 'readwrite');
-        tx.objectStore('blobs').delete(k);
-    }).catch(function(e) { console.warn('nodehammer: IDB delete failed', e); });
+    function failed(error) {
+        console.warn('nodehammer: IDB update failed', error);
+        Module['_nh_viewer_project_blob_saved'](request, 0);
+    }
+    try {
+        // Copy before returning to C++. Empty input explicitly clears the slot.
+        var copy = size ? HEAPU8.slice(data, data + size) : null;
+        nh_viewer_idb_open_helper();
+        Module['__nhIdbOpen'].then(function(db) {
+            var tx = db.transaction('blobs', 'readwrite');
+            var store = tx.objectStore('blobs');
+            if (copy) { store.put(copy, k); }
+            else { store.delete(k); }
+            tx.oncomplete = function() { Module['_nh_viewer_project_blob_saved'](request, 1); };
+            tx.onabort = function() { failed(tx.error); };
+        }).catch(failed);
+    } catch (error) {
+        failed(error);
+    }
 });
 // clang-format on
 
@@ -340,8 +356,12 @@ EM_JS(void, nh_viewer_install_window_observers, (uintptr_t handle), {
     // the latter is the most dependable "app is going away" signal. The viewer
     // state (root selection, UI) is written to localStorage synchronously, so it
     // survives even when the async IDB working-set flush doesn't complete.
-    function nhPersistOnExit() {
-        Module['_nh_viewer_save_persistent_state']();
+    function nhPersistOnExit(event) {
+        var unsaved = Module['_nh_viewer_save_persistent_state']();
+        if (unsaved && event && event.type === 'beforeunload') {
+            event.preventDefault();
+            event.returnValue = true;
+        }
     }
     window.addEventListener('beforeunload', nhPersistOnExit);
     window.addEventListener('pagehide', nhPersistOnExit);
@@ -703,14 +723,12 @@ void Platform::downloadArchive(const std::string &filename, std::span<const std:
     }
 }
 
-void Platform::loadProjectBlob() { nh_viewer_idb_get(kProjectBlobKey); }
-
-void Platform::saveProjectBlob(std::span<const std::byte> bytes) {
-    nh_viewer_idb_put(kProjectBlobKey, reinterpret_cast<const std::uint8_t *>(bytes.data()),
-                      static_cast<int>(bytes.size()));
+void Platform::saveProjectBlob(std::span<const std::byte> bytes, std::uint32_t request) {
+    nh_viewer_idb_write(kProjectBlobKey, reinterpret_cast<const std::uint8_t *>(bytes.data()),
+                        static_cast<int>(bytes.size()), request);
 }
 
-void Platform::clearProjectBlob() { nh_viewer_idb_delete(kProjectBlobKey); }
+void Platform::loadProjectBlob() { nh_viewer_idb_get(kProjectBlobKey); }
 
 void Platform::fetchRuntimeForPublish() {
     const auto files = nlohmann::json(web::kRuntimeFiles).dump();
@@ -931,23 +949,27 @@ void nh_viewer_platform_push_pinch(std::uintptr_t handle, int type, float scale_
 }
 
 EMSCRIPTEN_KEEPALIVE
-void nh_viewer_save_persistent_state() {
+int nh_viewer_save_persistent_state() {
     auto *app = nodehammer::viewer::App::instance();
-    if (app != nullptr) {
-        app->savePersistentState();
-        // beforeunload also flushes the application-mode working set to IDB so the
-        // last edits survive a reload even if the debounce hadn't fired yet.
-        app->flushWebProjectPersistence();
+    if (app == nullptr) {
+        return 0;
+    }
+    app->savePersistentState();
+    return app->flushWebProjectPersistence() ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void nh_viewer_project_blob_loaded(const std::uint8_t *data, std::size_t size, int success) {
+    if (auto *app = nodehammer::viewer::App::instance()) {
+        app->onProjectBlobLoaded(std::as_bytes(std::span{data, size}), success != 0);
     }
 }
 
 EMSCRIPTEN_KEEPALIVE
-void nh_viewer_project_blob_loaded(const std::uint8_t *data, std::size_t size) {
-    auto *app = nodehammer::viewer::App::instance();
-    if (app == nullptr) {
-        return;
+void nh_viewer_project_blob_saved(std::uint32_t request, int success) {
+    if (auto *app = nodehammer::viewer::App::instance()) {
+        app->onProjectBlobSaved(request, success != 0);
     }
-    app->onProjectBlobLoaded(std::as_bytes(std::span{data, size}));
 }
 
 } // extern "C"

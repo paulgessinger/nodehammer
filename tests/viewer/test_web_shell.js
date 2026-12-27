@@ -386,6 +386,91 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const payload = '{"e":{"event number":18446744073709551615}}';
 const sequence = '18446744073709551615';
 const pending = () => new Promise(() => {});
+// Run the actual EM_JS bodies against small browser and Wasm stand-ins.
+const idbPlatform = fs.readFileSync(path.join(__dirname, '../../src/viewer/platform_web.cpp'), 'utf8');
+const idbOpen = new vm.Script('(function() {' + idbPlatform.match(
+    /EM_JS\(void, nh_viewer_idb_open_helper,[^{]+\{([\s\S]*?)\n\}\);/)[1] + '})()');
+const idbWrite = new vm.Script(idbPlatform.match(
+    /EM_JS\(void, nh_viewer_idb_write,[^{]+\{([\s\S]*?)\n\}\);/)[1]);
+const idbRead = new vm.Script(idbPlatform.match(
+    /EM_JS\(void, nh_viewer_idb_get,[^{]+\{([\s\S]*?)\n\}\);/)[1]);
+
+test('IndexedDB reconnects after a dropped connection or a failed open', async () => {
+    const Module = {};
+    const requests = [];
+    const indexedDB = { open() {
+        const request = { result: {} };
+        requests.push(request);
+        return request;
+    } };
+    const open = () => {
+        idbOpen.runInNewContext({ Module, indexedDB });
+        return Module.__nhIdbOpen;
+    };
+    const first = open();
+    assert.equal(open(), first);
+    requests[0].onsuccess();
+    const db = await first;
+    db.onclose();
+    const failed = open();
+    requests[1].error = new Error('unavailable');
+    requests[1].onerror();
+    await assert.rejects(failed, /unavailable/);
+    const retry = open();
+    requests[2].onsuccess();
+    assert.equal(await retry, requests[2].result);
+});
+
+test('IndexedDB writes copy the heap and report commit, abort and delete outcomes', async () => {
+    const completed = [];
+    const heap = new Uint8Array([0, 1, 2]);
+    let bytes;
+    const store = {
+        put(data, key) { assert.equal(key, 'project/default'); bytes = data; },
+        delete(key) { assert.equal(key, 'project/default'); bytes = null; },
+    };
+    const tx = { objectStore: () => store };
+    const context = {
+        key: 'project/default', UTF8ToString: value => value, HEAPU8: heap, data: 1,
+        nh_viewer_idb_open_helper() {}, console: { warn() {} },
+        Module: {
+            __nhIdbOpen: Promise.resolve({ transaction: () => tx }),
+            _nh_viewer_project_blob_saved: (...args) => completed.push(args),
+        },
+    };
+    idbWrite.runInNewContext({ ...context, size: 2, request: 1 });
+    heap.fill(0);
+    await tick();
+    assert.deepEqual([...bytes], [1, 2]);
+    assert.deepEqual(completed, []);
+    tx.onabort();
+    idbWrite.runInNewContext({ ...context, size: 0, request: 2 });
+    await tick();
+    assert.equal(bytes, null);
+    tx.oncomplete();
+    assert.deepEqual(completed, [[1, 0], [2, 1]]);
+});
+
+test('IndexedDB restore distinguishes an empty slot from unreadable data', async () => {
+    for (const [result, fail, success] of [[undefined, false, 1], [undefined, true, 0],
+                                          [new Uint8Array(), false, 0]]) {
+        const tx = { objectStore: () => ({ get: () => ({ result }) }) };
+        const calls = [];
+        idbRead.runInNewContext({
+            key: 'project/default', UTF8ToString: value => value,
+            nh_viewer_idb_open_helper() {}, console: { warn() {} },
+            Module: {
+                __nhIdbOpen: Promise.resolve({ transaction: () => tx }),
+                _nh_viewer_project_blob_loaded: (...args) => calls.push(args),
+            },
+        });
+        await tick();
+        if (fail) { tx.onabort(); } else { tx.oncomplete(); }
+        await tick();
+        assert.deepEqual(calls, [[0, 0, success]]);
+    }
+});
+
 function record(id = sequence, bytes = () => Promise.resolve(Buffer.from(payload))) {
     let done = false;
     return {

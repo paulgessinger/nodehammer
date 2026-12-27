@@ -356,6 +356,29 @@ just odd    # full ODD → glb (see the Justfile for single-stave recipes too)
 build/RelWithDebInfo/nodehammer viewer open
 ```
 
+### Keeping your viewer project
+
+With no project or input arguments, `nodehammer viewer open` resumes your
+last loose files or opens the current directory. To start a loose project,
+choose **File > Close project**, then drop the files into the viewer. You can
+quit and resume those files on the next ordinary launch. Explicit inputs and
+event sessions leave that recovery slot alone. If recovery is unavailable,
+the viewer warns you and prompts you to save before quitting.
+
+When closing or replacing a project with unsaved changes, choose **Save**
+or **Save archive as** to keep a `.nhproj`, **Discard** to continue without
+saving, or **Cancel** to keep working. The native viewer also asks before
+quitting with unsaved archive edits. In the web viewer, check that **Download
+archive** completed before choosing **Discard**.
+
+The web application keeps one recovery copy per browser origin. If you see
+an autosave warning, download your changes before leaving. A failed restore
+or a saved project found after you started editing pauses autosave for that
+tab so the earlier copy survives. Reload to try restoring it again.
+If the saved copy is unreadable, **File > Replace saved copy** lets you
+confirm replacing it with your open project. An empty project deletes
+the saved copy.
+
 ### Viewer background
 
 Use **View > Render Quality > background** to select the sky or a solid color.

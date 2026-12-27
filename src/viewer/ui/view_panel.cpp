@@ -70,7 +70,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
     if (ImGui::Button("Frame scene") && actions.frame_scene) {
         actions.frame_scene();
     }
-    if (ctx.has_detector) {
+    if (ctx.can_close_project) {
         ImGui::SameLine();
         if (ImGui::Button("Close project") && actions.close_project) {
             actions.close_project();

@@ -53,38 +53,41 @@ source). Content-lock is a sidecar (deployment) property; **view/steer is never
 frozen**. The only viewer→app bridge is explicit: Save-as-archive downloads the
 `.nhproj`, which you open in app mode — there is **no in-place fork-to-edit**.
 
-The detailed, staged implementation plan (R0–R6) lives in the approved plan file;
-§3–§13 below are the design of record it builds against.
-
 ---
 
 ## 1. Where we are today
 
-The viewer already has the right shape for this work; what's missing is mostly
-a write path, a unified hierarchical listing model, an editor surface, and a
-few mode-transition rules.
+Steps 1–7 and the core functionality of R1–R5 in §12 have shipped.
+Native and web viewers open and save `.nhproj` archives. The web app
+restores a single project from IndexedDB. Published viewers load the
+archive named by the sidecar. The web viewer and the native CLI can both
+publish a self-contained site (§6.6).
 
-**Status:** Steps 1–7 of §12 have landed. The old steps 8–9 (`WebBagProjectFs`,
-URL reload semantics) are **superseded** by the §0 reshape and re-scoped into the
-R1–R6 roadmap (§12).
+The per-file editor, conflict handling and related UI in §§3–11 are
+proposals. R6 defers switching between named projects and sharing a
+hosted runtime between published sites. The native viewer restores one
+loose-file project on an ordinary launch (§11).
+
+### Initial implementation
+
 - Step 1: `DirNode::children` is gone; backends maintain per-directory
   caches keyed by `generation()`; the App's tree panel recurses via
   `project_->list(node.key)`.
 - Step 2: `OpenedFile::bytes` is now a `ByteBuffer` (refcounted handle
   over a `shared_ptr<const vector<byte>>`); `FilesystemProjectFs` reads
-  fresh from disk on every `resolve()` (no in-memory byte cache); bag
-  and URL backends share their cached vectors by refcount-bump.
+  fresh from disk on every `resolve()` (no in-memory byte cache); archive
+  entries share cached vectors by reference.
   `BuildSession` holds `ByteBuffer`s, dropping the immediate-copy
   protection it used to need.
-- Step 3: `NativeBagProjectFs` wraps an inner `FilesystemProjectFs`
-  pointed at a process-owned `temp_directory_path()` subdir; writes flow
-  through `add`, bump `generation()`, and warn on basename collision.
-  Cross-launch persistence (`state.json` session slot + `getDataHome()`)
-  and atomic temp+rename writes are still deferred — see §12 step 3.
+- Step 3: `NativeBagProjectFs` wraps an inner `FilesystemProjectFs`.
+  It writes each drop atomically, bumps `generation()` and warns on
+  basename collision. See §12 step 3 for storage and recovery.
 - Step 4: `WatchedFilesystemProjectFs` decorates `FilesystemProjectFs`
   and watches the mount root via wtr.watcher (Conan); a debounced
   on-disk change calls `inner->rescan()`, bumping `generation()` so the
-  existing build path re-walks. Wired at all native folder entry points.
+  existing build path re-walks. Opening a folder enables the watcher.
+  A [CLI mount](../src/cli/cmd_viewer_native.cpp) at a common ancestor of
+  the config and geometry can span a large tree and skips the watcher.
   See §12 step 4 for the threading/safety details.
 
 ### Existing `ProjectFs` surface (relevant parts)
@@ -98,13 +101,8 @@ list(dir) -> span<DirNode>                             // hierarchy snapshot
 rescan()                                               // force re-walk
 ```
 
-### Concrete backends
-
-| Backend                  | Source              | `addPath/Bytes` | `list`         | `rescan`        | Notes                                                                  |
-| ------------------------ | ------------------- | --------------- | -------------- | --------------- | ---------------------------------------------------------------------- |
-| `BagProjectFs`           | drops + picks       | accept          | flat snapshot  | no-op           | last-write-wins on basename collision; in-memory only; resolve hands out a `ByteBuffer` (refcount bump) |
-| `FilesystemProjectFs`    | on-disk dir         | reject (no-op)  | lazy per-dir   | drops per-dir caches + bumps `generation()` | reads from disk on every `resolve` and wraps a fresh `ByteBuffer`; OS page cache handles repeats |
-| `UrlProjectFs` (web)     | `emscripten_fetch`  | reject          | lazy per-prefix | no-op          | lazy fetch on first `resolve`; cached bytes are stored as a `ByteBuffer`, resolve is a refcount bump |
+See the [backend table](#6-mapping-each-mode-to-backends) for the current
+implementations and their storage.
 
 ### Decoration discipline (already documented)
 
@@ -138,9 +136,8 @@ consumed via the same interface — no API churn at the App boundary.
   uses it to round-trip `ViewerConfigState` (panel visibility,
   cull/cut/PBR toggles, **camera**) to TOML — loaded on startup, flushed
   on quit; on web the same state is also mirrored into the URL query
-  string via `Platform::commitUrlState`. This is *view* state, separate
-  from project/bag **content**, but it's the same primitive the deferred
-  bag `state.json` slot (§3.2, §12 step 3) will build on.
+  string via `Platform::commitUrlState`. The native loose-file project
+  keeps its own root selection alongside its content.
 
 ---
 
@@ -152,10 +149,9 @@ consumed via the same interface — no API churn at the App boundary.
    into the build job; editor copies into its text buffer). The project
    itself does not need to keep bytes "live" for outside consumers across
    frames.
-2. **Storage is platform-native.** The project persists — the native bag into the
-   app data folder, the web working set (application mode) into IndexedDB.
-   `resolve` reads from that storage. Persistence is a property of the storage
-   backend, not a separate concern bolted on top.
+2. **Storage is platform-native.** The native bag writes to an app-owned directory.
+   The web application stores the working set in IndexedDB. A native
+   archive has a persistent path once saved.
 3. **The storage layer is the cache.** Backends backed by a real storage
    tier (filesystem, native bag's storage dir) do **not** keep an
    in-memory byte cache on top — the OS page cache already does that
@@ -194,31 +190,19 @@ consumed via the same interface — no API churn at the App boundary.
 ### 3.1 Filesystem mode (native)
 
 - **Source of truth**: on-disk files (`FilesystemProjectFs`).
-- **Editing**: each opened file gets its own ImGui window with a save icon
-  + ⌘S hotkey scoped to that window's focus. The editor's text buffer is
-  the only "overlay" — saving flushes to disk via the project's
-  `writeBytes(key, …)` call (see §5) and clears the dirty bit on that
-  buffer.
-- **External edits** (future): a watcher (FSEvents / `inotify` /
-  `ReadDirectoryChangesW`) is added as a `WatchedFilesystemProjectFs`
-  wrapping the existing backend. On modify it invalidates the affected
-  entries (per-dir lazy cache and any byte cache for the key) and bumps
-  `generation()`; the BuildSession's existing generation-bump path
-  triggers the rebuild.
-- **Open-editor conflict**: if an externally modified file has an open
-  editor window with a *clean* buffer, reload silently. With a *dirty*
-  buffer, show a conflict banner inside that window: `Reload (lose edits)
-  / Keep my version / Show diff`.
-- **Export**: **Save as archive** (writes a `.nhproj`) and **Publish package**
-  (§3.4). Saving a folder-as-folder makes no sense — the folder *is* the source.
-- **Close**: warn iff any editor buffer is dirty.
+- **External edits** in watched folders trigger a rebuild. `WatchedFilesystemProjectFs`
+  debounces notifications, rescans the directory and bumps `generation()`.
+- **Export** uses **File > Create archive from scene**, then **Save archive as**.
+  The native CLI can publish the saved archive (§6.6).
+- **Planned editing** gives each open file its own buffer and save action.
+  A clean buffer would reload after an external edit. A dirty buffer would
+  offer to reload, keep local changes or show a diff.
 
 ### 3.2 Working set (the project) — application mode
 
 The working set is a `ZipWorkingSet` (§6.5). It backs **native archive mode** and
-the **web application mode**, and it is the object every non-filesystem project
-resolves to. Provenance (`Empty | Local(name) | Remote(url)`) records where it came
-from and drives persistence + posture.
+the **web application mode**. Provenance (`Empty | Local(name) | Remote(url)`)
+records where it came from and determines persistence.
 
 - **Ingestion**: dropping/picking loose files calls `add`, which `writeEntry`s them
   into the working set (bumps `generation()`). Dropping/opening a single **`.nhproj`**
@@ -231,21 +215,27 @@ from and drives persistence + posture.
 - **Native archive mode** (`ArchiveProjectFs`, bound to a path): `save()` serializes
   a fresh `.nhproj` and writes it atomically (temp + fsync + rename); unchanged
   entries pass through compressed via `mz_zip_writer_add_from_zip_reader`, overrides
-  deflate fresh (cost ∝ archive size, not edit size). `Save as archive…` writes to a
-  new path and rebinds.
+  deflate fresh (cost ∝ archive size, not edit size). For a new, unbound
+  archive, **Save archive as** chooses a path and binds the working set.
 - **Web application mode** (no sidecar): the working set **auto-persists to
-  IndexedDB** (debounced `serialize()` → one blob under `project/<id>`), restored on
+  IndexedDB** (debounced `serialize()` → one blob under `project/default`), restored on
   reload — this is what makes the web app feel native (your work survives refresh).
   A single blob = one IDB transaction per save and is exactly the bytes
   `Save as archive` / `Publish` hand out — no separate serialization. The debounce
   (quiet interval or `visibilitychange`/`beforeunload`) keeps the rewrite off the
   keystroke path.
-- **Editing**: per-window editor commits via `add` into the working set (native
-  archive waits for a user `save()`; web app-mode auto-persists).
-- **Export**: **Save as archive** (`.nhproj` download/write) and **Publish package**
-  (§3.4).
-- **Close / New**: clears the current IDB slot (with a confirm if dirty relative to
-  the last export) and returns to an empty working set.
+- **Planned editing** would commit changes via `add` into the working set.
+  The native archive would wait for a user save and the web app would
+  persist automatically.
+- **Export** in the web viewer offers **Download archive** and **Publish package** (§3.4).
+- **Recovery** waits for the initial IndexedDB read before allowing writes.
+  An unreadable project or a restore that conflicts with new edits leaves
+  the old copy untouched. The viewer warns the user to download changes
+  before reloading. A save counts only after its transaction commits.
+  Failed writes can retry on the next change or when the tab is hidden.
+- **Close project** clears the current IndexedDB slot in web application
+  mode and returns to an empty working set. A paused restore keeps its
+  protected copy.
 
 ### 3.3 Viewer mode (web, sidecar-driven presentation)
 
@@ -263,23 +253,18 @@ not a scratchpad:
   its published source is correct.
 - **Steer stays live** and is committed to the URL (§3.4) — locking content does *not*
   freeze the view; that's the whole point of a shareable posed link.
-- **Editing a viewer-mode project is a deliberate, explicit step**: **Save as archive**
-  downloads the `.nhproj`, which the user opens in **application mode** to edit. There
-  is **no in-place fork-to-edit** (an implicit fork with a silent IDB write and unclear
-  identity was rejected as confusing).
+- To work on a copy, choose **File > Download archive** and open the
+  downloaded `.nhproj` in application mode.
 
 ### 3.4 Steer, publishing & sharing
 
 - **Steer** (camera / angle-cut / rotation / toggles / selected-archive) is resolved
   as a layered cascade, most-specific-wins per key:
-  `app default < archive [view] < sidecar overrides < URL query`. The live steer is
-  written back to the URL (debounced, continuous — extends today's `commitUrlState`),
-  so the address bar always reproduces the current screen. A **sync panel** toggles
-  which keys sync, continuous vs. manual ("Copy view link"), and whether URL steer is
-  applied on load; its own settings persist to `localStorage`. Sharing a link fully
-  reproduces the **content** only when it is URL-reachable (a sidecar/remote archive) —
-  so "share my screen" is intrinsically a viewer-mode capability and closes the
-  authoring→publishing loop.
+  `app default < archive [view] < sidecar overrides < URL query`. The viewer
+  updates the URL when continuous syncing is enabled. In **Sync to URL**, choose whether
+  to include the camera and view toggles, or use **Copy link now** for a
+  manual update. Sharing a link reproduces the detector only when the
+  recipient can fetch the same archive.
 - The interactive web viewer stores the camera, view settings, panel visibility,
   and sync preferences separately for each resolved archive URL. This keeps the
   app's saved view and project selection intact when visiting a publication on
@@ -452,10 +437,10 @@ browser download path, or a deployable package — not the project's internal st
 - **Create archive from scene** (landed, step 7) — promote the current project into a
   live, unbound working set (`ArchiveProjectFs`) seeded with the build closure
   (filesystem) or the whole working set (bounded backends).
-- **Save as archive** — serialize the working set to a `.nhproj`: native writes to a
-  picked path (and binds it); web downloads the blob.
-- **Save** — native archive (bound) only — rewrites the bound `.nhproj` in place.
-- **Publish package** (§3.4, §6.6) — emit the self-contained deployable folder.
+- **Save archive as** binds a new native archive to a path. **Save archive**
+  writes later changes to that path.
+- **Download archive** saves a copy of the web working set as `project.nhproj`.
+- **Publish package** downloads a ZIP of the static site in the web viewer (§6.6).
 
 There is **no** `saveAsFolder` (filesystem already *is* a folder) and **no
 fork-to-edit**; editing a viewer-mode publication is Save-as-archive → open in app
@@ -468,6 +453,7 @@ mode.
 | Situation                          | Backend                                                                 |
 | ---------------------------------- | ----------------------------------------------------------------------- |
 | Empty (native)                     | `NativeBagProjectFs`, empty store                                       |
+| Native CLI fallback for loose inputs | In-memory `BagProjectFs` when no directory is mounted                 |
 | Empty (web, app mode)              | `ArchiveProjectFs` (unbound working set), provenance `Empty`            |
 | Filesystem (native)                | `FilesystemProjectFs`, wrapped by `WatchedFilesystemProjectFs`          |
 | Open/drop a `.nhproj` (any)        | `ArchiveProjectFs` — native bound to the path; web unbound `Local`      |
@@ -481,7 +467,7 @@ Notable sharing:
 - **The web app-mode project, web viewer-mode project, and native archive mode are all
   the same `ArchiveProjectFs` over a `ZipWorkingSet`** — they differ only in
   *provenance*, *persistence* (file path vs. IDB vs. none), and *posture* (lock). The
-  old `WebBagProjectFs`, per-key `UrlProjectFs`, and standalone bag are retired.
+  web viewer no longer fetches individual project files via `UrlProjectFs`.
 
 ### 6.5 The shared `ZipWorkingSet` helper
 
@@ -543,7 +529,7 @@ Properties relevant to the rest of the doc:
 - **One abstraction, three persistence policies over the same bytes.** A bound
   native `ArchiveProjectFs` calls `serialize()` on user-initiated Save → atomic
   write to its path. Web **app mode** calls `serialize()` on a debounce timer →
-  IDB blob (`project/<id>`). Web **viewer mode** never persists (re-fetched from
+  IDB blob (`project/default`). Web **viewer mode** never persists (re-fetched from
   source). All of them, plus **Save as archive** and **Publish**, use the same
   `serialize()` byte stream — the `.nhproj`.
 
@@ -612,7 +598,8 @@ existing window.
 
 ## 8. Mode transitions in terms of `setProject`
 
-Every transition is a `setProject` swap. The transitions and their triggers:
+Opening another project replaces the active backend. Dropping loose files
+and saving a new archive can update the existing backend in place.
 
 | Transition                       | Trigger                                                    | New backend                                                     |
 | -------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------- |
@@ -621,9 +608,9 @@ Every transition is a `setProject` swap. The transitions and their triggers:
 | Open a `.nhproj` (native)        | `Open archive…` / drop                                     | `ArchiveProjectFs(path)` (bound)                               |
 | Open a `.nhproj` (web app mode)  | `Open archive…` / drop                                     | `ArchiveProjectFs(openFromBytes)` (unbound, `Local`)          |
 | Create archive from scene        | menu action (step 7)                                       | unbound `ArchiveProjectFs` seeded from the closure/whole set   |
-| Filesystem/native → Archive      | `Save as archive…` (native) + optional rebind             | `ArchiveProjectFs(new path)`                                   |
+| Unbound → bound native archive   | `Save archive as…`                                         | same `ArchiveProjectFs` bound to the chosen path               |
 | Web viewer mode (on load)        | sidecar names an archive                                   | `ArchiveProjectFs(openFromBytes(fetched))` (`Remote`, locked)  |
-| Anything → Empty                 | `Close project` (with dirty confirm)                       | fresh empty working set / `makeEmptyBag()`                     |
+| Anything → Empty                 | `Close project`                                            | fresh empty working set / `makeEmptyBag()`                     |
 
 There is **no** URL→bag graduation and **no** viewer→app fork transition anymore:
 web viewer mode is a locked publication; to edit, Save-as-archive downloads the
@@ -632,7 +619,7 @@ There is no folder-promotion path — filesystem already is a folder.
 
 ---
 
-## 9. UI per mode (panel + chrome)
+## 9. Proposed UI per mode (panel + chrome)
 
 | Mode                     | Status line                       | Toolbar actions                            | Editor save behavior                                       |
 | ------------------------ | --------------------------------- | ------------------------------------------ | ---------------------------------------------------------- |
@@ -648,10 +635,10 @@ while walking visible `list(dir)` results) help locate edits.
 
 ---
 
-## 10. Watcher / external-change behavior (filesystem only)
+## 10. Filesystem watcher and proposed editor behavior
 
-A `WatchedFilesystemProjectFs` decorator wraps `FilesystemProjectFs`. On
-watcher event:
+A `WatchedFilesystemProjectFs` decorator wraps `FilesystemProjectFs` and
+rescans on changes. The proposed editor would handle changes as follows.
 
 1. Modified key backs an active scene root or a transitively included
    file → invalidate the byte cache for that key, invalidate the
@@ -669,15 +656,44 @@ directory's cached entries. The UI re-fetches lazily on next render.
 
 ---
 
-## 11. Close / quit confirmation matrix
+## 11. Closing, replacing and quitting
 
-| Mode                       | Warn on…                                                                            |
-| -------------------------- | ----------------------------------------------------------------------------------- |
-| Filesystem                 | any open editor with a dirty buffer                                                 |
-| Native bag                 | nothing on quit (persists in the storage dir); on `Close project`, warn if any contents and offer export |
-| Web app mode               | nothing on `beforeunload` — the working set is already auto-persisted to IDB and restores on reload; on `Close project` (clears the IDB slot), warn if unsaved vs. last export |
-| Archive (native)           | any unsaved working-set changes (project-level dirty)                               |
-| Web viewer mode            | nothing — it's a locked publication that reloads from source (no edits to lose)     |
+**File > Close project** is available even before a scene builds. Closing a
+mounted directory starts an empty loose-file project. Closing or replacing
+a project with unsaved changes asks whether to save, discard or cancel.
+Cancelling a save dialog or failing to write leaves the current project open.
+Opening an invalid archive also leaves it in place.
+
+| Project | Close or replace | Quit |
+| --- | --- | --- |
+| Mounted directory | No prompt. Files remain on disk. | No prompt. |
+| Native loose files | **Save archive as** exports every dropped file, even without a complete scene. **Discard** retires the recovery copy. | A recoverable project stays on disk. Temporary projects prompt before quitting. |
+| Native archive | A dirty archive offers **Save** for a bound path or **Save archive as** for a new archive. | The same prompt applies to a window quit request. |
+| Web application | Edits and restored working sets offer **Download archive**. Check the download and choose **Discard** to proceed. | The page requests a save on unload and asks the browser to warn if changes remain uncommitted. |
+| Editable publication or live session | Download edits before discarding them. | The page asks the browser to warn about unsaved edits. These sessions never write to the application slot. |
+| Locked publication | The project is read-only. | Reloading fetches it again. |
+
+If a browser storage read fails or the archive cannot be opened, autosave
+pauses. The saved config and geometry selection stays with the protected
+copy, even if you edit another project. Reload to retry.
+**File > Replace saved copy** asks for confirmation
+before resuming autosave with the current project. An empty project clears
+the slot. The action stays unavailable while the initial read is pending.
+
+On native, `nodehammer viewer open` with no project, input, event or live
+source resumes the loose files and the saved config/geometry pair, falling
+back to the current directory when no session is available. Explicit launches,
+screenshots and benchmarks leave recovery alone. If a second viewer cannot
+claim the recovery slot, it uses temporary storage and warns when the user
+starts a loose project. Creating an archive from a recoverable project keeps
+the original loose files until the archive is saved or explicitly discarded.
+Subsequent archive edits require a save.
+
+When both roots are selected, loose-file export records them in the archived
+`nodehammer.toml` and preserves the existing view settings. If that file
+is itself the selected scene config or cannot safely hold the roots, the
+viewer keeps it unchanged and warns that you may need to select the files
+again after reopening.
 
 ---
 
@@ -688,10 +704,10 @@ work is deliberately deferred to the end — the project-organization layer
 (backends, mode transitions, save/export, watcher) gets to settle first
 without an editor sitting on top of churning APIs.
 
-1. ✅ **Hierarchical lazy `list(dir)` redesign** — port the three existing
-   backends (bag, filesystem, URL) onto the lazy per-dir API. Prerequisite
-   for archive/bag-web's synthesized hierarchy and for the eventual
-   editor's "show icons for all visible files".
+1. ✅ **Hierarchical lazy `list(dir)` redesign** — the original bag,
+   filesystem and URL backends adopted the lazy per-directory API.
+   The archive backend now uses it to synthesize its hierarchy.
+   Remote archives replaced the URL backend.
 2. ✅ **Introduce `ByteBuffer` and drop the filesystem byte cache** —
    landed. `ByteBuffer` (wrapping `shared_ptr<const vector<byte>>`,
    exposing `span()`/`size()`/`empty()`) lives at
@@ -700,40 +716,22 @@ without an editor sitting on top of churning APIs.
    it's a copyable handle (refcount bump) — no `shared_ptr` is exposed
    on the API. `OpenedFile::bytes` carries it. `FilesystemProjectFs`
    reads from disk on every `resolve()` (cache + mutex deleted; OS page
-   cache handles repeats); `BagProjectFs` and `UrlProjectFs` store one
-   `ByteBuffer` per cached entry and hand out a copy. `BuildSession`
+   cache handles repeats). `BagProjectFs` stores one
+   `ByteBuffer` per cached entry and hands out a copy. `BuildSession`
    holds `ByteBuffer`s in `bytes_by_key` (no immediate-copy step). The
    future editor will copy-on-write into a mutable buffer when editing
-   starts, dropping the `ByteBuffer` once it owns a private copy. Locks
-   in the §2 principle that "the storage layer is the cache" so when
-   `NativeBagProjectFs` lands storage-backed, no separate cache layer
-   needs reinventing.
-3. ✅ **`NativeBagProjectFs` (storage dir + write-through `add`)** —
-   landed as a thin wrapper around an inner
-   [`FilesystemProjectFs`](../src/viewer/filesystem_project_fs.hpp)
-   pointed at a process-owned `temp_directory_path()` subdirectory
-   (created in ctor, best-effort `remove_all` in dtor). Reads delegate
-   straight through to the inner FS — no separate byte cache, per the
-   §2 principle. Writes (`addPath`/`addBytes`) write the file with
-   `file_io::writeFile`, append/replace a `ProjectProgress` entry,
-   bump a `replaced foo.toml` warning on collision, and call
-   `inner_->rescan()` to invalidate the per-dir list cache and bump
-   `generation()`. Subdir-key resolve falls back to the basename so
-   include graphs whose siblings were dropped flat keep resolving.
-   App swaps the empty bag through a `makeEmptyBag()` helper:
-   native gets `NativeBagProjectFs`, web stays on the in-memory
-   `BagProjectFs` until step 8.
-   **Deferred from §3.2**: stable per-app data directory under
-   `sago::getDataHome()`, `state.json` session-id slot for relaunch
-   restore, and atomic temp+rename writes. Drops survive within a
-   process (which is what step 4's watcher and step 11's editor commit
-   need); cross-launch persistence and crash-safe writes follow when
-   we wire up `state.json`. The persistence primitive to build this on
-   already exists — `Platform::loadPersistentText`/`savePersistentText`
-   plus the `app_state` viewer-state TOML round-trip (see §1) are the
-   template; the bag slot just needs `getDataHome()` in place of
-   `getConfigHome()` and a session-id record pointing at the active
-   storage dir.
+   starts, dropping the `ByteBuffer` once it owns a private copy.
+   `NativeBagProjectFs` follows the same storage principle from §2.
+3. ✅ **`NativeBagProjectFs`** wraps
+   [`FilesystemProjectFs`](../src/viewer/filesystem_project_fs.hpp).
+   Its interactive recovery slot is `sago::getDataHome()/nodehammer/loose-files`.
+   An OS lock guards `current/files` and the adjacent `current/roots.toml`.
+   Each drop stages a file outside the listing and renames it into place.
+   Restoring scans the flat directory to rebuild progress and collision
+   checks. Discard renames the session out of the active slot before cleaning
+   up known files. Temporary bags have their own process-owned directories.
+   Both variants delegate reads to the filesystem and retry missing subdirectory
+   references by basename for flat-dropped includes.
 4. ✅ **`WatchedFilesystemProjectFs` decorator** + rebuild-on-change —
    landed. A pimpl decorator that wraps a `FilesystemProjectFs` and
    watches `inner->root()` via the header-only **wtr.watcher** library
@@ -777,10 +775,10 @@ without an editor sitting on top of churning APIs.
    as working-set overrides (Accept new / Confirm replace). `save()`
    serializes and writes atomically (temp + fsync + rename), then reopens
    from the saved bytes to drop the dirty flag. Wired into the App via
-   **File → Open archive…** (native picker) and a single-`.zip` drag-drop;
+   **File → Open archive…** (native picker) and a single-`.nhproj` drag-drop;
    **File → Save archive** (⌘S label) is enabled when the archive is dirty.
    An integration test drives `open-archive → BuildSession → scene` headlessly.
-   *Deferred*: `Save as archive…` (that's step 7).
+   Step 7 added saving unbound archives.
 7. ✅ **"Create archive from scene" — cross-platform archive promotion** —
    landed
    ([`archive_export.{hpp,cpp}`](../src/viewer/archive_export.hpp)).
@@ -800,29 +798,21 @@ without an editor sitting on top of churning APIs.
    from-scratch set; `writeBytesAtomic` is shared with step-6 `save()`.
    Tests: closure-vs-whole-set walk + unbound save/bind round-trip; verified
    on native (393 tests) and the wasm build compiles + links the whole path.
-   *Deferred to R1*: opening an **existing** archive into a live web project.
+   R1 added opening an **existing** archive into a live web project.
 
 ### The §0 reshape (supersedes old steps 8–9)
 
-The old steps 8 (`WebBagProjectFs`) and 9 (URL reload semantics) are replaced by the
-archive-as-project reshape (§0), staged R1–R6. The detailed plan lives in the approved
-plan file; the shape is:
+The following changes superseded steps 8 and 9 of the original plan.
 
-- **R0** — this doc rewrite + locked terminology (no code).
-- **R1** — Unify the web project onto the working set: generalize `ArchiveProjectFs`
-  (provenance + basename-fallback resolve policy), make the web empty project a
-  working set, route `.nhproj` open/drop → `ArchiveProjectFs`, enable the web
-  "Open archive…" picker, switch native drop/CLI/NFD surfaces to `.nhproj`, retire the
-  web `BagProjectFs`. Delivers the deferred-from-7 "open a project on web".
-- **R2** — IDB persistence + application mode: an IDB EM_JS bridge + `Platform`
-  `*PersistentBlob`; app-mode debounced `serialize()` → IDB, cold-load restore,
-  `beforeunload` flush; restore suppressed under a sidecar.
-- **R3** — Sidecar → archive + project manifest (viewer mode): repurpose
-  `nh_manifest.json` to name a `.nhproj`; fetch → `ArchiveProjectFs` `Remote`, locked,
-  reload-from-source; parse the archive's `nodehammer.toml` (`[project]`/`[view]`);
-  retire per-key `UrlProjectFs`; no legacy compat.
-- **R4** — Layered steer + URL + sync panel (§3.4).
-- **R5** — Publish package (§6.6).
+- **R0** — documented the archive model and its terminology.
+- **R1** — unified the web working set on `ArchiveProjectFs` and added
+  cross-platform `.nhproj` opening by picker or drop.
+- **R2** — added debounced IndexedDB persistence and restore in application
+  mode using `Platform::saveProjectBlob` and `loadProjectBlob`.
+- **R3** — switched publications to `nh_manifest.json` and the archive's
+  `nodehammer.toml`, with locked content and reload from the source.
+- **R4** — added layered view settings, URL updates and the sync panel (§3.4).
+- **R5** — added static publishing from the web viewer and native CLI (§6.6).
 - **R6** *(deferred)* — named multi-document switcher; thin package runtime.
 
 ### Editor (unchanged, still last)
@@ -877,7 +867,7 @@ are the ones we're going with.
   publication is the explicit Save-as-archive → open-in-app-mode path.
 - **Content-lock is a sidecar (deployment) property; steer is never frozen.** A
   posed shareable link needs a live, URL-committed view even over locked content.
-- **Single current IDB document now** (`project/<id>`), multi-document switcher later.
+- **Single current IDB document now** (`project/default`), multi-document switcher later.
 
 ### Things deliberately not solved
 
@@ -898,8 +888,7 @@ are the ones we're going with.
   - **Viewer mode (sidecar) never persists to IDB at all** — the published archive is
     the source of truth on reload. To keep edits, Save-as-archive and open the
     `.nhproj` in application mode.
-  - **Application mode** persists to a single current IDB slot (`project/<id>`). Last
-    writer wins; a console warning fires if a `storage` event from another tab
-    indicates a concurrent writer. Multi-tab is a degenerate case for now; a future
-    Web Locks API single-threading is possible but off the critical path. The named
-    multi-document switcher (R6) would give explicit per-document slots.
+  - **Application mode** persists to a single IndexedDB slot (`project/default`).
+    The last tab to save or discard determines what the next reload restores.
+    Keep the project open in one tab. A future document switcher (R6) could
+    give each project its own slot.
