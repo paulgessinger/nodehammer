@@ -158,6 +158,7 @@ struct BuildSession::Impl {
     /// include) and re-derive.
     std::uint64_t last_project_generation{0};
     bool force_refresh{false};
+    std::vector<std::string> input_keys;
 
     /// The result of the last successful refresh, stashed for the App to
     /// consume. No byte cache sits beside it: each refresh reads what it
@@ -166,6 +167,7 @@ struct BuildSession::Impl {
     std::unique_ptr<BuildSessionInputs> inputs;
 
     void markStale() {
+        input_keys.clear();
         missing.clear();
         inputs.reset();
         phase = (config_key.empty() || geometry_key.empty()) ? BuildPhase::Idle : BuildPhase::Stale;
@@ -212,7 +214,10 @@ void BuildSession::refresh(ProjectFs &project) {
     }
 
     const auto cur_gen = project.generation();
-    const bool gen_changed = cur_gen != impl_->last_project_generation;
+    const auto previous = impl_->last_project_generation;
+    const bool gen_changed =
+        cur_gen != previous &&
+        (impl_->input_keys.empty() || project.inputsChangedSince(previous, impl_->input_keys));
     impl_->last_project_generation = cur_gen;
 
     if (impl_->force_refresh || gen_changed) {
@@ -320,6 +325,9 @@ void BuildSession::refresh(ProjectFs &project) {
     // Everything the refresh read, which is exactly the roots plus the include
     // closure the config actually reached for.
     hashInputs(fetch.pulled, *inputs);
+    for (const auto &[key, _] : fetch.pulled) {
+        impl_->input_keys.push_back(key);
+    }
     impl_->inputs = std::move(inputs);
     impl_->phase = BuildPhase::ResolvedReady;
 }

@@ -49,8 +49,8 @@ struct BuildSessionInputs {
 };
 
 /// Derives a build's inputs from a `ProjectFs`. On each `refresh()`, if
-/// the project hasn't bumped its `generation()` since the last one the
-/// session is a no-op; otherwise it re-derives in one
+/// a generation change could affect the last build's inputs, or the
+/// session was invalidated, it re-derives in one
 /// pass: resolve the two root keys, parse the config — its includes
 /// resolved through a fetcher that reads the project directly — and
 /// import the geometry, then transition to `ResolvedReady`.

@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <utility>
 
 namespace nodehammer::viewer {
@@ -65,6 +66,22 @@ bool touchesOnlyHiddenPaths(const wtr::event &ev, const std::filesystem::path &r
 } // namespace
 
 struct WatchedFilesystemProjectFs::Impl {
+    struct Changes {
+        std::unordered_set<std::filesystem::path> paths;
+        bool unknown{false};
+
+        void add(const std::filesystem::path &rel) {
+            // Bound memory during sustained writes under a large mount.
+            if (rel.empty() || rel == "." || rel.begin()->string() == ".." ||
+                paths.size() >= 4096) {
+                unknown = true;
+            } else if (!unknown) {
+                paths.insert(rel.lexically_normal());
+            }
+        }
+    };
+    Changes last;
+
     /// Change state shared with the watch callback through a `shared_ptr`.
     /// wtr delivers callbacks on a background thread and may fire one
     /// late (during/after teardown of the FSEvents stream), so the
@@ -72,6 +89,7 @@ struct WatchedFilesystemProjectFs::Impl {
     /// Co-owning this block keeps the mutex + flags alive for any
     /// in-flight callback even if the decorator is already gone.
     struct Shared {
+        Changes pending;
         std::mutex mu;
         bool dirty{false};
         std::chrono::steady_clock::time_point last_event{};
@@ -113,6 +131,10 @@ WatchedFilesystemProjectFs::WatchedFilesystemProjectFs(std::unique_ptr<Filesyste
             return;
         }
         std::lock_guard<std::mutex> lk(shared->mu);
+        shared->pending.add(ev.path_name.lexically_relative(root));
+        if (ev.associated) {
+            shared->pending.add(ev.associated->path_name.lexically_relative(root));
+        }
         shared->dirty = true;
         shared->last_event = std::chrono::steady_clock::now();
     });
@@ -120,9 +142,10 @@ WatchedFilesystemProjectFs::WatchedFilesystemProjectFs(std::unique_ptr<Filesyste
 
 WatchedFilesystemProjectFs::~WatchedFilesystemProjectFs() = default;
 
-void WatchedFilesystemProjectFs::notifyChanged() {
+void WatchedFilesystemProjectFs::notifyChanged(const std::filesystem::path &relative_path) {
     auto &s = *impl_->shared;
     std::lock_guard<std::mutex> lk(s.mu);
+    s.pending.add(relative_path);
     s.dirty = true;
     s.last_event = std::chrono::steady_clock::now();
 }
@@ -140,6 +163,7 @@ void WatchedFilesystemProjectFs::poll() {
         }
         if (s.dirty && std::chrono::steady_clock::now() - s.last_event >= impl_->debounce) {
             s.dirty = false;
+            impl_->last = std::exchange(s.pending, {});
             fire = true;
         }
     }
@@ -205,6 +229,40 @@ std::span<const DirNode> WatchedFilesystemProjectFs::list(std::string_view dir) 
     return impl_->inner->list(dir);
 }
 
-void WatchedFilesystemProjectFs::rescan() { impl_->inner->rescan(); }
+void WatchedFilesystemProjectFs::rescan() {
+    impl_->last.unknown = true;
+    impl_->inner->rescan();
+}
+
+bool WatchedFilesystemProjectFs::inputsChangedSince(std::uint64_t previous,
+                                                    std::span<const std::string> keys) const {
+    const auto &changes = impl_->last;
+    if (previous + 1 != generation() || changes.unknown || changes.paths.empty()) {
+        return true;
+    }
+    for (const auto &key : keys) {
+        auto rel = std::filesystem::path{key}.lexically_normal();
+        // Also check the resolved spelling (symlinks, case-insensitive mounts).
+        // A missing input may have been deleted through an alias.
+        std::error_code ec;
+        auto resolved = std::filesystem::canonical(impl_->inner->root() / rel, ec);
+        if (ec) {
+            return true;
+        }
+        auto touches = [&](std::filesystem::path path) {
+            while (!path.empty() && path.has_relative_path()) {
+                if (changes.paths.contains(path)) {
+                    return true;
+                }
+                path = path.parent_path();
+            }
+            return false;
+        };
+        if (touches(rel) || touches(resolved.lexically_relative(impl_->inner->root()))) {
+            return true;
+        }
+    }
+    return false;
+}
 
 } // namespace nodehammer::viewer

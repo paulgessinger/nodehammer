@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <viewer/build_session.hpp>
 #include <viewer/filesystem_project_fs.hpp>
 #include <viewer/watched_filesystem_project_fs.hpp>
 
@@ -118,6 +119,40 @@ TEST_CASE("WatchedFilesystemProjectFs forwards reads to the inner FS",
     const auto bytes = res.file.bytes.span();
     const std::string_view text{reinterpret_cast<const char *>(bytes.data()), bytes.size()};
     REQUIRE(text == "name = \"odd\"\n");
+}
+
+TEST_CASE("WatchedFilesystemProjectFs refreshes only affected build inputs",
+          "[viewer][watched_filesystem_project_fs]") {
+    // Mount existing files so delayed setup events cannot enter the test batch.
+    auto w = mountNoDebounce(NODEHAMMER_FIXTURES_DIR);
+    nodehammer::viewer::CapturingLogSink sink;
+    nodehammer::viewer::BuildSession session;
+    session.setLogSink(&sink);
+    session.setRootKeys("configs/include_nested.toml", "nhb/legacy-nhs8-mdi.nhb.zst");
+    session.refresh(*w);
+    REQUIRE(session.takeInputs());
+    const auto warnings = sink.warnings().size();
+
+    const auto gen = w->generation();
+    w->notifyChanged("configs/includes/unrelated.toml");
+    w->poll();
+    REQUIRE(w->generation() > gen);
+    session.refresh(*w);
+    REQUIRE_FALSE(session.takeInputs());
+    REQUIRE(sink.warnings().size() == warnings);
+
+    for (const auto *key : {"configs/includes/nested_inner.toml", "configs/includes",
+                            "configs/include_nested.toml", "nhb/legacy-nhs8-mdi.nhb.zst"}) {
+        CAPTURE(key);
+        w->notifyChanged(key);
+        w->notifyChanged("unrelated.log");
+        w->poll();
+        session.refresh(*w);
+        REQUIRE(session.takeInputs());
+    }
+    w->rescan();
+    session.refresh(*w);
+    REQUIRE(session.takeInputs());
 }
 
 // Exercises the real wtr.watcher OS path end-to-end. Tagged [.] so it's

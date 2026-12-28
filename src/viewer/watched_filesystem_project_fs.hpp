@@ -17,7 +17,7 @@ namespace nodehammer::viewer {
 /// ProjectFs decorator that wraps a `FilesystemProjectFs` and watches its
 /// mount root for on-disk changes (via the header-only wtr.watcher
 /// library). On a debounced change it calls `inner->rescan()`, bumping
-/// `generation()` so the BuildSession re-walks the include graph against
+/// `generation()` so affected builds re-walk the include graph against
 /// fresh bytes — the canonical edit-on-disk → viewer-rebuild loop
 /// (strategy doc step 4).
 ///
@@ -62,12 +62,14 @@ class WatchedFilesystemProjectFs final : public ProjectFs {
     std::uint64_t generation() const override;
     std::span<const DirNode> list(std::string_view dir = {}) const override;
     void rescan() override;
+    bool inputsChangedSince(std::uint64_t previous,
+                            std::span<const std::string> keys) const override;
 
     /// Mark the watched tree dirty. Normally called by the OS watch
     /// callback (after filtering); also the deterministic test seam — with
     /// a zero debounce, a `notifyChanged()` + `poll()` pair produces
     /// exactly one `generation()` bump without involving the OS watcher.
-    void notifyChanged();
+    void notifyChanged(const std::filesystem::path &relative_path = {});
 
   private:
     struct Impl;

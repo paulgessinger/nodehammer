@@ -222,6 +222,12 @@ class ProjectFs : public LogSinkHolder {
     /// fires a fresh walk even though the root paths didn't change.
     virtual std::uint64_t generation() const { return 0; }
 
+    /// Called only after a generation bump. Backends with precise change
+    /// information can spare a successful build an unrelated refresh.
+    virtual bool inputsChangedSince(std::uint64_t, std::span<const std::string>) const {
+        return true;
+    }
+
     /// Lazy per-directory listing. `list("")` (or `list("/")`) returns the
     /// immediate children of the project root; `list(dir_key)` returns the
     /// immediate children of `dir_key`, where `dir_key` matches the `key`
