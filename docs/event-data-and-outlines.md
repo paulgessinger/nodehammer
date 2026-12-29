@@ -185,10 +185,11 @@ for this workload. They measure different stages and should not be added.
   in ten event draws in both cases. This excludes event loading, UI input
   and display pacing. An idle viewer can cache the whole scene.
 - **Live browser delivery.** The [Connector SDK probe](../examples/event_display/live_probe/README.md)
-  sent the two records eight times in order over loopback. Chromium used
-  hardware WebGPU with ODD visible at 830 × 500. From receipt of response
-  headers to sending the presentation acknowledgement, the first step took
-  44.5 ms with `?compute=main` and 58.7 ms with `?compute=worker`. The next
+  sent the two records eight times in order over loopback. Headless Chromium
+  ran with `?backend=wgpu` (forced WebGPU) and ODD visible at 830 × 500.
+  From receipt of response headers to sending the presentation acknowledgement,
+  the single cold sample per mode took 44.5 ms with `compute=main` and
+  58.7 ms with `compute=worker`. The next
   15 steps had the same median of 31.8 ms in both modes. Synchronous time
   inside the browser's live C++ decode entry point fell from 9.1 to 3.2 ms
   with the warm worker. That frees the viewer thread while unpacking runs.
@@ -254,7 +255,10 @@ bytes, 122 index bytes and
 994,032 event bytes to open the first key. Seeking to the second fetched
 only its record. Returning to the first fetched it again under the default
 one-event policy. The inspector reported `AllCalo[181429]` at 3.24474 GeV.
-See the [live delivery measurements](#live-delivery-and-collision-playback-measurements) for the current format.
+The [live delivery measurements](#live-delivery-and-collision-playback-measurements)
+cover a separate loopback workload. The renderer study remains open for peak
+memory, time to first frame, cells-only drawing, WASM frame time and the
+energy-cut sweep.
 
 ### Integer ID compression
 

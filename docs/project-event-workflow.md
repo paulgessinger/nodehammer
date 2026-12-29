@@ -17,16 +17,20 @@ unchanged.
 - [CLI staging](../src/web/stage.cpp) can put an indexed NHE recording or
   a JSON map up to 64 MiB beside the archive and identify it in
   `nh_manifest.json`. [Browser publishing](../src/viewer/app.cpp) packages
-  the working archive and runtime with an archive-only sidecar. It does
-  not add a separately opened event file.
+  the working archive and runtime. Its sidecar carries only the archive
+  and lock settings. Republishing a site this way drops its external
+  recording, starting event and scale. Private overlays also stay local.
 
-These commands already show the same second event locally, in a browser
-and in a static site. Omit `detector.nhproj` for events alone.
+These commands show the same second event locally, in a browser and in a
+static site. The detector in this example uses centimetres, so one mm of
+event data spans 0.1 detector units. Without an explicit scale or an exact
+[catalog match](event-catalog.md#matching-a-detector), the viewer assumes
+millimetres. For events alone, omit both the detector and the scale.
 
 ```sh
-nodehammer viewer detector.nhproj open --event-file run.nhe --event-index 1
-nodehammer viewer detector.nhproj serve --event-file run.nhe --event-index 1
-nodehammer project publish detector.nhproj --event-file run.nhe --event-index 1 -o site/
+nodehammer viewer detector.nhproj open --event-file run.nhe --event-index 1 --event-world-scale 0.1
+nodehammer viewer detector.nhproj serve --event-file run.nhe --event-index 1 --event-world-scale 0.1
+nodehammer project publish detector.nhproj --event-file run.nhe --event-index 1 --event-world-scale 0.1 -o site/
 ```
 
 ## Proposed user workflow
@@ -45,37 +49,54 @@ deleting the file are separate edits. Before saving or publishing, show
 which event files will travel, including any ordinary project files.
 Replacing a default must never silently discard the old file.
 
+The [viewer project strategy](viewer-project-strategy.md) defines two web
+modes. Native currently has no mode switch. The native **Open publication**
+action below would add one.
+
 | Mode | Native | Web |
 | --- | --- | --- |
-| Application | Open an editable archive. Save to its path or save a copy. | Open a local archive. Recover via IndexedDB and download a copy. |
-| Publication | Proposed support for opening a local publication directory through its sidecar. | Open the site URL. Reload from the publication, leaving application recovery alone. |
+| Application | Open an editable archive or a watched project folder. Save archives to their path or save a copy. | Open a local archive. Recover via IndexedDB and download a copy. |
+| Viewer | Proposed **Open publication** reads a local publication directory through its sidecar. | Open the site URL. Reload from the publication, leaving application recovery alone. |
 
-A locked publication permits navigation and private overlays. To edit,
-open a copy in application mode. The lock controls editing. Anyone who
+A watched folder rejects file drops. Allow private overlays there, and
+require an editable archive for **Include current event in project**.
+Pack the folder into an archive first.
+
+A locked publication permits navigation and private overlays. For persistent
+edits, open a copy in Application mode. Today's web viewer also accepts
+`?lock=0` for edits in place without IndexedDB recovery. Anyone who
 can download the archive can read every member, including a bundled example
 hidden by another source. Downloading only the archive leaves a separate
 recording behind. Offer the whole publication for offline replay.
 
 ## Proposed storage and selection rules
 
-Keep the existing `.nhproj` container. For a small offline example, add one
-optional table to the archive's `nodehammer.toml`. This syntax is illustrative.
+Keep the existing `.nhproj` container. Add an optional detector scale to
+`[project]` and an optional `[events]` table for one offline example.
+This `nodehammer.toml` syntax is illustrative.
 
 ```toml
+[project]
+config = "detector.toml"
+geometry = "detector.nhb"
+world_scale = 0.1  # detector units per mm, here cm
+
 [events]
 source = "events/example.nhe"
 initial_index = 0
-world_scale = 0.1  # detector units per mm, here cm
 ```
 
 Resolve the source as an archive member through [ProjectFs](../src/viewer/project_fs.hpp).
 Use an [indexed NHE recording](event-recording.md) even for one event.
 Save the complete event with its associations, independently of visible
-cuts or animation progress. Store the effective detector units per mm as
-`world_scale` and write the same value to `events.worldScale` when publishing.
-An explicit session override wins. For older projects with no scale, use an
-exact catalog match, then the current default of 1 and show the unit choice.
-Existing detector-only archives keep working.
+cuts or animation progress.
+
+Apply the detector scale to private, live, published and bundled events.
+An explicit session override wins, followed by the configured detector
+scale, then an exact catalog match for the event, then 1. Show the unit
+choice. Publish a configured scale as `events.worldScale` even without a
+recording. Leave this field absent when no scale is configured so that a
+fallback for one event cannot mask a catalog match for another.
 
 Archive members materialize in memory. Keep large recordings outside the
 archive, with the existing sidecar's `events.source` relative to the site.
