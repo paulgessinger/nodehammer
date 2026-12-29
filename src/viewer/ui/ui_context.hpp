@@ -87,7 +87,7 @@ struct UiActions {
     std::function<void()> demo_events, clear_events, frame_event;
     std::function<void()> cancel_event_load;
     std::function<void()> next_step, stop_step;
-    std::function<void(bool)> pause_events;
+    std::function<void(bool)> pause_events, play_collision, auto_collision;
     std::function<void(std::string_view, std::optional<double>)> pick_events, resolve_format;
     std::function<void(float, bool)> event_paths_changed;
     std::function<void(const CaloStyle &)> event_calo_changed;
@@ -213,6 +213,7 @@ struct ViewerUiContext {
     std::shared_ptr<const EventStep> event_step;
     bool event_stopping{false};
     bool events_paused{};
+    bool collision_playing{}, collision_auto{};
     std::string_view event_connection_error;
     bool has_detector{false};
     std::uint32_t event_draws{}, event_instances{};

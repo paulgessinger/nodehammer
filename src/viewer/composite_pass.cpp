@@ -141,7 +141,8 @@ void CompositePass::draw(const SceneRenderTarget &scene_target, const AoRenderTa
                          const AoPass &ao_pass, const RenderQualitySettings &quality,
                          float near_plane, float far_plane, sg_view background_env,
                          sg_sampler env_sampler, const glm::mat4 &inv_view_proj,
-                         const glm::vec3 &camera_pos, int accumulation_sample) {
+                         const glm::vec3 &camera_pos, int accumulation_sample,
+                         CollisionLight light) {
     const bool accumulating = accumulation_sample > 0;
     if (!initialized_ || scene_target.color.id == SG_INVALID_ID ||
         (accumulating && accumulation_format_ == SG_PIXELFORMAT_NONE)) {
@@ -259,6 +260,9 @@ void CompositePass::draw(const SceneRenderTarget &scene_target, const AoRenderTa
     params.overdraw_params[1] = quality.overdraw_range;
     params.overdraw_params[2] = 0.0f;
     params.overdraw_params[3] = 0.0f;
+    std::memcpy(params.beam, glm::value_ptr(light.beam), sizeof(params.beam));
+    params.collision[0] = light.progress;
+    params.collision[1] = inv_w > 0.f ? inv_h / inv_w : 1.f;
 
     sg_range u{&params, sizeof(params)};
     sg_apply_uniforms(UB_composite_composite_params, &u);

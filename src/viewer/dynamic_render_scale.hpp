@@ -56,8 +56,7 @@ class DynamicRenderScale {
         /// comparisons (hold / climb-lock / settle delay). The App passes the
         /// sokol-time clock; tests pass a synthetic one.
         double now_seconds{0.0};
-        /// Whether any ImGui widget is active this frame (a held slider counts
-        /// as interaction, exactly like a camera move).
+        /// A held widget or animated event needs the same motion budget as orbit.
         bool ui_active{false};
         std::uint32_t fb_w{0};
         std::uint32_t fb_h{0};

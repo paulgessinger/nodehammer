@@ -97,6 +97,8 @@ layout(binding=0) uniform composite_params {
     // y = range — the count that maps to the hot end of the ramp; counts
     //     above it clamp to white. zw reserved.
     vec4 overdraw_params;
+    vec4 beam;      // xy = projected origin in NDC, zw = beam direction
+    vec4 collision; // x = elapsed fraction or -1, y = viewport aspect
 };
 
 layout(binding=0) uniform texture2D scene_color;
@@ -433,6 +435,57 @@ vec3 fxaa(vec2 uv, vec2 inv_res) {
     return result;
 }
 
+// Contributions in display space. Distances are in half viewport heights.
+// A tapered tail behind each bunch leaves the interaction point unobscured.
+vec3 bunch(float along, float across, float head, vec3 tint) {
+    float x = along - head;
+    float tail = max(x, 0.0);
+    float y = abs(across);
+    float core = exp2(-abs(x) * 62.0 - y * 340.0);
+    float glow = exp2(-abs(x) * 18.0 - y * 82.0);
+    float streak = smoothstep(-0.02, 0.0, x) * exp2(-tail * 5.2);
+    return tint * (glow + streak * (0.65 * exp2(-y * 82.0) + 1.6 * exp2(-y * 490.0)))
+         + vec3(2.0 * core);
+}
+
+vec3 collisionLight(vec2 uv) {
+    vec2 p = (uv * 2.0 - 1.0 - beam.xy) * vec2(collision.y, 1.0);
+    float t = collision.x - 0.22;
+    vec3 light = vec3(0.0);
+    if (t < 0.055) {
+        vec3 cool = vec3(0.14, 0.74, 1.0);
+        vec3 warm = vec3(1.0, 0.46, 0.09);
+        float head = max(-t * 5.0, 0.0);
+        if (dot(beam.zw, beam.zw) > 0.5) {
+            float along = dot(p, beam.zw);
+            float across = dot(p, vec2(-beam.w, beam.z));
+            light = bunch(along, across, head, cool) + bunch(-along, across, head, warm);
+        } else {
+            // End-on view. Contract two halos into the interaction point.
+            float r = length(p);
+            float a = abs(r - 0.40 * head);
+            float b = abs(r - 0.28 * head);
+            light = cool * (exp2(-a * 210.0) + 0.24 * exp2(-a * 42.0))
+                  + warm * (exp2(-b * 210.0) + 0.24 * exp2(-b * 42.0));
+        }
+        light *= 1.0 - smoothstep(0.0, 0.055, t);
+    }
+    if (t > -0.02 && t < 0.52) {
+        float r = length(p);
+        float age = max(t, 0.0);
+        float fade = smoothstep(-0.02, 0.0, t) * (1.0 - smoothstep(0.05, 0.52, age));
+        float flash = exp2(-age * 21.0);
+        float halo = exp2(-r * 13.0) + 3.8 * exp2(-r * 70.0);
+        float flare = exp2(-abs(p.y) * 360.0 - abs(p.x) * 4.0);
+        float radius = age * (2.6 - 1.9 * age);
+        float ring = exp2(-abs(r - radius) * 200.0)
+                   + 0.38 * exp2(-abs(r - 0.91 * radius) * 80.0);
+        light += fade * (flash * (halo + 1.3 * flare) * vec3(1.0, 0.89, 0.64)
+                       + ring * vec3(0.12, 0.42, 0.68));
+    }
+    return light;
+}
+
 void main() {
     int mode = int(mode_near_far.x);
     float flip_v = mode_near_far.w;
@@ -467,6 +520,9 @@ void main() {
         color = fxaa(uv, fxaa_params.yz);
     } else {
         color = sampleScene(uv);
+    }
+    if (collision.x >= 0.0 && collision.x < 0.74) {
+        color += collisionLight(v_uv);
     }
     frag_color = vec4(color, fxaa_params.w);
 }

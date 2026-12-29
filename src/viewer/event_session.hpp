@@ -1,5 +1,6 @@
 #pragma once
 
+#include <viewer/event_animation.hpp>
 #include <viewer/event_source.hpp>
 #include <viewer/event_step.hpp>
 #include <viewer/viewer_messages.hpp>
@@ -17,6 +18,7 @@ class EventSession {
     using Upload = std::function<void(const EventRenderData &)>;
 
     EventView view;
+    EventAnimation animation;
 
     EventSession() = default;
     EventSession(const EventSession &) = delete;
@@ -66,7 +68,7 @@ class EventSession {
     bool paused_{};
     std::optional<commands::ShowEvent> deferred_;
 
-    void install(EventSource source, std::size_t index, EventRenderData data);
+    void install(EventSource source, std::size_t index, EventRenderData data, bool monitor = false);
 };
 
 } // namespace nodehammer::viewer

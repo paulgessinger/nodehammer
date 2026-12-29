@@ -1767,7 +1767,7 @@ bool App::Impl::shouldThrottleIdle() const {
     if (platform_ && platform_->windowState().drag_hover.active) {
         return false;
     }
-    if (camera_transition_.active()) {
+    if (camera_transition_.active() || event_session.animation.playing()) {
         return false;
     }
 
@@ -2353,12 +2353,13 @@ void App::Impl::render() {
     const bool draw_xray = draw_detector && (draw_events || draw_outlines) &&
                            (cfg.event_xray == EventXray::All ||
                             (cfg.event_xray == EventXray::Selected && events.current.selection));
+    const bool animating = event_session.animation.playing();
     const DynamicRenderScale::Inputs dyn_inputs{
         .frame_ms = frame_interval_ms,
         .now_seconds = stm_sec(stm_now()),
         // At a fixed scale the view comparison detects actual setting edits.
         // Dragging an unrelated panel needn't discard a finished still.
-        .ui_active = quality.dynamic_render_scale && ImGui::IsAnyItemActive(),
+        .ui_active = quality.dynamic_render_scale && (animating || ImGui::IsAnyItemActive()),
         .fb_w = fb_width,
         .fb_h = fb_height,
         .limits = {static_cast<std::uint32_t>(sg_query_limits().max_image_size_2d)},
@@ -2392,6 +2393,17 @@ void App::Impl::render() {
     }
     ensureSceneTarget(want_w, want_h);
 
+    // Keep the last frame busy too, so the static cache always ends on the
+    // unmodified event even after a long gap between animation frames.
+    CollisionFrame collision;
+    if (animating) {
+        if (exporting_frame || bench_ || !draw_events || quality.debug_view != DebugView::Off) {
+            event_session.animation.play(false);
+        } else {
+            collision = event_session.animation.frame(dyn_inputs.now_seconds, events.current.min,
+                                                      events.current.max);
+        }
+    }
     const bool cut_ready = cutReady();
     const ProgressiveAa::View view{
         .quality = quality,
@@ -2408,7 +2420,8 @@ void App::Impl::render() {
         .detector_ready = scene_uploaded,
         .allow_aa = dyn_scale_.historyFits(),
     };
-    const bool busy = dyn_scale_.interacting() || jobsRunning() || ibl_baker_.dirty(ibl_settings);
+    const bool busy =
+        dyn_scale_.interacting() || jobsRunning() || ibl_baker_.dirty(ibl_settings) || animating;
     auto frame = progressive_aa_.update(view, dyn_inputs.now_seconds, busy, scene_target_resized);
     // Keep one window-sized running mean, regardless of the sample count.
     // Allocate it on the first still sample, never on the navigation path.
@@ -2504,7 +2517,8 @@ void App::Impl::render() {
             try {
                 if (draw_events) {
                     event_renderer.render(events.current, camera, view_proj, xray_rt.color_format,
-                                          cfg, event_height, EventRenderer::Target::Xray);
+                                          cfg, event_height, EventRenderer::Target::Xray,
+                                          collision);
                 }
                 if (draw_outlines) {
                     outline_renderer.renderOccluded(camera, view_proj, xray_rt.width,
@@ -2590,7 +2604,7 @@ void App::Impl::render() {
         if (draw_events) {
             try {
                 event_renderer.render(events.current, camera, view_proj, scene_rt.color_format, cfg,
-                                      event_height, EventRenderer::Target::Scene);
+                                      event_height, EventRenderer::Target::Scene, collision);
             } catch (const std::exception &error) {
                 render_error = error.what();
             }
@@ -2710,7 +2724,7 @@ void App::Impl::render() {
         composite.draw(scene_rt, composite_ao_target, ao_pass, quality, camera.near_plane,
                        camera.far_plane, scene_renderer.iblPrefilterView(),
                        scene_renderer.iblCubeSampler(), glm::inverse(view_proj), camera.eye(),
-                       sample);
+                       sample, collision.project(view_proj, aspect));
     };
 
     // Blend only the finished scene, including tone mapping and optional FXAA.
@@ -4041,7 +4055,7 @@ void App::Impl::onFrame() {
             input_recent || jobsRunning() || ibl_baker_.dirty(ibl_settings) || cfg.auto_orbit ||
             drag_hover || pending_gesture || progressive_aa_.pending() ||
             (cfg.presentation != PresentationMode::Surface && notifications.hasActiveToasts()) ||
-            camera_transition_.active();
+            camera_transition_.active() || event_session.animation.playing();
         if (!full_rate && last_time != 0 &&
             stm_sec(stm_diff(stm_now(), last_time)) < kIdleFrameInterval) {
             // Re-present the last full frame with a cheap blit instead of an
@@ -4222,6 +4236,8 @@ void App::Impl::onFrame() {
         .event_step = event_session.step(),
         .event_stopping = event_session.stopping(),
         .events_paused = event_session.paused(),
+        .collision_playing = event_session.animation.playing(),
+        .collision_auto = event_session.animation.autoplay,
         .event_connection_error = event_session.connectionError(),
         .has_detector = static_cast<bool>(scene),
         .event_draws = event_renderer.lastFrameStats().draw_calls,
@@ -4253,6 +4269,13 @@ void App::Impl::onFrame() {
     ui_actions.demo_events = [this]() { openEvents(demoEvents()); };
     ui_actions.clear_events = [this]() { clearEvents(); };
     ui_actions.frame_event = [this]() { frameEvent(); };
+    ui_actions.play_collision = [this](bool play) {
+        event_session.animation.play(play);
+        ++scene_revision_;
+    };
+    ui_actions.auto_collision = [this](bool enabled) {
+        event_session.animation.autoplay = enabled;
+    };
     const auto rebuild_event = [this](const EventDisplayOptions &options) {
         try {
             // Reuse the resident snapshot even during a pending seek or live step.

@@ -446,3 +446,71 @@ TEST_CASE("Event presentation survives rebuilds, navigation and predecoded live 
     session.presented();
     CHECK(step->status() == StepStatus::Presented);
 }
+
+TEST_CASE("Collision playback runs on render time and leaves a clean last frame") {
+    EventAnimation animation;
+    const glm::vec3 min(-3.f, -1.f, 0.f), max(1.f, 4.f, 0.f);
+    CHECK_FALSE(animation.playing());
+    animation.play(true);
+    CHECK(animation.frame(40., min, max).progress == 0.f);
+    const auto frame = animation.frame(40. + EventAnimation::duration / 2., min, max);
+    CHECK(frame.progress == 0.5f);
+    CHECK(frame.inverse_radius == 0.2f);
+    glm::mat4 vp{1.f};
+    vp[3] = {0.5f, -0.25f, 0.f, 1.f};
+    vp[2].x = 0.5f;
+    const auto beam = frame.project(vp, 2.f).beam;
+    CHECK(beam == glm::vec4(0.5f, -0.25f, 1.f, 0.f));
+    vp[2].x = 0.f;
+    const auto end_on = frame.project(vp, 2.f);
+    CHECK(end_on.beam == glm::vec4(0.5f, -0.25f, 0.f, 0.f));
+    CHECK(end_on.progress == frame.progress);
+    vp[3].w = -1.f;
+    CHECK(frame.project(vp, 2.f).progress < 0.f);
+    CHECK(animation.frame(45., min, max).inverse_radius == 0.f);
+    CHECK_FALSE(animation.playing());
+    animation.play(true);
+    CHECK(animation.frame(60., {}, {}).inverse_radius == 0.f);
+    CHECK_FALSE(animation.playing());
+}
+
+TEST_CASE("Collision playback follows successful navigation only") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), demoEvents(), 0, {}, upload));
+    CHECK_FALSE(session.animation.playing());
+    session.animation.autoplay = true;
+    session.select(1, {}, upload);
+    REQUIRE(session.animation.playing());
+    session.animation.play(false);
+    session.select(1, {.world_scale = 0.1f}, upload);
+    CHECK_FALSE(session.animation.playing());
+    session.select(0, {}, upload);
+    REQUIRE(session.animation.playing());
+    session.clear();
+    CHECK_FALSE(session.animation.playing());
+}
+
+TEST_CASE("Collision playback never gates live acknowledgement or restarts for monitoring") {
+    for (bool monitor : {false, true}) {
+        EventSession session;
+        session.animation.autoplay = true;
+        auto step = std::make_shared<EventStep>("job", 1, monitor);
+        REQUIRE(session.begin(step));
+        REQUIRE(session.show({step, hits()}, {}, upload));
+        CHECK(session.animation.playing() == !monitor);
+        CHECK(step->status() == StepStatus::Loading);
+        session.presented();
+        if (!monitor) {
+            REQUIRE(step->status() == StepStatus::Presented);
+            REQUIRE(step->next());
+        }
+        CHECK(step->status() == StepStatus::Next);
+        auto next = std::make_shared<EventStep>("job", 2, monitor);
+        session.animation.autoplay = false;
+        REQUIRE(session.begin(next));
+        REQUIRE(session.show({next, hits()}, {}, upload));
+        CHECK_FALSE(session.animation.playing());
+        session.stop(next);
+        CHECK(next->status() == StepStatus::Stop);
+    }
+}

@@ -31,7 +31,8 @@ std::uint32_t EventSession::request() {
 
 bool EventSession::current(std::uint32_t id) const { return id == request_ && !attached(); }
 
-void EventSession::install(EventSource source, std::size_t index, EventRenderData data) {
+void EventSession::install(EventSource source, std::size_t index, EventRenderData data,
+                           bool monitor) {
     view.source = std::move(source);
     view.index = index;
     view.loading_index.reset();
@@ -39,6 +40,7 @@ void EventSession::install(EventSource source, std::size_t index, EventRenderDat
     view.select(std::nullopt);
     view.visible_outlines = 0;
     view.outline_note.clear();
+    animation.play(animation.autoplay && !monitor && view.current.instance_count);
     ++request_;
 }
 
@@ -77,6 +79,7 @@ void EventSession::select(std::size_t index, const EventDisplayOptions &options,
     // outstanding file read. Only an actual navigation changes the request.
     if (view.index != index) {
         view.index = index;
+        animation.play(animation.autoplay && view.current.instance_count);
         ++request_;
     }
 }
@@ -105,6 +108,7 @@ void EventSession::clear() {
 
 void EventSession::clearView() {
     installed_ = false;
+    animation.play(false);
     view = {};
     ++request_;
 }
@@ -200,7 +204,7 @@ bool EventSession::show(commands::ShowEvent event, const EventDisplayOptions &op
             return false;
         }
         upload(data);
-        install(std::move(source), 0, std::move(data));
+        install(std::move(source), 0, std::move(data), step->monitor);
         installed_ = true;
         return true;
     } catch (const std::exception &error) {

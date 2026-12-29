@@ -15,6 +15,22 @@ detector cut** to apply the same cut to event objects, sensor outlines and
 picking. Native `open`, `shot` and `bench` accept `--event-follow-cut` for
 this behavior. `--event-full-azimuth` explicitly selects the default.
 
+## Play a collision
+
+Choose **Play collision** in **Events** to animate the current event. Rotate
+the camera to see the two incoming beams along the detector's Z axis. Viewed
+end-on, the beams appear as contracting rings. A flash at the origin sends a
+pulse across the actual tracks, hits, jets and calorimeter deposits. The
+2.4-second animation illustrates distance from the origin. Its timing and
+light effects are artistic and carry no measured time or energy information.
+
+**Skip collision** restores the ordinary display immediately. **Auto** starts
+the effect on the next file event or blocking live step. It is off by default
+and lasts only for this viewer session. **Next** and **Stop** remain available
+during playback. To animate a monitoring sample, choose **Pause** first.
+The viewer keeps picking, filters and recorded data unchanged. Screenshot
+exports and benchmarks use the ordinary display.
+
 ## See events through the detector
 
 Use **Events > X-ray** to reveal the parts of an event hidden behind detector

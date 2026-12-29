@@ -9,9 +9,9 @@ float DynamicRenderScale::update(const RenderQualitySettings &q, const CameraSna
                                  const Inputs &in) {
     // Detect interaction this frame. Two sources, both of which re-render the
     // scene and should drop resolution: a camera change (orbit/pan/zoom/fov/
-    // projection) and any active ImGui widget. The camera snapshot is refreshed
-    // every frame — even when dynamic scaling is off — so toggling it back on
-    // doesn't see a false change.
+    // projection) and UI motion (active widget or event animation). The camera snapshot is
+    // refreshed every frame — even when dynamic scaling is off — so toggling it back on doesn't see
+    // a false change.
     const bool cam_changed = !(cam == prev_);
     prev_ = cam;
     const bool interacting = cam_changed || in.ui_active;

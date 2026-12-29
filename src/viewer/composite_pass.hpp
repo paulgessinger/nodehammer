@@ -1,5 +1,6 @@
 #pragma once
 
+#include <viewer/event_animation.hpp>
 #include <viewer/render_quality.hpp>
 
 #include <glm/mat4x4.hpp>
@@ -62,7 +63,7 @@ class CompositePass {
               const AoPass &ao_pass, const RenderQualitySettings &quality, float near_plane,
               float far_plane, sg_view background_env, sg_sampler env_sampler,
               const glm::mat4 &inv_view_proj, const glm::vec3 &camera_pos,
-              int accumulation_sample = 0);
+              int accumulation_sample = 0, CollisionLight light = {});
 
   private:
     sg_shader shader_{};
