@@ -1386,7 +1386,8 @@ void App::Impl::eventInstalled() {
 void App::Impl::selectEvent(std::size_t index, float scale) {
     try {
         const bool changed_units = eventScale() != scale;
-        if (index != events.index || (events.loading_index && !changed_units)) {
+        const bool navigating = index != events.index;
+        if (navigating || (events.loading_index && !changed_units)) {
             if (events.source.browser) {
                 fetchRecord(events.source.browser, index);
                 return;
@@ -1408,6 +1409,11 @@ void App::Impl::selectEvent(std::size_t index, float scale) {
         }
         event_session.select(index, eventOptions(scale),
                              [this](const auto &data) { event_renderer.upload(data); });
+        if (navigating) {
+            // A successful in-memory seek invalidates the outstanding request
+            // in EventSession. Release its file and loading state here too.
+            cancelEventRead();
+        }
         scene_click_armed = false;
         const bool reframe = !scene_uploaded && (!camera_framed || changed_units);
         if (changed_units) {
@@ -1629,6 +1635,7 @@ void App::Impl::onEvent(const sapp_event *ev) {
         window_focused = false;
     } else if (ev->type == SAPP_EVENTTYPE_ICONIFIED || ev->type == SAPP_EVENTTYPE_SUSPENDED) {
         window_visible = false;
+        event_session.animation.pauseCycle(true, stm_sec(stm_now()));
     } else if (ev->type == SAPP_EVENTTYPE_RESTORED || ev->type == SAPP_EVENTTYPE_RESUMED) {
         window_visible = true;
         last_time = stm_now();
@@ -1930,6 +1937,7 @@ void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport, bool focus) {
         outlines_dirty = true;
         ++scene_revision_;
         if (row) {
+            stopCycling();
             changeGeometry(GeometryAction::Clear, 0);
             if (!ui_state.compact) {
                 ui_state.show_events = ui_state.focus_events = true;
@@ -3980,9 +3988,12 @@ void App::Impl::onFrame() {
     // Drain before computing idle: external commands wake an unfocused viewer.
     processCommands();
     if (event_session.animation.cycling()) {
+        const double now = stm_sec(stm_now());
+        const bool hidden = !window_visible || platform_->windowState().occluded;
+        event_session.animation.pauseCycle(hidden, now);
         if (exporter_.active() || bench_ || quality.debug_view != DebugView::Off) {
             stopCycling();
-        } else if (const auto next = event_session.cycleTarget(stm_sec(stm_now()))) {
+        } else if (const auto next = event_session.cycleTarget(now)) {
             selectEvent(*next, eventScale());
         }
     }
@@ -4377,6 +4388,7 @@ void App::Impl::onFrame() {
         selectEvent(index, scale);
     };
     ui_actions.select_event_row = [this](std::size_t layer, std::size_t row, std::size_t state) {
+        stopCycling();
         changeGeometry(GeometryAction::Clear, 0);
         ui_state.show_events = ui_state.focus_events = true;
         events.select(EventSelection{layer, row});

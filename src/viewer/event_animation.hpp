@@ -52,16 +52,35 @@ class EventAnimation {
 
     void play(bool enabled) {
         cycling_ = false;
-        playing_ = enabled;
-        start_.reset();
-        advance_at_.reset();
+        paused_at_.reset();
+        resetSweep(enabled);
     }
-    [[nodiscard]] bool playing() const { return playing_; }
+    [[nodiscard]] bool playing() const { return playing_ && !paused_at_; }
     [[nodiscard]] bool cycling() const { return cycling_; }
 
     void cycle() {
-        play(true);
         cycling_ = true;
+        resetSweep(true);
+    }
+
+    // Keep an installed event or an in-flight seek when a window is hidden.
+    // Neither the sweep nor the hold should consume time out of sight.
+    void pauseCycle(bool pause, double now) {
+        if (!cycling_ || pause == paused_at_.has_value()) {
+            return;
+        }
+        if (pause) {
+            paused_at_ = now;
+            return;
+        }
+        const double elapsed = now - *paused_at_;
+        if (start_) {
+            *start_ += elapsed;
+        }
+        if (advance_at_) {
+            *advance_at_ += elapsed;
+        }
+        paused_at_.reset();
     }
 
     void installed(bool drawable, bool monitor = false) {
@@ -75,7 +94,7 @@ class EventAnimation {
     // Consume the deadline once. Only a successful installation starts the
     // next sweep, even if a disk read or range request takes several seconds.
     bool advance(double now) {
-        if (!advance_at_ || now < *advance_at_) {
+        if (paused_at_ || !advance_at_ || now < *advance_at_) {
             return false;
         }
         advance_at_.reset();
@@ -83,7 +102,7 @@ class EventAnimation {
     }
 
     CollisionFrame frame(double now, const glm::vec3 &min, const glm::vec3 &max) {
-        if (!playing_) {
+        if (!playing()) {
             return {};
         }
         if (!start_) {
@@ -103,8 +122,15 @@ class EventAnimation {
     }
 
   private:
+    void resetSweep(bool enabled) {
+        playing_ = enabled;
+        start_.reset();
+        advance_at_.reset();
+    }
+
     bool playing_{};
     bool cycling_{};
+    std::optional<double> paused_at_;
     std::optional<double> start_;
     std::optional<double> advance_at_;
 };

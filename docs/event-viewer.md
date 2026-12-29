@@ -35,15 +35,18 @@ the compact web layout. All three options are off by default.
   the ODD demo. After each sweep, the viewer holds the result for 1.2 seconds,
   then advances. After the last event, it returns to the first. Empty events
   stay on screen for 1.2 seconds without a sweep. Uncheck **Cycle events**
-  to stop, even during a seek.
+  to stop, even during a seek. Minimizing the native viewer pauses cycling.
+  For published recordings, each pass can fetch the event data again.
+  Open a local copy for continuous playback without repeated downloads.
 - **Auto** plays the effect whenever you select another file event or
   receive a new blocking live step. You still control when to advance.
   Cycling works independently of **Auto**.
 
 **Skip collision** immediately restores the ordinary display and stops
-cycling. Cycling also stops when you select an event manually, open another
-source, enter a debug view or export a screenshot. A load error or a live
-producer taking over ends the loop too.
+cycling. Picking an event object or selecting an inspector row stops the
+loop so you can inspect the selection. Cycling also stops when you navigate
+manually, open another source, enter a debug view or export a screenshot.
+A load error or a live producer taking over ends the loop too.
 
 Live events never cycle. **Next** and **Stop** remain available during
 playback. To animate a monitoring sample, choose **Pause** first. Playback

@@ -538,6 +538,45 @@ TEST_CASE("Cycling holds the completed event, wraps by ordinal and waits for eac
     CHECK_FALSE(session.cycleTarget(100.));
 }
 
+TEST_CASE("Hidden windows freeze cycling through sweeps, holds and pending seeks") {
+    EventAnimation animation;
+    const glm::vec3 extent{5.f};
+    animation.cycle();
+    animation.frame(1., -extent, extent);
+    animation.pauseCycle(true, 2.);
+    animation.pauseCycle(true, 3.);
+    CHECK_FALSE(animation.playing());
+    CHECK(animation.frame(8., -extent, extent).inverse_radius == 0.f);
+    CHECK_FALSE(animation.advance(8.));
+    animation.pauseCycle(false, 12.);
+    REQUIRE(animation.playing());
+    CHECK(animation.frame(12.2, -extent, extent).progress == 0.5f);
+
+    animation.frame(14., -extent, extent);
+    animation.pauseCycle(true, 14.5);
+    CHECK_FALSE(animation.advance(20.));
+    animation.pauseCycle(false, 24.5);
+    CHECK_FALSE(animation.advance(25.));
+    REQUIRE(animation.advance(25.3));
+
+    // A read already submitted can complete while the window is minimized.
+    animation.pauseCycle(true, 26.);
+    animation.installed(true);
+    CHECK_FALSE(animation.playing());
+    CHECK_FALSE(animation.advance(30.));
+    animation.pauseCycle(false, 35.);
+    REQUIRE(animation.playing());
+    CHECK(animation.frame(35., -extent, extent).progress == 0.f);
+
+    // A live step taking over must discard the suspended file clock.
+    animation.pauseCycle(true, 36.);
+    animation.play(false);
+    animation.autoplay = true;
+    animation.installed(true);
+    CHECK_FALSE(animation.cycling());
+    CHECK(animation.playing());
+}
+
 TEST_CASE("Cycling gives an empty event a bounded hold and cancels stale navigation") {
     EventSession session;
     REQUIRE(session.open(session.request(), hits(), 0, {}, upload));
