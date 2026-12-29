@@ -328,9 +328,9 @@ The default fetches one event at a time. Add
 keeps one window of stored bytes, capped at eight records and 16 MiB,
 and decodes each record when selected. A larger event loads on its own.
 
-For NHE files opened locally or over HTTP, the browser uses a worker to
-check and decompress records of at least 1 MiB, measured before or after
-compression. You can select another event while the worker runs. If workers
+For local files, published recordings and live NHE steps, the browser uses a
+worker to check and decompress records of at least 1 MiB, measured before
+or after compression. You can select another event while the worker runs. If workers
 are unavailable, replay continues on the main thread. Compact devices
 default to this mode to save memory. Use `?compute=worker` to opt in to
 background processing on these devices.

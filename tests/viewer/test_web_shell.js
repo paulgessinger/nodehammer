@@ -487,19 +487,36 @@ function record(id = sequence, bytes = () => Promise.resolve(Buffer.from(payload
     };
 }
 
+function eventWorker(jobs) {
+    return class {
+        constructor(url) { assert.equal(url, 'compute_worker.js?events=1'); }
+        postMessage(message, transfer) {
+            jobs.push({worker: this, message: structuredClone(message, {transfer})});
+        }
+        terminate() { this.stopped = true; }
+    };
+}
+
 // Run the shell's actual HTTP client with a fake clock and wasm boundary.
-async function liveClient(reply) {
-    const requests = [], calls = [], payloads = [], listeners = {}, timers = new Map();
+async function liveClient(reply, jobs) {
+    const requests = [], calls = [], payloads = [], decoded = [], listeners = {}, timers = new Map();
     const module = {
         ccall(name, result, types, args) {
             calls.push([name, ...args]);
             return 1;
         },
         HEAPU8: new Uint8Array(1024),
-        _malloc: () => 1,
+        _malloc(size) {
+            if (size >= this.HEAPU8.length) this.HEAPU8 = new Uint8Array(size + 1);
+            return 1;
+        },
         _free() {},
         _nh_live_data(ptr, size) {
             payloads.push(Buffer.from(this.HEAPU8.subarray(ptr, ptr + size)).toString());
+        },
+        _nh_live_decoded(ptr, size, error) {
+            assert.equal(error, 0);
+            decoded.push(this.HEAPU8.slice(ptr, ptr + size));
         },
     };
     let generation = 0;
@@ -515,7 +532,7 @@ async function liveClient(reply) {
             return fn;
         },
         clearTimeout(fn) { timers.delete(fn); },
-        AbortController,
+        AbortController, ArrayBuffer, URL, Worker: jobs && eventWorker(jobs),
         fetch: async (url, opts) => {
             if (url === '/nh_manifest.json') return pending();
             requests.push({ url, ...opts });
@@ -524,9 +541,11 @@ async function liveClient(reply) {
     };
     page.window = page;
     script.runInNewContext(page);
+    if (jobs) module.createComputeJob = page.createComputeJob;
+    page.installEventFiles(module);
     page.startLiveEvents(module);
     await tick();
-    return { module, calls, requests, payloads, listeners, timers, paths: () => requests.map(r => r.url) };
+    return { module, calls, requests, payloads, decoded, listeners, timers, paths: () => requests.map(r => r.url) };
 }
 
 test('published event options reach the viewer in embed mode', async () => {
@@ -989,18 +1008,237 @@ function largeEvent(id) {
     return record;
 }
 
+function liveRecord(bytes = largeEvent(1), token = 'attempt') {
+    const event = record();
+    event.headers.set('X-NH-Format', 'nhe');
+    event.headers.set('X-NH-Request', token);
+    event.headers.set('X-NH-Monitor', '1');
+    // Both the magic and the decoded length straddle network chunks.
+    const chunks = [bytes.subarray(0, 2), bytes.subarray(2, 20), bytes.subarray(20)];
+    event.body.getReader = () => ({ async read() {
+        return chunks.length ? {value: chunks.shift()} : {done: true};
+    } });
+    return event;
+}
+
+function replyEvent({worker, message}, data = {buffer: new ArrayBuffer(1048576)}) {
+    worker.onmessage({data: {nh: 'event', request: message.request, ...data}});
+}
+
+// Both the job watchdog and idle eviction use 30 seconds. A pending
+// /wait-event has its own 15 second deadline.
+const workerTimers = client => [...client.timers].filter(([, ms]) => ms === 30000).map(([fn]) => fn);
+
+test('live NHE waits for presentation and keeps producer identity separate from worker IDs', async () => {
+    const jobs = [];
+    let polls = 0;
+    const client = await liveClient(url => {
+        if (url === '/wait-event') return ++polls === 1 ? liveRecord() : pending();
+        return { status: 204 };
+    }, jobs);
+    assert.deepEqual(client.calls, [['nh_live_begin', 'job', sequence, 'nhe', 1]]);
+    assert.equal(jobs.length, 1);
+    assert.equal(workerTimers(client).length, 1);
+    assert.deepEqual(Buffer.from(jobs[0].message.buffer), largeEvent(1));
+    assert.equal(jobs[0].message.indexedLength, 0);
+    assert.deepEqual(client.payloads, []);
+    assert.deepEqual(client.decoded, []);
+    replyEvent(jobs[0]);
+    await tick();
+    assert.equal(client.decoded[0].length, 1048576);
+    assert.deepEqual(workerTimers(client), []);
+    assert.deepEqual(client.paths(), ['/wait-event']);
+    client.module.liveEventAction('next');
+    await tick();
+    assert.deepEqual(client.paths(), ['/wait-event', '/presented', '/advance', '/wait-event']);
+    assert.deepEqual(workerTimers(client), []);
+    for (const {headers} of client.requests.slice(1, 3)) {
+        assert.equal(headers['X-NH-Session'], 'job');
+        assert.equal(headers['X-NH-Sequence'], sequence);
+        assert.equal(headers['X-NH-Request'], 'attempt');
+    }
+});
+
+test('a live event worker returns to normal idle eviction when its session detaches', async () => {
+    for (const exit of ['stop', 'cancelled', 'stop-after-next', 'end', 'replacement',
+                        'failed', 'stale', 'disconnect', 'pagehide', 'abort']) {
+        const jobs = [];
+        let polls = 0;
+        const client = await liveClient(url => {
+            if (url === '/heartbeat') return exit === 'stale'
+                ? {status: 409, headers: new Map([['X-NH-Stale', '1']])} : {status: 503};
+            if (url !== '/wait-event') return {status: 204};
+            if (++polls === 1) {
+                const event = liveRecord();
+                event.headers.delete('X-NH-Monitor');
+                return event;
+            }
+            if (polls === 2 && exit === 'end') {
+                return {status: 204, headers: new Map([['X-NH-Ended', 'job']])};
+            }
+            if (polls === 2 && exit === 'replacement') {
+                const next = record();
+                next.headers.set('X-NH-Session', 'other');
+                return next;
+            }
+            return pending();
+        }, jobs);
+        replyEvent(jobs[0]);
+        await tick();
+        assert.deepEqual(workerTimers(client), [], exit);
+        if (exit === 'pagehide') client.listeners.pagehide();
+        else if (exit === 'abort') client.module.onAbort();
+        else if (exit === 'stale' || exit === 'disconnect') await client.listeners.heartbeat();
+        else if (exit === 'end' || exit === 'replacement' || exit === 'stop-after-next') {
+            client.module.liveEventAction('next');
+            await tick();
+            if (exit === 'stop-after-next') client.module.liveEventAction(exit);
+        } else client.module.liveEventAction(exit);
+        await tick();
+        const timers = workerTimers(client);
+        assert.equal(timers.length, 1, exit);
+        timers[0]();
+        assert.ok(jobs[0].worker.stopped, exit);
+    }
+});
+
+test('waiting for the first live delivery never retains a file worker', async () => {
+    const jobs = [];
+    const client = await liveClient(() => pending(), jobs);
+    assert.deepEqual(jobs, []);
+    const file = client.module.openEventFile(new Blob([largeEvent(1)]), 5);
+    await tick();
+    replyEvent(jobs[0]);
+    await file;
+    const [evict] = workerTimers(client);
+    evict();
+    assert.ok(jobs[0].worker.stopped);
+});
+
+test('failed decoded allocation rejects only the live step and keeps a monitor attached', async () => {
+    const jobs = [];
+    let polls = 0;
+    const client = await liveClient(url => {
+        if (url !== '/wait-event') return {status: 204};
+        return ++polls <= 2 ? liveRecord(largeEvent(polls), 'attempt-' + polls) : pending();
+    }, jobs);
+    const allocate = client.module._malloc;
+    client.module._malloc = () => 0;
+    replyEvent(jobs[0]);
+    await tick();
+    const message = 'Cannot allocate decoded event buffer';
+    assert.deepEqual(client.calls.at(-1), ['nh_live_decoded', 0, 0, message]);
+    assert.deepEqual(client.payloads, []);
+    assert.deepEqual(client.decoded, []);
+    client.module._malloc = allocate;
+    client.module.liveEventAction('failed', message);
+    await tick();
+    assert.deepEqual(client.paths(), ['/wait-event', '/presented', '/wait-event']);
+    assert.equal(client.requests[1].headers['X-NH-Action'], 'failed');
+    assert.equal(client.requests[1].headers['X-NH-Request'], 'attempt-1');
+    assert.equal(client.requests[1].body, message);
+    assert.equal(jobs[1].worker, jobs[0].worker);
+    assert.equal(workerTimers(client).length, 1);
+    replyEvent(jobs[1]);
+    await tick();
+    assert.equal(client.decoded.length, 1);
+    assert.deepEqual(workerTimers(client), []);
+});
+
+test('a live delivery shares the event worker without displacing a pending file read', async () => {
+    const jobs = [];
+    let deliver;
+    const client = await liveClient(() => new Promise(resolve => { deliver = resolve; }), jobs);
+    const open = id => client.module.openEventFile(new Blob([largeEvent(id)]), id);
+    const superseded = open(1);
+    await tick();
+    const latest = open(2);
+    await tick();
+    deliver(liveRecord(largeEvent(3)));
+    await tick();
+    assert.equal(jobs.length, 1);
+    replyEvent(jobs[0]);
+    assert.deepEqual(Buffer.from(jobs[1].message.buffer), largeEvent(2));
+    replyEvent(jobs[1]);
+    assert.deepEqual(Buffer.from(jobs[2].message.buffer), largeEvent(3));
+    assert.equal(jobs[2].worker, jobs[0].worker);
+    assert.notEqual(jobs[2].message.request, jobs[1].message.request);
+    replyEvent(jobs[2]);
+    await Promise.all([superseded, latest]);
+    await tick();
+    const files = client.calls.filter(([name]) => name === 'nh_events_receive');
+    assert.deepEqual(files.map(call => call[1]), [2]);
+    assert.equal(client.decoded.length, 1);
+});
+
+test('Stop during live decode ignores late payloads and errors', async () => {
+    for (const reply of [undefined, {nh: 'event-error', message: 'stale'}]) {
+        let polls = 0;
+        const jobs = [];
+        const client = await liveClient(url => {
+            if (url === '/wait-event') return ++polls === 1 ? liveRecord() : pending();
+            return { status: 204 };
+        }, jobs);
+        client.module.liveEventAction('stop');
+        await tick();
+        replyEvent(jobs[0], reply);
+        await tick();
+        assert.deepEqual(client.paths(), ['/wait-event', '/advance', '/wait-event']);
+        assert.equal(client.requests[1].headers['X-NH-Action'], 'stop');
+        assert.deepEqual(client.payloads, []);
+        assert.deepEqual(client.decoded, []);
+        assert.equal(client.calls.length, 1);
+    }
+});
+
+test('a stale live decode cannot install into a retry of the same sequence', async () => {
+    const jobs = [];
+    let polls = 0;
+    const client = await liveClient(url => {
+        if (url === '/heartbeat') return { status: 409, headers: new Map([['X-NH-Stale', '1']]) };
+        return liveRecord(largeEvent(++polls), 'attempt-' + polls);
+    }, jobs);
+    await client.listeners.heartbeat();
+    await tick();
+    assert.equal(polls, 2);
+    assert.equal(jobs.length, 1);
+    replyEvent(jobs[0]);
+    assert.deepEqual(Buffer.from(jobs[1].message.buffer), largeEvent(2));
+    replyEvent(jobs[0], {nh: 'event-error', message: 'stale'});
+    await tick();
+    assert.deepEqual(client.decoded, []);
+    assert.deepEqual(client.payloads, []);
+    replyEvent(jobs[1], {nh: 'event-error', message: 'Bad checksum'});
+    await tick();
+    assert.deepEqual(client.calls.at(-1), ['nh_live_decoded', 0, 0, 'Bad checksum']);
+    assert.deepEqual(client.payloads, []);
+    assert.deepEqual(client.paths(), ['/wait-event', '/heartbeat', '/wait-event']);
+});
+
+test('live NHE preserves the original chunks for fallback and skips small records', async () => {
+    for (const path of ['disabled', 'crash', 'small', 'text']) {
+        const bytes = largeEvent(1);
+        if (path === 'small') bytes.writeBigUInt64LE(128n, 16);
+        const jobs = [];
+        const event = liveRecord(bytes);
+        if (path === 'text') event.headers.set('X-NH-Format', 'phoenix');
+        const client = await liveClient(() => event, path === 'disabled' ? undefined : jobs);
+        if (path === 'crash') {
+            jobs[0].worker.onerror();
+            await tick();
+        } else {
+            assert.equal(jobs.length, 0);
+        }
+        assert.deepEqual(client.decoded, []);
+        assert.deepEqual(client.payloads, [bytes.toString()]);
+    }
+});
+
 function workerReader() {
     const jobs = [], timers = new Set();
     const file = Buffer.concat([largeEvent(1), largeEvent(2), recordingTail(80)]);
-    class Worker {
-        constructor(url) { assert.equal(url, 'compute_worker.js?events=1'); }
-        postMessage(message, transfer) {
-            jobs.push({worker: this, message: structuredClone(message, {transfer})});
-        }
-        terminate() { this.stopped = true; }
-    }
     const client = eventReader(async () => new Response(file), {
-        Worker,
+        Worker: eventWorker(jobs),
         setTimeout(fn) { timers.add(fn); return fn; },
         clearTimeout(fn) { timers.delete(fn); },
     });
@@ -1016,13 +1254,13 @@ test('NHE worker receives one indexed record and leaves the read window reusable
         const seek = module.seekEvent(token, request, (id-1)*40, 40, id === 1 ? 80 : 40, -1);
         await tick();
         const {worker, message} = jobs.at(-1);
-        assert.equal(message.request, request);
         assert.equal(message.indexedLength, 40);
         assert.equal(message.checksum >>> 0, 0xffffffff);
         assert.deepEqual(Buffer.from(message.buffer), largeEvent(id));
         worker.onmessage({data: {nh: 'event-error', request: 99, message: 'stale'}});
-        worker.onmessage({data: {nh: 'event', request: request >>> 0, buffer: new ArrayBuffer(1048576)}});
+        worker.onmessage({data: {nh: 'event', request: message.request, buffer: new ArrayBuffer(1048576)}});
         await seek;
+        assert.equal(received.at(-1).request, request);
         assert.equal(received.at(-1).decoded, 1);
         assert.equal(received.at(-1).published, 1);
         assert.equal(received.at(-1).bytes.length, 1048576);
@@ -1047,17 +1285,17 @@ test('rapid seeks keep only the latest waiter and corruption never retries inlin
     const third = seek(4);
     await tick();
     assert.equal(jobs.length, 1);
-    jobs[0].worker.onmessage({data: {nh: 'event-error', request: 2, message: 'Superseded'}});
+    replyEvent(jobs[0], {nh: 'event-error', message: 'Superseded'});
     assert.equal(jobs.length, 2);
-    assert.equal(jobs[1].message.request, 4);
+    assert.notEqual(jobs[1].message.request, jobs[0].message.request);
     assert.equal(jobs[0].worker, jobs[1].worker);
-    jobs[1].worker.onmessage({data: {nh: 'event-error', request: 4, message: 'Bad checksum'}});
+    replyEvent(jobs[1], {nh: 'event-error', message: 'Bad checksum'});
     await Promise.all([first, second, third]);
     const last = seek(5);
     await tick();
     module.releaseEvents(token);
     await last;
-    jobs[2].worker.onmessage({data: {nh: 'event', request: 5, buffer: new ArrayBuffer(1048576)}});
+    replyEvent(jobs[2]);
     await tick();
     assert.deepEqual(received.map(r => r.request), [1]);
     assert.deepEqual(errors, ['Bad checksum']);
@@ -1284,7 +1522,7 @@ test('geometry progress, result and cached wedge rebuild survive concurrent NHE 
     assert.equal(replay.messages[0].nh, 'event');
 
     geometry.reply({nh: 'progress', phase: 3, processed: 4, total: 15});
-    replay.reply({nh: 'event', request: 11, buffer: new ArrayBuffer(1048576)});
+    replay.reply({nh: 'event', request: replay.messages[0].request, buffer: new ArrayBuffer(1048576)});
     await load;
     assert.deepEqual(events, [{request: 11, decoded: 1}]);
     const state = module.__nhWorker;

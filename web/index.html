@@ -472,7 +472,18 @@
             if (typeof Worker !== 'function' || location.protocol === 'file:') return null;
 
             const event = kind === 'event';
-            let worker, pending, timer, failed = false;
+            let worker, pending, timer, failed = false, warm = false;
+            function idle() {
+                clearTimeout(timer);
+                timer = warm ? undefined : setTimeout(close, 30000);
+            }
+            function keepWarm(value) {
+                if (!event || failed || warm === value) return;
+                warm = value;
+                // A live session can pause between steps indefinitely. Never
+                // suppress the timeout for a job that's still running.
+                if (worker && pending === undefined) idle();
+            }
             function close() {
                 if (timer !== undefined) clearTimeout(timer);
                 worker?.terminate();
@@ -501,8 +512,7 @@
                     if (event) {
                         if (data?.request !== pending) return;
                         if (data.nh !== 'event-error' && data.nh !== 'event') return fail(data);
-                        clearTimeout(timer);
-                        timer = setTimeout(close, 30000);
+                        idle();
                     } else {
                         if (data?.nh === 'progress') return onMessage(data);
                         if (data?.nh === 'result' && data.epoch !== pending) return;
@@ -533,23 +543,32 @@
                     fail(error);
                 }
             }
-            return { post, fail };
+            return { post, fail, keepWarm };
         }
 
-        // Only event navigation replaces a queued request. Retain the original
-        // record for inline fallback, but never retry rejected content.
-        function eventDecoder(createJob) {
-            let channel, active, queued, disabled = !createJob;
+        // Share one event worker across file navigation and live delivery.
+        // Each source aborts its previous request, so at most one waiter per
+        // source can remain while a cancelled decode runs to completion.
+        function eventDecoder(module) {
+            if (module.decodeEvent) return module.decodeEvent;
+            const createJob = module.createComputeJob, queued = [];
+            let channel, active, serial = 0, disabled = !createJob;
+            function copy(chunks, size) {
+                const bytes = new Uint8Array(size);
+                let offset = 0;
+                for (const chunk of chunks) {
+                    bytes.set(chunk.subarray(0, size - offset), offset);
+                    offset += chunk.byteLength;
+                    if (offset >= size) break;
+                }
+                return bytes;
+            }
             function finish(payload, error) {
                 active.signal.removeEventListener('abort', active.cancel);
                 if (error) active.reject(error);
                 else active.resolve(payload);
                 active = null;
-                if (queued) {
-                    const next = queued;
-                    queued = null;
-                    start(next);
-                }
+                if (queued.length) start(queued.shift());
             }
             function unavailable() {
                 disabled = true;
@@ -561,7 +580,7 @@
                 } else if (data.buffer instanceof ArrayBuffer && data.buffer.byteLength === active.length) {
                     finish(new Uint8Array(data.buffer));
                 } else {
-                    unavailable();
+                    channel.fail(new Error('Invalid event worker response'));
                 }
             }
             function start(job) {
@@ -570,36 +589,43 @@
                 channel ??= createJob('event', receive, unavailable);
                 if (!channel) return unavailable();
                 try {
-                    // Never detach a read window or the full-download cache.
-                    const buffer = job.record.slice().buffer;
-                    job.record = null;
-                    const {request, indexedLength, checksum} = job;
+                    // Retain original chunks for fallback and cached reads.
+                    const buffer = copy(job.chunks, job.size).buffer;
+                    job.chunks = null;
+                    // Worker IDs are independent of file requests and the
+                    // producer's opaque session, sequence and retry token.
+                    const request = ++serial >>> 0;
+                    const {indexedLength, checksum} = job;
                     channel.post({nh: 'event', request, indexedLength, checksum, buffer}, [buffer]);
                 } catch (error) {
                     channel.fail(error);
                 }
             }
-            return function (record, request, indexedLength, checksum, signal) {
-                if (disabled || record.length < 28) return;
+            module.decodeEvent = function (chunks, size, signal, indexedLength = 0, checksum = 0) {
+                if (disabled || size < 28) return;
+                // A streamed header can straddle chunks. Only coalesce the
+                // full record when dispatching a large event to the worker.
+                const record = chunks[0].length >= 28 ? chunks[0] : copy(chunks, 28);
                 const header = new DataView(record.buffer, record.byteOffset, 28);
                 if (header.getUint32(0) !== 0x4e484531) return; // NHE1
                 // Look at both sizes so highly compressed events also qualify.
                 // The worker checks all lengths before allocating decoded bytes.
                 const length = Number(header.getBigUint64(16, true));
-                if (Math.max(length, record.length) < 1024 * 1024) return;
+                if (Math.max(length, size) < 1024 * 1024) return;
                 return new Promise((resolve, reject) => {
-                    // A seek aborts its predecessor. Let an in-flight decode
-                    // finish on the warm worker, keeping only the latest waiter.
-                    const job = {record, request, indexedLength, checksum, length, signal, resolve, reject, cancel};
+                    const job = {chunks, size, indexedLength, checksum, length, signal, resolve, reject, cancel};
                     function cancel() {
-                        if (queued === job) queued = null;
+                        const index = queued.indexOf(job);
+                        if (index >= 0) queued.splice(index, 1);
                         resolve();
                     }
                     signal.addEventListener('abort', cancel, {once: true});
-                    if (active) queued = job;
+                    if (active) queued.push(job);
                     else start(job);
                 });
             };
+            module.decodeEvent.keepWarm = value => channel?.keepWarm(value);
+            return module.decodeEvent;
         }
 
         // Shared by local File slices and a published HTTP recording. C++
@@ -608,7 +634,7 @@
             const count = Number.isInteger(requestedWindow) && requestedWindow >= 1 ?
                 Math.min(requestedWindow, 8) : 1;
             const sources = new Map(), limit = 64 * 1024 * 1024, footer = 32;
-            const decode = eventDecoder(module.createComputeJob);
+            const decode = eventDecoder(module);
             let serial = 0, pending, reading;
             const report = (request, error) => {
                 if (error.name !== 'AbortError') module.ccall('nh_events_error', null,
@@ -722,7 +748,7 @@
                         record = bytes.subarray(0, length);
                     }
                     if (signal.aborted) return;
-                    const payload = await decode(record, request, length, checksum, signal);
+                    const payload = await decode([record], record.length, signal, length, checksum);
                     if (!signal.aborted) send(request, 0, -1, '', '', payload || record, source.remote, !!payload);
                 } catch (error) { report(request,error); }
             };
@@ -744,7 +770,7 @@
                         if (source.size() > 128*1024*1024+28) throw new Error('Missing recording footer');
                         const single = await source.part(0,source.size(),signal);
                         if (signal.aborted) return;
-                        const payload = await decode(single, request, 0, 0, signal);
+                        const payload = await decode([single], single.length, signal);
                         if (!signal.aborted) send(request,0,0,key,ordinal,payload || single,source.remote,!!payload);
                         return;
                     }
@@ -770,6 +796,7 @@
         // One controlling tab, one outstanding event. Keep the payload out of
         // JS JSON parsing so that 64-bit detector IDs reach the decoder intact.
         function startLiveEvents(module) {
+            const decode = eventDecoder(module);
             const viewer = crypto.randomUUID();
             const defaults = { mode: 'same-origin', redirect: 'error', cache: 'no-store' };
             const headers = { 'X-NH-Viewer': viewer };
@@ -779,6 +806,7 @@
             let download = null, ended = null, lastReleased = null, waitingForControl = false;
 
             function detach(error) {
+                decode.keepWarm(false);
                 module.ccall('nh_live_detach', null, ['string'], [error || '']);
             }
 
@@ -792,6 +820,7 @@
                 closed = true;
                 clearInterval(heartbeat);
                 cancelDownload();
+                decode.keepWarm(false);
                 fetch('/disconnect', { ...defaults, method: 'POST', headers, keepalive: true })
                     .catch(() => {}); // The server lease also covers a lost tab.
                 if (reason !== 'abort') detach(error);
@@ -928,6 +957,12 @@
                 });
             }
 
+            function rejectStep(message) {
+                // C++ reports the step failure through the usual control queue.
+                module.ccall('nh_live_decoded', null, ['number','number','string'], [0, 0, message]);
+                download = null;
+            }
+
             async function waitForEvent(poll) {
                 let failures = 0;
                 while (poll === download) {
@@ -945,6 +980,9 @@
                         const session = response.headers.get('X-NH-Ended');
                         if (session && session !== ended) {
                             ended = session;
+                            if (lastReleased?.session === session || current?.session === session) {
+                                decode.keepWarm(false);
+                            }
                             if (lastReleased?.session === session) lastReleased = null;
                             module.ccall('nh_live_end', null, ['string'], [session]);
                             if (current?.session === session) current = null;
@@ -973,8 +1011,12 @@
                             throw new Error('Invalid event headers');
                         }
                         ended = null;
+                        if (lastReleased?.session !== session) decode.keepWarm(false);
+                        // Match EventStep. A rejected first blocking attempt
+                        // leaves no attached producer to keep the worker warm.
+                        const keepOnFailure = monitor || lastReleased?.session === session;
                         lastReleased = null;
-                        current = { session, sequence, request: token, format, monitor,
+                        current = { session, sequence, request: token, format, monitor, keepOnFailure,
                                     done: false, presented: false, controls: Promise.resolve() };
                         failures = 0;
                     }
@@ -988,7 +1030,25 @@
                         continue;
                     }
                     if (poll !== download) return;
+                    let payload;
+                    if (format === 'nhe' && module._nh_live_decoded) {
+                        const job = decode(record.chunks, record.size, poll.controller.signal);
+                        if (job) {
+                            decode.keepWarm(true);
+                            try {
+                                payload = await job;
+                            } catch (error) {
+                                if (poll !== download) return;
+                                return rejectStep(error.message);
+                            }
+                            // Stop, a stale heartbeat or pagehide can retire
+                            // this poll even if the same sequence is retried.
+                            if (poll !== download) return;
+                            if (payload) record = { chunks: [payload], size: payload.length };
+                        }
+                    }
                     const ptr = module._malloc(record.size || 1);
+                    if (!ptr && payload) return rejectStep('Cannot allocate decoded event buffer');
                     if (!ptr) throw new Error('Cannot allocate event buffer');
                     try {
                         let offset = ptr;
@@ -996,7 +1056,8 @@
                             module.HEAPU8.set(chunk, offset);
                             offset += chunk.byteLength;
                         }
-                        module._nh_live_data(ptr, record.size);
+                        if (payload) module._nh_live_decoded(ptr, record.size, 0);
+                        else module._nh_live_data(ptr, record.size);
                     } finally {
                         module._free(ptr);
                     }
@@ -1012,6 +1073,7 @@
                     const previous = current || lastReleased;
                     if (closed || !previous?.done || previous.stopQueued) return;
                     previous.stopQueued = true;
+                    decode.keepWarm(false);
                     previous.controls.then(() => {
                         if (previous === lastReleased) return request('/advance', previous, action);
                     }).catch(fail);
@@ -1020,7 +1082,10 @@
                 const step = current;
                 if (!step || closed || step.done) return;
                 step.done = action !== 'presented';
+                if (!step.done) step.keepOnFailure = step.monitor;
                 if (step.done) cancelDownload();
+                const attached = action === 'next' || (action === 'failed' && step.keepOnFailure);
+                if (step.done && !attached) decode.keepWarm(false);
                 // A fast click may occur before the next connection poll.
                 // Serialize acknowledgements, including retries, before Next.
                 step.controls = step.controls.then(async () => {
@@ -1034,7 +1099,7 @@
                         ? await request('/presented', step, 'failed', message)
                         : await request('/advance', step, action);
                     if (result) {
-                        if (action === 'next' || action === 'failed') lastReleased = step;
+                        if (attached) lastReleased = step;
                         resume();
                     }
                 }).catch(fail);

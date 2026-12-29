@@ -1,3 +1,6 @@
+#include "event/event_record_internal.hpp"
+#include "event/event_record_validation.hpp"
+
 #include <viewer/event_source.hpp>
 #include <viewer/event_step.hpp>
 #include <viewer/web_event_connection.hpp>
@@ -9,6 +12,7 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -48,14 +52,30 @@ class WebEventConnection final : public ViewerConnection {
         return true;
     }
 
-    void deliver(std::string_view json) {
+    void deliver(std::string_view bytes, bool worker_decoded = false) {
         if (!step_ || step_->status() != StepStatus::Loading) {
             return;
         }
         try {
-            submit(commands::ShowEvent{step_, loadSingleEvent(json, format_)});
+            EventSource source;
+            if (worker_decoded && format_ == "nhe") {
+                // Only unpackEventRecord in the compute worker supplies these
+                // verified NHF2 bytes. Keep row and semantic checks in this heap.
+                auto remaining = nodehammer::detail::sceneBudget;
+                source.events.push_back(nodehammer::detail::materializeEvent(
+                    std::as_bytes(std::span{bytes}), remaining));
+            } else {
+                source = loadSingleEvent(bytes, format_);
+            }
+            submit(commands::ShowEvent{step_, std::move(source)});
         } catch (const std::exception &e) {
             step_->fail(e.what());
+        }
+    }
+
+    void fail(const char *error) {
+        if (step_ && step_->status() == StepStatus::Loading) {
+            step_->fail(error);
         }
     }
 
@@ -149,9 +169,20 @@ int nh_live_begin(const char *session, const char *sequence, const char *format,
 }
 
 EMSCRIPTEN_KEEPALIVE
-void nh_live_data(const char *json, std::size_t size) {
-    if (auto connection = nodehammer::viewer::active_connection.lock(); connection && json) {
-        connection->deliver({json, size});
+void nh_live_data(const char *data, std::size_t size) {
+    if (auto connection = nodehammer::viewer::active_connection.lock(); connection && data) {
+        connection->deliver({data, size});
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+void nh_live_decoded(const char *data, std::size_t size, const char *error) {
+    if (auto connection = nodehammer::viewer::active_connection.lock()) {
+        if (error) {
+            connection->fail(error);
+        } else if (data) {
+            connection->deliver({data, size}, true);
+        }
     }
 }
 
