@@ -92,6 +92,27 @@ if(NOT EMSCRIPTEN)
     target_sources(nodehammer_tests PRIVATE web/test_static_server.cpp web/test_stage.cpp)
     target_link_libraries(nodehammer_tests PRIVATE nodehammer_event_http)
 
+    # Exercise the real Connector and loopback server without a browser or
+    # a second, Emscripten build. The headless controller fetches no assets.
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        set(probe_assets "${CMAKE_CURRENT_BINARY_DIR}/live-probe-assets")
+        foreach(asset IN ITEMS index.html compute_worker.js nodehammer-gles3.js nodehammer-gles3.wasm
+                nodehammer-wgpu.js nodehammer-wgpu.wasm nodehammer-compute.js nodehammer-compute.wasm)
+            file(WRITE "${probe_assets}/${asset}" "unused")
+        endforeach()
+        file(WRITE "${probe_assets}/nh_runtime.json"
+            "{\"schema\": ${NH_WEB_RUNTIME_SCHEMA}, \"version\": \"test\"}")
+        add_test(NAME connector_live_events
+            COMMAND Python3::Interpreter
+                "${PROJECT_SOURCE_DIR}/examples/event_display/live_probe/check.py"
+                "$<TARGET_FILE:nodehammer_live_probe>" "$<TARGET_FILE:nodehammer>"
+                --web-assets "${probe_assets}")
+        set_tests_properties(connector_live_events PROPERTIES TIMEOUT 90)
+    else()
+        message(STATUS "Skipping connector_live_events because Python 3 was not found")
+    endif()
+
     target_sources(nodehammer_tests PRIVATE
         cli/test_cli_events.cpp
         viewer/test_event_load_job.cpp

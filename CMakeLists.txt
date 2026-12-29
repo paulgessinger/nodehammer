@@ -524,12 +524,15 @@ if(NOT EMSCRIPTEN)
     list(APPEND NH_APP_SOURCES src/web/event_server.cpp src/viewer/event_load_job_native.cpp)
     include(cmake/EventHttp.cmake)
     add_executable(nodehammer_event_producer examples/event_display/producer.cpp)
-    if(NOT NODEHAMMER_BUILD_TESTS)
-        set_target_properties(nodehammer_event_producer PROPERTIES EXCLUDE_FROM_ALL YES)
-    endif()
-    set_target_properties(nodehammer_event_producer PROPERTIES CXX_STANDARD 20)
-    target_link_libraries(nodehammer_event_producer PRIVATE
-        nodehammer::connector nodehammer_event_http nlohmann_json::nlohmann_json)
+    add_executable(nodehammer_live_probe examples/event_display/live_probe/producer.cpp)
+    foreach(producer IN ITEMS nodehammer_event_producer nodehammer_live_probe)
+        if(NOT NODEHAMMER_BUILD_TESTS)
+            set_target_properties(${producer} PROPERTIES EXCLUDE_FROM_ALL YES)
+        endif()
+        set_target_properties(${producer} PROPERTIES CXX_STANDARD 20)
+        target_link_libraries(${producer} PRIVATE
+            nodehammer::connector nodehammer_event_http nlohmann_json::nlohmann_json)
+    endforeach()
     # Private: httplib.h stays inside the servers. The shared library gains no link
     # dependency and its package config gains no requirement.
     list(APPEND NH_CORE_PRIVATE_DEPS nodehammer_event_http)
