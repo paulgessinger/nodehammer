@@ -18,6 +18,8 @@ cmake --build build/live-probe
 
 For an installed SDK, omit `NODEHAMMER_BUILD_DIR` and make the `nodehammer`,
 `httplib` and `nlohmann_json` packages discoverable by CMake.
+On Windows, put the directory containing the Connector DLL on `PATH`
+when running the standalone executable.
 
 ## Run interactively
 
@@ -58,8 +60,10 @@ build/live-probe/nodehammer_live_probe --port 8080 --events 30 --monitor-ms 250
 The probe flushes one JSON line per status. `sequence` is one-based and
 `elapsed_ms` is cumulative wall time including inspection. Each `sending` is
 followed by `next`, `stop`, `accepted` or `error`. In monitoring mode `accepted`
-means queued. The viewer can skip intermediate samples. Offline mode reports
-`recorded`. Success ends with `finished` and failure exits nonzero.
+means queued. The viewer can skip intermediate samples. The producer can
+finish while the viewer drains the queue. After ten seconds even the last
+sample can expire. Offline mode reports `recorded`. Success ends with
+`finished` and failure exits nonzero.
 
 ## Check the live protocol
 
@@ -72,5 +76,6 @@ python3 examples/event_display/live_probe/check.py \
 The check starts the actual loopback server on an ephemeral port. A Python
 client takes the browser's place, so this tests delivery and control without
 rendering. It checks blocking Next and Stop, replay, rejection, cancellation and a
-burst that skips from sample 1 to 12. It compares every received record
-byte-for-byte with the corresponding entry in the indexed recording.
+burst that skips from sample 1 to 12. It compares received records
+byte-for-byte with their entries in the indexed recording. It also checks
+that a corrupt second record releases the monitoring session.

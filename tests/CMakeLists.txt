@@ -109,6 +109,8 @@ if(NOT EMSCRIPTEN)
                 "$<TARGET_FILE:nodehammer_live_probe>" "$<TARGET_FILE:nodehammer>"
                 --web-assets "${probe_assets}")
         set_tests_properties(connector_live_events PROPERTIES TIMEOUT 90)
+    else()
+        message(STATUS "Skipping connector_live_events because Python 3 was not found")
     endif()
 
     target_sources(nodehammer_tests PRIVATE

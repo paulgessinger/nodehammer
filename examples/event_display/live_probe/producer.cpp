@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -134,27 +135,40 @@ class Monitor {
     }
 
     bool publish(int sequence, std::span<const std::byte> record) {
+        if (record.size() > 32u * 1024 * 1024) {
+            throw std::length_error("Event exceeds the viewer's 32 MiB event limit");
+        }
         const httplib::Headers headers{{"X-NH-Session", session_},
                                        {"X-NH-Sequence", std::to_string(sequence)},
                                        {"X-NH-Format", "nhe"}};
+        // A transport failure leaves the admitted sequence unknown. Only
+        // send /end after a definite acceptance or rejection.
+        const auto previous = std::exchange(last_accepted_, 0);
         const auto reply =
             http_.Post("/publish", headers, reinterpret_cast<const char *>(record.data()),
                        record.size(), "application/x-nhe");
         if (reply && reply->status == 202) {
+            last_accepted_ = sequence;
             return true;
         }
         if (reply && reply->status == 200 &&
             nlohmann::json::parse(reply->body).value("action", "") == "stop") {
             return false;
         }
+        if (reply && reply->status >= 400 && reply->status < 500) {
+            last_accepted_ = previous;
+        }
         throw std::runtime_error("Publish failed: " +
                                  (reply ? std::to_string(reply->status) + " " + reply->body
                                         : httplib::to_string(reply.error())));
     }
 
-    void finish(int last) {
+    void finish() {
+        if (!last_accepted_) {
+            return;
+        }
         const httplib::Headers headers{{"X-NH-Session", session_},
-                                       {"X-NH-Sequence", std::to_string(last)}};
+                                       {"X-NH-Sequence", std::to_string(last_accepted_)}};
         const auto reply = http_.Post("/end", headers, "", "text/plain");
         if (!reply || (reply->status != 204 && reply->status != 202)) {
             throw std::runtime_error("Monitor end failed: " +
@@ -165,6 +179,7 @@ class Monitor {
   private:
     httplib::Client http_;
     std::string session_;
+    int last_accepted_{};
 };
 
 } // namespace
@@ -191,11 +206,11 @@ int main(int argc, char **argv) {
         std::cout << output.dump() << std::endl;
     };
     std::optional<nh::example::EventClient> display;
+    std::optional<Monitor> monitor;
     std::optional<nh::EventRecordingWriter> writer;
     bool failed = false;
     try {
         const auto options = parse(argc, argv);
-        std::optional<Monitor> monitor;
         if (options.interval) {
             monitor.emplace(options.port);
         } else if (options.port) {
@@ -212,7 +227,6 @@ int main(int argc, char **argv) {
         if (!options.recording.empty()) {
             writer.emplace(options.recording);
         }
-        bool stopped = false;
         for (std::size_t i = 0; i < count; ++i) {
             ++sequence;
             std::vector<std::byte> record;
@@ -232,8 +246,9 @@ int main(int argc, char **argv) {
                 continue;
             }
             report("sending");
-            stopped = monitor ? !monitor->publish(sequence, record)
-                              : display->showRecordAndWait(record) == nh::example::Action::Stop;
+            const bool stopped =
+                monitor ? !monitor->publish(sequence, record)
+                        : display->showRecordAndWait(record) == nh::example::Action::Stop;
             if (stopped) {
                 report("stop");
                 break;
@@ -242,9 +257,6 @@ int main(int argc, char **argv) {
             if (monitor && i + 1 < count) {
                 std::this_thread::sleep_for(*options.interval);
             }
-        }
-        if (monitor && !stopped) {
-            monitor->finish(sequence);
         }
     } catch (const std::exception &error) {
         report("error", error.what());
@@ -263,6 +275,7 @@ int main(int argc, char **argv) {
         }
     };
     finish(display);
+    finish(monitor);
     finish(writer);
     if (failed) {
         return 1;

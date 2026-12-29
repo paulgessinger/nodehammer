@@ -10,6 +10,7 @@ import tempfile
 import threading
 from http.client import HTTPConnection
 from pathlib import Path
+from time import monotonic
 from urllib.parse import urlsplit
 
 
@@ -34,6 +35,19 @@ def request(port, path, headers=None):
         connection.close()
 
 
+def wait_event(port, client=None, *, ended=None):
+    # A quiet five-second long poll can return an empty 204 or repeat the
+    # previous session's end while the new producer is still starting.
+    deadline = monotonic() + 30
+    while monotonic() < deadline:
+        headers, data = request(port, "/wait-event")
+        if headers.get("X-NH-Sequence") or (ended and headers.get("X-NH-Ended") == ended):
+            return headers, data
+        if client is not None:
+            require(client.poll() is None, f"Producer exited early with {client.returncode}")
+    raise TimeoutError(f"Timed out waiting for {'end of ' + ended if ended else 'an event'}")
+
+
 def exercise(args, port, steps, monitor=False, replay=False):
     final_action = steps[-1][1]
     failure = {"failed": "HTTP 422", "cancelled": "HTTP 503"}.get(final_action)
@@ -55,9 +69,9 @@ def exercise(args, port, steps, monitor=False, replay=False):
                 # Pin the first sample until the entire burst has been admitted.
                 # Only one successor should survive, even when /end starts the drain.
                 if monitor:
-                    client.wait(timeout=10)
+                    client.wait(timeout=30)
                 for sequence, action in steps:
-                    headers, data = request(port, "/wait-event")
+                    headers, data = wait_event(port, None if monitor else client)
                     require(headers.get("X-NH-Sequence") == str(sequence), str(headers))
                     require(headers.get("X-NH-Format") == "nhe", "Expected an NHE record")
                     require((headers.get("X-NH-Monitor") == "1") == monitor, str(headers))
@@ -70,14 +84,14 @@ def exercise(args, port, steps, monitor=False, replay=False):
                     request(port, "/presented", tags)
                     if not monitor:
                         # Presentation alone must leave this step waiting for a decision.
-                        again, same_data = request(port, "/wait-event")
+                        again, same_data = wait_event(port, client)
                         require(again.get("X-NH-Request") == tags["X-NH-Request"], "Step changed")
                         require(same_data == data and client.poll() is None, "Producer advanced")
                     request(port, "/advance", {**tags, "X-NH-Action": action})
                 stdout, _ = client.communicate(timeout=10)
                 require(client.returncode == (1 if failure else 0), stdout)
                 if final_action in ("next", "failed"):
-                    headers, _ = request(port, "/wait-event")
+                    headers, _ = wait_event(port, ended=tags["X-NH-Session"])
                     require(headers.get("X-NH-Ended") == tags["X-NH-Session"], "Missing /end")
             finally:
                 if client.poll() is None:
@@ -111,6 +125,38 @@ def exercise(args, port, steps, monitor=False, replay=False):
         print(f"Verified {len(entries)} records, received {steps}")
 
 
+def check_monitor_input_error(args, port):
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / "corrupt.nhe"
+        subprocess.run(
+            [args.probe, "--record", source, "--events", "2"],
+            check=True, stdout=subprocess.PIPE, timeout=10,
+        )
+        index = subprocess.check_output([args.cli, "events", "list", "-i", source], timeout=10)
+        # Leave the index intact so that the first event is admitted before
+        # the producer detects the corrupted second record.
+        with source.open("r+b") as stream:
+            offset = json.loads(index)["events"][1]["offset"] + 32
+            stream.seek(offset)
+            byte = stream.read(1)[0]
+            stream.seek(offset)
+            stream.write(bytes([byte ^ 1]))
+        result = subprocess.run(
+            [args.probe, "--port", str(port), "--monitor-ms", "0", "--input", source],
+            stdout=subprocess.PIPE, text=True, timeout=30,
+        )
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        require(result.returncode == 1, result.stdout)
+        require([row["status"] for row in rows] == ["sending", "accepted", "error"], result.stdout)
+        headers, _ = wait_event(port)
+        tags = {k: headers[k] for k in ("X-NH-Session", "X-NH-Sequence", "X-NH-Request")}
+        require(tags["X-NH-Sequence"] == "1", str(headers))
+        request(port, "/presented", tags)
+        request(port, "/advance", {**tags, "X-NH-Action": "next"})
+        headers, _ = wait_event(port, ended=tags["X-NH-Session"])
+        require(headers.get("X-NH-Ended") == tags["X-NH-Session"], "Failed monitor kept session")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("probe", type=Path)
@@ -131,6 +177,7 @@ def main():
             exercise(args, port, [(1, "next"), (2, "stop")])
             exercise(args, port, [(1, "next"), (2, "failed")])
             exercise(args, port, [(1, "next"), (12, "next")], monitor=True)
+            check_monitor_input_error(args, port)
             exercise(args, port, [(1, "cancelled")])
         finally:
             if server.poll() is None:
