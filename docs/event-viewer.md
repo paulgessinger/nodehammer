@@ -394,7 +394,17 @@ To send your own event map, append `events.json` to the Python command for
 Phoenix or `events.json --format edm4hep` for EDM4hep. Live input uses GeV
 and accepts up to 32 MiB per JSON or binary submission.
 
-For a C++20 producer, run the [example](../examples/event_display/producer.cpp)
+For a reproducible check of the [Connector SDK client](../examples/event_display/live_probe/README.md),
+start either listener and run one of these commands after a native test build.
+The first generates three collisions and writes a new recording. The second
+sends the same records, one per **Next**, without converting them to JSON.
+
+```bash
+build/RelWithDebInfo/nodehammer_live_probe --port 8080 --record build/sample.nhe
+build/RelWithDebInfo/nodehammer_live_probe --port 8080 --input build/sample.nhe
+```
+
+For a smaller C++20 producer, run the [example](../examples/event_display/producer.cpp)
 from a configured native tree.
 
 ```bash
