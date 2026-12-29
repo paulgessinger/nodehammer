@@ -254,6 +254,7 @@ struct App::Impl {
     std::string undecided_json;
     std::shared_ptr<const BrowserRecording> pending_recording;
     std::size_t pending_ordinal{};
+    bool browser_file_pending{};
     bool initialized{};
 #ifndef __EMSCRIPTEN__
     EventLoadJob event_load;
@@ -261,21 +262,39 @@ struct App::Impl {
 #endif
     void cancelEventRead() {
         pending_recording.reset();
+        browser_file_pending = false;
 #ifndef __EMSCRIPTEN__
         event_load.cancel();
 #endif
     }
-    std::uint32_t requestEvents() {
+    std::uint32_t requestEvents(std::optional<std::size_t> seek = {}) {
         cancelEventRead();
-        return event_session.request();
+        if (!seek && event_session.animation.cycling()) {
+            ++scene_revision_;
+        }
+        return event_session.request(seek);
+    }
+    void stopCycling() {
+        if (event_session.animation.cycling()) {
+            // Invalidate even a seek already sent to the browser or disk worker.
+            requestEvents();
+        }
+    }
+    bool canStartCycling() const {
+#ifndef __EMSCRIPTEN__
+        if (event_load.pending()) {
+            return false;
+        }
+#endif
+        return event_session.canCycle() && !browser_file_pending && !pending_recording &&
+               undecided_json.empty() && quality.debug_view == DebugView::Off &&
+               !exporter_.active() && !bench_;
     }
     void fetchRecord(std::shared_ptr<const BrowserRecording> source, std::size_t ordinal) {
-        const auto request = requestEvents();
+        const auto request =
+            events.source.browser == source ? requestEvents(ordinal) : requestEvents();
         pending_recording = std::move(source);
         pending_ordinal = ordinal;
-        if (events.source.browser == pending_recording) {
-            events.loading_index = ordinal;
-        }
         pending_recording->fetch(request, std::span{pending_recording->index}.subspan(ordinal));
     }
     EventRenderer event_renderer;
@@ -534,7 +553,7 @@ struct App::Impl {
                 .calo = events.current.calo,
                 .projection = scene_uploaded ? build_controller_.caloProjection() : nullptr};
     }
-    void openEvents(EventSource source, std::size_t index = 0);
+    void openEvents(std::uint32_t request, EventSource source, std::size_t index = 0);
     void readEvents(std::uint32_t request, std::string_view json, std::string_view format,
                     std::optional<double> scale);
     void eventInstalled();
@@ -1230,9 +1249,9 @@ void App::Impl::eventError(const std::string &message) {
     }
 }
 
-void App::Impl::openEvents(EventSource source, std::size_t index) {
+void App::Impl::openEvents(std::uint32_t request, EventSource source, std::size_t index) {
     try {
-        if (event_session.open(requestEvents(), std::move(source), index,
+        if (event_session.open(request, std::move(source), index,
                                eventOptions(cfg.event_world_scale), [this](const auto &data) {
                                    if (initialized) {
                                        event_renderer.upload(data);
@@ -1243,9 +1262,13 @@ void App::Impl::openEvents(EventSource source, std::size_t index) {
             if (initialized) {
                 eventInstalled();
             }
-            ui_state.show_events = ui_state.focus_events = true;
+            // A timed browser seek must not reopen a panel the user closed.
+            if (!event_session.animation.cycling()) {
+                ui_state.show_events = ui_state.focus_events = true;
+            }
         }
     } catch (const std::exception &error) {
+        stopCycling();
         notifications.error(error.what());
     }
 }
@@ -1258,6 +1281,7 @@ void App::Impl::readEvents(std::uint32_t request, std::string_view json, std::st
         }
         return;
     }
+    browser_file_pending = false;
     last_activity_time = stm_now();
 #ifndef __EMSCRIPTEN__
     event_load.start({.request = request,
@@ -1267,7 +1291,7 @@ void App::Impl::readEvents(std::uint32_t request, std::string_view json, std::st
                       .energy_scale = scale});
 #else
     try {
-        openEvents(loadEvents(json, format, scale));
+        openEvents(request, loadEvents(json, format, scale));
     } catch (const Error &error) {
         if (error.code() == codes::kFatalEventFormatUnknown && format == "auto") {
             undecided_json = json;
@@ -1322,10 +1346,12 @@ void App::Impl::pollEventLoad() {
             }
         }
     } catch (const Error &error) {
+        stopCycling();
         notifications.error(error.context().empty()
                                 ? std::string(error.what())
                                 : std::format("{}: {}", error.context(), error.what()));
     } catch (const std::exception &error) {
+        stopCycling();
         notifications.error(error.what());
     }
 }
@@ -1367,11 +1393,11 @@ void App::Impl::selectEvent(std::size_t index, float scale) {
             }
 #ifndef __EMSCRIPTEN__
             if (events.source.recording) {
-                const auto request = requestEvents();
                 if (index == events.index) {
+                    requestEvents();
                     return; // Back to the displayed event cancels a pending seek.
                 }
-                events.loading_index = index;
+                const auto request = requestEvents(index);
                 event_load.start({.request = request,
                                   .input = events.source,
                                   .options = eventOptions(scale),
@@ -1394,6 +1420,7 @@ void App::Impl::selectEvent(std::size_t index, float scale) {
         }
         ++scene_revision_;
     } catch (const std::exception &error) {
+        stopCycling();
         notifications.error(error.what());
     }
 }
@@ -1895,7 +1922,9 @@ bool App::Impl::cutReady() const {
 
 void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport, bool focus) {
     const bool detector = scene_uploaded && scene && events.show_detector;
-    if (pick_mode == PickMode::Auto || !detector) {
+    const auto &animation = event_session.animation;
+    if ((pick_mode == PickMode::Auto || !detector) &&
+        !(animation.playing() && animation.hide_unlit)) {
         const auto row = pickEvent(events.current, camera, cfg, pixel, viewport);
         events.select(row);
         outlines_dirty = true;
@@ -2349,14 +2378,28 @@ void App::Impl::render() {
     const bool draw_detector = scene && scene_uploaded && events.show_detector;
     const bool draw_events =
         events.current.instance_count && quality.debug_view != DebugView::Overdraw;
-    const bool draw_outlines = events.visible_outlines && quality.debug_view != DebugView::Overdraw;
+    // Keep the last frame busy too, so the static cache always ends on the
+    // unmodified event even after a long gap between animation frames.
+    const bool animating = event_session.animation.playing();
+    const double now = stm_sec(stm_now());
+    CollisionFrame collision;
+    if (exporting_frame || bench_ || quality.debug_view != DebugView::Off) {
+        stopCycling();
+        event_session.animation.play(false);
+    } else if (animating) {
+        // Keep an unfocused live viewer awake long enough to restore the
+        // settled render scale and accumulate AA after the pulse ends.
+        last_activity_time = stm_now();
+        collision = event_session.animation.frame(now, events.current.min, events.current.max);
+    }
+    const bool draw_outlines = events.visible_outlines && !collision.hide_unlit &&
+                               quality.debug_view != DebugView::Overdraw;
     const bool draw_xray = draw_detector && (draw_events || draw_outlines) &&
                            (cfg.event_xray == EventXray::All ||
                             (cfg.event_xray == EventXray::Selected && events.current.selection));
-    const bool animating = event_session.animation.playing();
     const DynamicRenderScale::Inputs dyn_inputs{
         .frame_ms = frame_interval_ms,
-        .now_seconds = stm_sec(stm_now()),
+        .now_seconds = now,
         // At a fixed scale the view comparison detects actual setting edits.
         // Dragging an unrelated panel needn't discard a finished still.
         .ui_active = quality.dynamic_render_scale && (animating || ImGui::IsAnyItemActive()),
@@ -2393,20 +2436,6 @@ void App::Impl::render() {
     }
     ensureSceneTarget(want_w, want_h);
 
-    // Keep the last frame busy too, so the static cache always ends on the
-    // unmodified event even after a long gap between animation frames.
-    CollisionFrame collision;
-    if (animating) {
-        // Keep an unfocused live viewer awake long enough to restore the
-        // settled render scale and accumulate AA after the pulse ends.
-        last_activity_time = stm_now();
-        if (exporting_frame || bench_ || !draw_events || quality.debug_view != DebugView::Off) {
-            event_session.animation.play(false);
-        } else {
-            collision = event_session.animation.frame(dyn_inputs.now_seconds, events.current.min,
-                                                      events.current.max);
-        }
-    }
     const bool cut_ready = cutReady();
     const ProgressiveAa::View view{
         .quality = quality,
@@ -2992,8 +3021,13 @@ void App::Impl::processCommands() {
             event_session.disconnect(std::move(lost->message));
         } else if (const auto *begin = std::get_if<commands::BeginEvent>(&command)) {
             const bool new_session = !event_session.continues(begin->step);
+            const bool was_cycling = event_session.animation.cycling();
             if (event_session.begin(begin->step)) {
                 cancelEventRead();
+                if (was_cycling) {
+                    // The resident event remains visible while the live step decodes.
+                    ++scene_revision_;
+                }
                 undecided_json = {};
                 if (new_session) {
                     ui_state.show_events = ui_state.focus_events = true;
@@ -3945,6 +3979,13 @@ void App::Impl::renderActiveModal() {
 void App::Impl::onFrame() {
     // Drain before computing idle: external commands wake an unfocused viewer.
     processCommands();
+    if (event_session.animation.cycling()) {
+        if (exporter_.active() || bench_ || quality.debug_view != DebugView::Off) {
+            stopCycling();
+        } else if (const auto next = event_session.cycleTarget(stm_sec(stm_now()))) {
+            selectEvent(*next, eventScale());
+        }
+    }
 #ifndef __EMSCRIPTEN__
     pollEventLoad();
 #endif
@@ -4241,6 +4282,9 @@ void App::Impl::onFrame() {
         .events_paused = event_session.paused(),
         .collision_playing = event_session.animation.playing(),
         .collision_auto = event_session.animation.autoplay,
+        .collision_hide_unlit = event_session.animation.hide_unlit,
+        .collision_cycle = event_session.animation.cycling(),
+        .collision_cycle_available = canStartCycling(),
         .event_connection_error = event_session.connectionError(),
         .has_detector = static_cast<bool>(scene),
         .event_draws = event_renderer.lastFrameStats().draw_calls,
@@ -4269,15 +4313,27 @@ void App::Impl::onFrame() {
         ui_actions.next_step = [step] { step->next(); };
         ui_actions.stop_step = [this, step] { event_session.stop(step); };
     }
-    ui_actions.demo_events = [this]() { openEvents(demoEvents()); };
+    ui_actions.demo_events = [this]() { openEvents(requestEvents(), demoEvents()); };
     ui_actions.clear_events = [this]() { clearEvents(); };
     ui_actions.frame_event = [this]() { frameEvent(); };
     ui_actions.play_collision = [this](bool play) {
+        stopCycling();
         event_session.animation.play(play);
         ++scene_revision_;
     };
     ui_actions.auto_collision = [this](bool enabled) {
         event_session.animation.autoplay = enabled;
+    };
+    ui_actions.hide_unlit = [this](bool hide) {
+        event_session.animation.hide_unlit = hide;
+        ++scene_revision_;
+    };
+    ui_actions.cycle_events = [this](bool enabled) {
+        if (!enabled) {
+            stopCycling();
+        } else if (canStartCycling()) {
+            event_session.animation.cycle();
+        }
     };
     const auto rebuild_event = [this](const EventDisplayOptions &options) {
         try {
@@ -4314,7 +4370,12 @@ void App::Impl::onFrame() {
         outlines_dirty = true;
         ++scene_revision_;
     };
-    ui_actions.select_event = [this](std::size_t index, float scale) { selectEvent(index, scale); };
+    ui_actions.select_event = [this](std::size_t index, float scale) {
+        if (index != events.index || (events.loading_index && scale == eventScale())) {
+            stopCycling();
+        }
+        selectEvent(index, scale);
+    };
     ui_actions.select_event_row = [this](std::size_t layer, std::size_t row, std::size_t state) {
         changeGeometry(GeometryAction::Clear, 0);
         ui_state.show_events = ui_state.focus_events = true;
@@ -4632,11 +4693,17 @@ void App::onEventFileError(std::uint32_t request_id, std::string message) {
         }
         impl_->events.loading_index.reset();
         impl_->pending_recording.reset();
+        impl_->browser_file_pending = false;
+        impl_->stopCycling();
         impl_->notifications.error(message);
     }
 }
 
-std::uint32_t App::beginPublishedEvents() { return impl_->requestEvents(); }
+std::uint32_t App::beginPublishedEvents() {
+    const auto request = impl_->requestEvents();
+    impl_->browser_file_pending = true;
+    return request;
+}
 
 void App::onEventIndex(std::uint32_t request, std::shared_ptr<const BrowserRecording> recording,
                        std::string_view key, std::optional<std::size_t> ordinal) {
@@ -4655,6 +4722,7 @@ void App::onPublishedEvent(std::uint32_t request, std::span<const std::byte> byt
     if (!app.event_session.current(request)) {
         return;
     }
+    app.browser_file_pending = false;
     EventSource source;
     if (indexed) {
         app.events.loading_index.reset();
@@ -4687,7 +4755,7 @@ void App::onPublishedEvent(std::uint32_t request, std::span<const std::byte> byt
     }
     source.published = published;
     const auto selected = indexed ? source.ordinal : source.find(key, ordinal);
-    app.openEvents(std::move(source), selected);
+    app.openEvents(request, std::move(source), selected);
 }
 
 void App::setEvents(EventSource source) {

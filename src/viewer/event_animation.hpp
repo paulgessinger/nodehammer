@@ -21,6 +21,7 @@ struct CollisionLight {
 struct CollisionFrame {
     float inverse_radius{};
     float progress{};
+    bool hide_unlit{};
 
     // Project the origin and beam axis. Differentiating xy/w at the origin
     // avoids projecting a beam endpoint behind a perspective camera.
@@ -45,13 +46,41 @@ struct CollisionFrame {
 class EventAnimation {
   public:
     static constexpr double duration = 2.4;
+    static constexpr double hold = 1.2;
     bool autoplay{};
+    bool hide_unlit{};
 
     void play(bool enabled) {
+        cycling_ = false;
         playing_ = enabled;
         start_.reset();
+        advance_at_.reset();
     }
     [[nodiscard]] bool playing() const { return playing_; }
+    [[nodiscard]] bool cycling() const { return cycling_; }
+
+    void cycle() {
+        play(true);
+        cycling_ = true;
+    }
+
+    void installed(bool drawable, bool monitor = false) {
+        if (cycling_ && !monitor) {
+            cycle();
+        } else {
+            play(autoplay && drawable && !monitor);
+        }
+    }
+
+    // Consume the deadline once. Only a successful installation starts the
+    // next sweep, even if a disk read or range request takes several seconds.
+    bool advance(double now) {
+        if (!advance_at_ || now < *advance_at_) {
+            return false;
+        }
+        advance_at_.reset();
+        return true;
+    }
 
     CollisionFrame frame(double now, const glm::vec3 &min, const glm::vec3 &max) {
         if (!playing_) {
@@ -63,15 +92,21 @@ class EventAnimation {
         const double elapsed = now - *start_;
         const float radius = glm::length(glm::max(glm::abs(min), glm::abs(max)));
         if (elapsed >= duration || !std::isfinite(radius) || radius < 1.e-6f) {
-            play(false);
+            playing_ = false;
+            if (cycling_) {
+                // Give even an inspection-only event a bounded dwell time.
+                advance_at_ = now + hold;
+            }
             return {};
         }
-        return {1.f / radius, static_cast<float>(elapsed / duration)};
+        return {1.f / radius, static_cast<float>(elapsed / duration), hide_unlit};
     }
 
   private:
     bool playing_{};
+    bool cycling_{};
     std::optional<double> start_;
+    std::optional<double> advance_at_;
 };
 
 } // namespace nodehammer::viewer

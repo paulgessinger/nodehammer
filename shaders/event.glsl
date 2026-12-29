@@ -88,7 +88,7 @@ void main() {
 layout(binding=1) uniform fs_params {
     vec4 cut_start; // xy = start direction, z = enabled, w = span > pi
     vec4 cut_end;   // xy = end direction
-    vec4 pulse;     // x = inverse event radius (0 disables), y = elapsed fraction
+    vec4 pulse;     // x = inverse event radius (0 disables), y = elapsed fraction, z = hide unlit
 };
 
 in vec3 v_normal;
@@ -113,11 +113,15 @@ void main() {
     float diffuse = abs(dot(normalize(v_normal), light));
     vec3 rgb = v_color.rgb * (0.54 + 0.62 * diffuse);
     if (pulse.x > 0.0) {
-        // Keep every pickable object visible. Sweep through the actual curved
-        // tracks, deposits and hits without rebuilding any instance buffers.
+        // Sweep across curved tracks, deposits and hits without rebuilding buffers.
         float t = clamp((pulse.y - 0.22) / 0.78, 0.0, 1.0);
         float front = 1.16 * t * (1.7 - 0.7 * t);
         float behind = front - length(v_world) * pulse.x;
+        // Discard in both passes so unrevealed fragments cannot occlude
+        // anything, even when X-ray is enabled. Finish on the full event.
+        if (pulse.z > 0.5 && (pulse.y < 0.22 || behind < 0.0)) {
+            discard;
+        }
         float onset = smoothstep(0.20, 0.24, pulse.y);
         float wave = 1.0 - smoothstep(0.0, 0.055, abs(behind));
         float trail = 1.0 - smoothstep(0.0, 0.16, abs(behind - 0.025));

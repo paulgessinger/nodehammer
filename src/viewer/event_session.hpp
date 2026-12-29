@@ -26,7 +26,10 @@ class EventSession {
     ~EventSession();
 
     /// Starting a new file request, seeking or detaching invalidates late file reads.
-    std::uint32_t request();
+    std::uint32_t request(std::optional<std::size_t> seek = {});
+    /// Only a local or published multi-event source can drive timed seeks.
+    [[nodiscard]] bool canCycle() const;
+    std::optional<std::size_t> cycleTarget(double now);
     [[nodiscard]] bool current(std::uint32_t id) const;
     /// A native worker may supply the already prepared selection. Presentation
     /// styles are always taken from the view at installation time.

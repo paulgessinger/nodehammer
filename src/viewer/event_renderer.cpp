@@ -245,6 +245,7 @@ void EventRenderer::render(const EventRenderData &data, const Camera &camera,
     fs.cut_end[1] = wedge.end.y;
     fs.pulse[0] = collision.inverse_radius;
     fs.pulse[1] = collision.progress;
+    fs.pulse[2] = collision.hide_unlit ? 1.f : 0.f;
 
     event_vs_params_t vs{};
     std::memcpy(vs.view_proj, glm::value_ptr(view_proj), sizeof(vs.view_proj));

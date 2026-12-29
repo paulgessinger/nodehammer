@@ -24,12 +24,31 @@ pulse across the actual tracks, hits, jets and calorimeter deposits. The
 2.4-second animation illustrates distance from the origin. Its timing and
 light effects are artistic and carry no measured time or energy information.
 
-**Skip collision** restores the ordinary display immediately. **Auto** starts
-the effect on the next file event or blocking live step. It is off by default
-and lasts only for this viewer session. **Next** and **Stop** remain available
-during playback. To animate a monitoring sample, choose **Pause** first.
-The viewer keeps picking, filters and recorded data unchanged. Screenshot
-exports and benchmarks use the ordinary display.
+The playback controls are also available under **Controls > Events** in
+the compact web layout. All three options are off by default.
+
+- **Hide unlit** hides each part of the event until the pulse reaches it.
+  With this option enabled, sensor outlines and event picking in the scene
+  also pause until the sweep finishes. Detector geometry stays visible if
+  enabled. Leave **Hide unlit** off to see a dim preview of the entire event.
+- **Cycle events** starts with the current event in a multi-event file or
+  the ODD demo. After each sweep, the viewer holds the result for 1.2 seconds,
+  then advances. After the last event, it returns to the first. Empty events
+  stay on screen for 1.2 seconds without a sweep. Uncheck **Cycle events**
+  to stop, even during a seek.
+- **Auto** plays the effect whenever you select another file event or
+  receive a new blocking live step. You still control when to advance.
+  Cycling works independently of **Auto**.
+
+**Skip collision** immediately restores the ordinary display and stops
+cycling. Cycling also stops when you select an event manually, open another
+source, enter a debug view or export a screenshot. A load error or a live
+producer taking over ends the loop too.
+
+Live events never cycle. **Next** and **Stop** remain available during
+playback. To animate a monitoring sample, choose **Pause** first. Playback
+preserves filters and recorded data. Screenshot exports and benchmarks use
+the ordinary display.
 
 ## See events through the detector
 
