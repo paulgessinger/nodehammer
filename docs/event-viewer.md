@@ -277,6 +277,10 @@ collections with the same kind and name.
 
 ## Open or publish a recording
 
+Opening a private overlay through **Events** leaves your detector archive
+unchanged. For the proposed offline example and publication workflow, see
+[Opening, saving and sharing events](project-event-workflow.md).
+
 [Pack JSON or JiveXML files](events-cli.md), or take an indexed recording from
 [ACTS reconstruction](acts-events.md) or a [Geant4 run](framework-events.md).
 An NHE recording contains independent

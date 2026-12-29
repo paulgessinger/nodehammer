@@ -166,6 +166,39 @@ including 90,965 negative energies and 2,703 zeros. It also has 24 clusters,
   Switch to `8504040/330000` and back. Check for stale picks, growing GPU
   allocations and unnecessary detector rebuilds.
 
+### Live delivery and collision playback measurements
+
+A local Apple M4 Pro run used the two pinned ATLAS events above, converted
+from MeV to GeV, with all cells enabled. Treat these numbers as a baseline
+for this workload. They measure different stages and should not be added.
+
+- **Native NHE reads.** Alternating the two events, the median indexed read
+  fell from 11.70 to 9.45 ms after changing the checksum loop to process
+  eight bytes at a time. Decoding a record already in memory fell from
+  9.50 to 8.47 ms. These are medians of three runs of 32 operations after
+  two warmups each. Both events re-encoded byte for byte.
+- **Native drawing.** A local Metal harness alternated full redraws of the
+  same view, with 72 samples each after warmup. The median was 8.44 ms
+  without the effect and 8.54 ms during the sweep. Each measurement waited
+  for GPU completion at 2560 × 1440, with simplified ODD geometry, ambient
+  occlusion, denoising and FXAA. The first event submitted 189,567 instances
+  in ten event draws in both cases. This excludes event loading, UI input
+  and display pacing. An idle viewer can cache the whole scene.
+- **Live browser delivery.** The [Connector SDK probe](../examples/event_display/live_probe/README.md)
+  sent the two records eight times in order over loopback. Chromium used
+  hardware WebGPU with ODD visible at 830 × 500. From receipt of response
+  headers to sending the presentation acknowledgement, the first step took
+  44.5 ms with `?compute=main` and 58.7 ms with `?compute=worker`. The next
+  15 steps had the same median of 31.8 ms in both modes. Synchronous time
+  inside the browser's live C++ decode entry point fell from 9.1 to 3.2 ms
+  with the warm worker. That frees the viewer thread while unpacking runs.
+  Preparing draw data and uploading it still happen on the viewer thread.
+  The acknowledgement follows frame submission and excludes user dwell time.
+
+The detector here is a rendering workload. The ATLAS recording has no ODD
+sensor correspondence. Repeat on the target hardware before choosing
+an event rate or a memory budget.
+
 ### Calorimeter storage experiment
 
 An exploratory FlatBuffer retained only the first event's key, run and
@@ -221,7 +254,7 @@ bytes, 122 index bytes and
 994,032 event bytes to open the first key. Seeking to the second fetched
 only its record. Returning to the first fetched it again under the default
 one-event policy. The inspector reported `AllCalo[181429]` at 3.24474 GeV.
-These delivery checks leave the renderer performance study above open.
+See the [live delivery measurements](#live-delivery-and-collision-playback-measurements) for the current format.
 
 ### Integer ID compression
 
