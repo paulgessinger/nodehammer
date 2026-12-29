@@ -2397,6 +2397,9 @@ void App::Impl::render() {
     // unmodified event even after a long gap between animation frames.
     CollisionFrame collision;
     if (animating) {
+        // Keep an unfocused live viewer awake long enough to restore the
+        // settled render scale and accumulate AA after the pulse ends.
+        last_activity_time = stm_now();
         if (exporting_frame || bench_ || !draw_events || quality.debug_view != DebugView::Off) {
             event_session.animation.play(false);
         } else {

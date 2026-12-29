@@ -627,16 +627,17 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     if (view.current.instance_count) {
         const bool streaming = live && ctx.event_step->monitor && !ctx.events_paused;
         const bool debug = ctx.quality.debug_view != DebugView::Off;
-        ImGui::BeginDisabled(debug || streaming);
+        ImGui::BeginDisabled(!ctx.collision_playing && (debug || streaming));
         if (ImGui::Button(ctx.collision_playing ? "Skip collision" : "Play collision")) {
             actions.play_collision(!ctx.collision_playing);
         }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (!ctx.collision_playing && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             ImGui::SetTooltip(
                 "%s", streaming ? "Pause monitoring to animate one event."
                       : debug   ? "Turn off the debug view to play."
                               : "Stylized sweep from the detector origin. Timing is illustrative.");
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
         bool automatic = ctx.collision_auto;
         if (ImGui::Checkbox("Auto##collision", &automatic)) {
@@ -644,7 +645,6 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
         }
         ImGui::SetItemTooltip(
             "Play on file navigation and new blocking steps. Monitoring stays live.");
-        ImGui::EndDisabled();
     }
     if (ImGui::Checkbox("Ignore detector cut", &ctx.cfg.event_full_azimuth)) {
         actions.event_style_changed();
