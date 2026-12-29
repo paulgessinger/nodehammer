@@ -151,6 +151,22 @@ EventScene linkedEvent() {
 
 } // namespace
 
+TEST_CASE("NHE1 checksums match bitwise CRC-32 at every block boundary and tail", "[event][nhe]") {
+    alignas(8) std::array<std::byte, 257> storage{};
+    const auto bytes = std::span{storage}.subspan(1);
+    CHECK(eventCrc32({}) == 0u);
+    std::uint32_t crc = 0xffffffffu;
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        CAPTURE(i);
+        bytes[i] = static_cast<std::byte>(i);
+        crc ^= std::to_integer<std::uint32_t>(bytes[i]);
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc >> 1) ^ ((crc & 1u) ? 0xedb88320u : 0u);
+        }
+        CHECK(eventCrc32(bytes.first(i + 1)) == ~crc);
+    }
+}
+
 TEST_CASE("NHE1 framing is independent of host integer widths and alignment", "[event][nhe]") {
     constexpr std::string_view digits = "123456789";
     CHECK(eventCrc32(std::as_bytes(std::span{digits})) == 0xcbf43926u);
