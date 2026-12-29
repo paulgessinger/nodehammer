@@ -7,6 +7,10 @@ including which capabilities exist today, which need additions to (or
 simplifications of) the base interface, and which are best expressed as new
 concrete backends or decorators.
 
+The [event workflow proposal](project-event-workflow.md) applies these modes
+to private recordings, bundled examples and published runs. It proposes an
+explicit native action for opening a publication in Viewer mode.
+
 ---
 
 ## 0. The model: the archive is the project
