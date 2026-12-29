@@ -293,7 +293,7 @@ By default it fetches one event. An [optional read window](event-viewer.md#open-
 combines consecutive requests and bounds retained stored bytes. Measure
 index size and startup time before adding paged indexes. Static browsing needs no running experiment or session server.
 
-For local and published NHE files, the browser starts a separate instance of
+For local, published and live NHE records, the browser starts a separate instance of
 [the compute worker](../src/web/compute_worker.js) when the selected record
 or its declared payload is at least 1 MiB. Only the selected record crosses
 the boundary. The worker checks the index length and checksum when present,
@@ -302,13 +302,19 @@ the NHF2 FlatBuffer. It transfers the resulting bytes back to the viewer.
 No shared memory or special isolation headers are needed.
 
 The viewer expands the rows in its own WASM heap, enforces allocation and
-semantic checks and compares the event identity to the pending index entry
-before upload. During rapid navigation the worker finishes its current
-record, discards stale results and processes only the newest waiting seek.
-After 30 seconds idle the worker releases its heap. If workers are unavailable or the runtime
-fails, the viewer decodes the retained record locally. A corrupt record
-reports an error and leaves the displayed event intact. Small records, text
-files, archive members and live steps still decode on the viewer thread.
+semantic checks and checks indexed events against the pending entry before
+upload. File navigation and live delivery share one event worker, independent
+of geometry builds. Each can queue one request behind the active decode.
+A new seek cancels the previous seek. A late live result is discarded if
+the viewer has stopped, disconnected or switched to a different delivery,
+including a retry of the same sequence.
+
+A live session keeps the worker warm after its first large record. Outside
+that session, 30 seconds of inactivity releases the worker heap. If a
+worker is unavailable or fails, the viewer decodes the retained record
+locally. A corrupt record fails the step and leaves the displayed event
+intact. Small records, text files and archive members still decode on the
+viewer thread.
 
 ## 6. Native, web and embedded control
 
