@@ -15,6 +15,44 @@ detector cut** to apply the same cut to event objects, sensor outlines and
 picking. Native `open`, `shot` and `bench` accept `--event-follow-cut` for
 this behavior. `--event-full-azimuth` explicitly selects the default.
 
+## Play a collision
+
+Choose **Play collision** in **Events** to animate the current event. Rotate
+the camera to see the two incoming beams along the detector's Z axis. Viewed
+end-on, the beams appear as contracting rings. A flash at the origin sends a
+pulse across the actual tracks, hits, jets and calorimeter deposits. The
+2.4-second animation illustrates distance from the origin. Its timing and
+light effects are artistic and carry no measured time or energy information.
+
+The playback controls are also available under **Controls > Events** in
+the compact web layout. All three options are off by default.
+
+- **Hide unlit** hides each part of the event until the pulse reaches it.
+  With this option enabled, sensor outlines and event picking in the scene
+  also pause until the sweep finishes. Detector geometry stays visible if
+  enabled. Leave **Hide unlit** off to see a dim preview of the entire event.
+- **Cycle events** starts with the current event in a multi-event file or
+  the ODD demo. After each sweep, the viewer holds the result for 1.2 seconds,
+  then advances. After the last event, it returns to the first. Empty events
+  stay on screen for 1.2 seconds without a sweep. Uncheck **Cycle events**
+  to stop, even during a seek. Minimizing the native viewer pauses cycling.
+  For published recordings, each pass can fetch the event data again.
+  Open a local copy for continuous playback without repeated downloads.
+- **Auto** plays the effect whenever you select another file event or
+  receive a new blocking live step. You still control when to advance.
+  Cycling works independently of **Auto**.
+
+**Skip collision** immediately restores the ordinary display and stops
+cycling. Picking an event object or selecting an inspector row stops the
+loop so you can inspect the selection. Cycling also stops when you navigate
+manually, open another source, enter a debug view or export a screenshot.
+A load error or a live producer taking over ends the loop too.
+
+Live events never cycle. **Next** and **Stop** remain available during
+playback. To animate a monitoring sample, choose **Pause** first. Playback
+preserves filters and recorded data. Screenshot exports and benchmarks use
+the ordinary display.
+
 ## See events through the detector
 
 Use **Events > X-ray** to reveal the parts of an event hidden behind detector

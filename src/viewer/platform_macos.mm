@@ -79,6 +79,7 @@ void macPushMagnification(Platform::Impl &impl, NSMagnificationGestureRecognizer
 - (void)magnify:(NSMagnificationGestureRecognizer *)recognizer;
 - (void)updateDrag:(id<NSDraggingInfo>)sender active:(BOOL)active;
 - (void)clearDrag;
+- (void)windowDidChangeOcclusionState:(NSNotification *)notification;
 - (void)windowWillEnterFullScreen:(NSNotification *)notification;
 - (void)windowWillExitFullScreen:(NSNotification *)notification;
 @end
@@ -326,6 +327,13 @@ Class makeViewSubclass(NSView *view) {
     impl->window_state.drag_hover = state;
 }
 
+- (void)windowDidChangeOcclusionState:(NSNotification *)notification {
+    NSWindow *win = [notification object];
+    if (win != nil && impl != nullptr) {
+        impl->window_state.occluded = ([win occlusionState] & NSWindowOcclusionStateVisible) == 0;
+    }
+}
+
 - (void)windowWillEnterFullScreen:(NSNotification *)notification {
     NSWindow *win = [notification object];
     if (win == nil || impl == nullptr) {
@@ -541,6 +549,11 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
                       trackDrag:request.track_drag_hover
                   trackGestures:request.track_platform_gestures];
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    impl_->window_state.occluded = ([window occlusionState] & NSWindowOcclusionStateVisible) == 0;
+    [center addObserver:impl_->bridge
+               selector:@selector(windowDidChangeOcclusionState:)
+                   name:NSWindowDidChangeOcclusionStateNotification
+                 object:window];
     [center addObserver:impl_->bridge
                selector:@selector(windowWillEnterFullScreen:)
                    name:NSWindowWillEnterFullScreenNotification

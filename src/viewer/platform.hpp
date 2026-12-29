@@ -65,6 +65,7 @@ struct DragHoverState {
 struct PlatformWindowState {
     WindowChromeState chrome;
     DragHoverState drag_hover;
+    bool occluded{false}; ///< Fully covered, distinct from an unfocused but visible window.
     bool supports_window_restoration{false};
     bool supports_hidden_titlebar{false};
     bool supports_pinch_gesture{false};

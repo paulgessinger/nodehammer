@@ -446,3 +446,191 @@ TEST_CASE("Event presentation survives rebuilds, navigation and predecoded live 
     session.presented();
     CHECK(step->status() == StepStatus::Presented);
 }
+
+TEST_CASE("Collision playback runs on render time and leaves a clean last frame") {
+    EventAnimation animation;
+    const glm::vec3 min(-3.f, -1.f, 0.f), max(1.f, 4.f, 0.f);
+    CHECK_FALSE(animation.playing());
+    animation.play(true);
+    CHECK(animation.frame(40., min, max).progress == 0.f);
+    const auto frame = animation.frame(40. + EventAnimation::duration / 2., min, max);
+    CHECK(frame.progress == 0.5f);
+    CHECK(frame.inverse_radius == 0.2f);
+    glm::mat4 vp{1.f};
+    vp[3] = {0.5f, -0.25f, 0.f, 1.f};
+    vp[2].x = 0.5f;
+    const auto beam = frame.project(vp, 2.f).beam;
+    CHECK(beam == glm::vec4(0.5f, -0.25f, 1.f, 0.f));
+    vp[2].x = 0.f;
+    const auto end_on = frame.project(vp, 2.f);
+    CHECK(end_on.beam == glm::vec4(0.5f, -0.25f, 0.f, 0.f));
+    CHECK(end_on.progress == frame.progress);
+    vp[3].w = -1.f;
+    CHECK(frame.project(vp, 2.f).progress < 0.f);
+    CHECK(animation.frame(45., min, max).inverse_radius == 0.f);
+    CHECK_FALSE(animation.playing());
+    animation.play(true);
+    CHECK(animation.frame(60., {}, {}).inverse_radius == 0.f);
+    CHECK_FALSE(animation.playing());
+}
+
+TEST_CASE("Collision playback follows successful navigation only") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), demoEvents(), 0, {}, upload));
+    CHECK_FALSE(session.animation.playing());
+    session.animation.autoplay = true;
+    session.select(1, {}, upload);
+    REQUIRE(session.animation.playing());
+    session.animation.play(false);
+    session.select(1, {.world_scale = 0.1f}, upload);
+    CHECK_FALSE(session.animation.playing());
+    session.select(0, {}, upload);
+    REQUIRE(session.animation.playing());
+    session.clear();
+    CHECK_FALSE(session.animation.playing());
+}
+
+TEST_CASE("Hide unlit affects only active sweeps and survives Skip") {
+    EventAnimation animation;
+    const glm::vec3 extent{5.f};
+    animation.play(true);
+    CHECK_FALSE(animation.frame(0., -extent, extent).hide_unlit);
+    animation.hide_unlit = true;
+    CHECK(animation.frame(1., -extent, extent).hide_unlit);
+    animation.play(false);
+    CHECK_FALSE(animation.frame(1.1, -extent, extent).hide_unlit);
+    animation.play(true);
+    CHECK(animation.frame(5., -extent, extent).hide_unlit);
+    CHECK_FALSE(animation.frame(8., -extent, extent).hide_unlit);
+    CHECK(animation.hide_unlit);
+}
+
+TEST_CASE("Cycling holds the completed event, wraps by ordinal and waits for each seek") {
+    EventSession session;
+    auto source = hits();
+    source.events.push_back(source.events.front());
+    REQUIRE(session.open(session.request(), source, 1, {}, upload));
+    REQUIRE(session.canCycle());
+    auto &animation = session.animation;
+    animation.cycle();
+    const auto &data = session.view.current;
+    REQUIRE(animation.frame(0., data.min, data.max).inverse_radius > 0.f);
+    CHECK_FALSE(session.cycleTarget(2.));
+    CHECK(animation.frame(EventAnimation::duration, data.min, data.max).inverse_radius == 0.f);
+    CHECK_FALSE(animation.playing());
+    CHECK_FALSE(session.cycleTarget(EventAnimation::duration + EventAnimation::hold - 0.01));
+    const auto target = session.cycleTarget(EventAnimation::duration + EventAnimation::hold);
+    REQUIRE(target == 0);
+    CHECK_FALSE(session.cycleTarget(20.));
+    const auto request = session.request(target);
+    CHECK_FALSE(session.canCycle());
+    CHECK_FALSE(session.cycleTarget(30.));
+    REQUIRE(session.open(request, source, *target, {}, upload));
+    CHECK_FALSE(animation.autoplay);
+    REQUIRE(animation.playing());
+    CHECK(animation.frame(50., data.min, data.max).progress == 0.f);
+    animation.frame(53., data.min, data.max);
+    REQUIRE(session.cycleTarget(55.) == 1);
+    session.select(1, {}, upload);
+    CHECK(animation.playing());
+    animation.play(false);
+    CHECK_FALSE(animation.cycling());
+    CHECK_FALSE(session.cycleTarget(100.));
+}
+
+TEST_CASE("Hidden windows freeze cycling through sweeps, holds and pending seeks") {
+    EventAnimation animation;
+    const glm::vec3 extent{5.f};
+    animation.cycle();
+    animation.frame(1., -extent, extent);
+    animation.pauseCycle(true, 2.);
+    animation.pauseCycle(true, 3.);
+    CHECK_FALSE(animation.playing());
+    CHECK(animation.frame(8., -extent, extent).inverse_radius == 0.f);
+    CHECK_FALSE(animation.advance(8.));
+    animation.pauseCycle(false, 12.);
+    REQUIRE(animation.playing());
+    CHECK(animation.frame(12.2, -extent, extent).progress == 0.5f);
+
+    animation.frame(14., -extent, extent);
+    animation.pauseCycle(true, 14.5);
+    CHECK_FALSE(animation.advance(20.));
+    animation.pauseCycle(false, 24.5);
+    CHECK_FALSE(animation.advance(25.));
+    REQUIRE(animation.advance(25.3));
+
+    // A read already submitted can complete while the window is minimized.
+    animation.pauseCycle(true, 26.);
+    animation.installed(true);
+    CHECK_FALSE(animation.playing());
+    CHECK_FALSE(animation.advance(30.));
+    animation.pauseCycle(false, 35.);
+    REQUIRE(animation.playing());
+    CHECK(animation.frame(35., -extent, extent).progress == 0.f);
+
+    // A live step taking over must discard the suspended file clock.
+    animation.pauseCycle(true, 36.);
+    animation.play(false);
+    animation.autoplay = true;
+    animation.installed(true);
+    CHECK_FALSE(animation.cycling());
+    CHECK(animation.playing());
+}
+
+TEST_CASE("Cycling gives an empty event a bounded hold and cancels stale navigation") {
+    EventSession session;
+    REQUIRE(session.open(session.request(), hits(), 0, {}, upload));
+    CHECK_FALSE(session.canCycle());
+    auto source = loadEvents(
+        R"({"empty":{"Hits":{"H":[]}},"next":{"Hits":{"H":[{"pos":[1,2,3]}]}}})", "phoenix");
+    REQUIRE(session.open(session.request(), source, 0, {}, upload));
+    REQUIRE(session.canCycle());
+    session.animation.autoplay = true;
+    session.animation.cycle();
+    const auto &data = session.view.current;
+    CHECK_FALSE(data.instance_count);
+    CHECK(session.animation.frame(0., data.min, data.max).inverse_radius == 0.f);
+    CHECK_FALSE(session.cycleTarget(0.5));
+    const auto next = session.cycleTarget(EventAnimation::hold);
+    REQUIRE(next == 1);
+    const auto pending = session.request(next);
+    SECTION("Stopping during a seek keeps the displayed event") {
+        session.request();
+        CHECK_FALSE(session.view.loading_index);
+    }
+    SECTION("A blocking producer takes control without advancing") {
+        auto step = std::make_shared<EventStep>("live", 1);
+        REQUIRE(session.begin(step));
+        CHECK_FALSE(session.canCycle());
+        CHECK(step->status() == StepStatus::Loading);
+    }
+    CHECK_FALSE(session.open(pending, source, 1, {}, upload));
+    CHECK_FALSE(session.animation.cycling());
+    CHECK(session.animation.autoplay);
+    CHECK(session.view.index == 0);
+}
+
+TEST_CASE("Collision playback never gates live acknowledgement or restarts for monitoring") {
+    for (bool monitor : {false, true}) {
+        EventSession session;
+        session.animation.autoplay = true;
+        auto step = std::make_shared<EventStep>("job", 1, monitor);
+        REQUIRE(session.begin(step));
+        REQUIRE(session.show({step, hits()}, {}, upload));
+        CHECK(session.animation.playing() == !monitor);
+        CHECK(step->status() == StepStatus::Loading);
+        session.presented();
+        if (!monitor) {
+            REQUIRE(step->status() == StepStatus::Presented);
+            REQUIRE(step->next());
+        }
+        CHECK(step->status() == StepStatus::Next);
+        auto next = std::make_shared<EventStep>("job", 2, monitor);
+        session.animation.autoplay = false;
+        REQUIRE(session.begin(next));
+        REQUIRE(session.show({next, hits()}, {}, upload));
+        CHECK_FALSE(session.animation.playing());
+        session.stop(next);
+        CHECK(next->status() == StepStatus::Stop);
+    }
+}

@@ -100,6 +100,70 @@ bool renderLiveControls(const ViewerUiContext &ctx, const UiActions &actions) {
     return true;
 }
 
+void renderCollisionControls(const ViewerUiContext &ctx, const UiActions &actions, bool live) {
+    const auto &view = *ctx.events;
+    const bool multiple = !live && view.source.size() > 1;
+    const bool empty = !view.current.instance_count;
+    if (empty && !multiple && !ctx.collision_cycle) {
+        return;
+    }
+
+    // Narrow panels and touch layouts may need a separate line per checkbox.
+    const auto beside = [](const char *label) {
+        const auto &style = ImGui::GetStyle();
+        const float width = ImGui::GetItemRectSize().x + style.ItemSpacing.x +
+                            ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+                            ImGui::CalcTextSize(label).x;
+        if (width <= ImGui::GetContentRegionAvail().x) {
+            ImGui::SameLine();
+        }
+    };
+    const bool streaming = live && ctx.event_step->monitor && !ctx.events_paused;
+    const bool debug = ctx.quality.debug_view != DebugView::Off;
+    ImGui::BeginDisabled(!ctx.collision_playing && (empty || debug || streaming));
+    if (ImGui::Button(ctx.collision_playing ? "Skip collision" : "Play collision")) {
+        actions.play_collision(!ctx.collision_playing);
+    }
+    if (!ctx.collision_playing && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            "%s", empty       ? "This event has no drawable objects."
+                  : streaming ? "Pause monitoring to animate one event."
+                  : debug     ? "Turn off the debug view to play."
+                              : "Stylized sweep from the detector origin. Timing is illustrative.");
+    }
+    ImGui::EndDisabled();
+    beside("Auto");
+    bool automatic = ctx.collision_auto;
+    if (ImGui::Checkbox("Auto##collision", &automatic)) {
+        actions.auto_collision(automatic);
+    }
+    ImGui::SetItemTooltip("Play on file navigation and new blocking steps. Monitoring stays live.");
+
+    bool hide = ctx.collision_hide_unlit;
+    if (ImGui::Checkbox("Hide unlit", &hide)) {
+        actions.hide_unlit(hide);
+    }
+    ImGui::SetItemTooltip("Reveal event objects only as the pulse reaches them.\n"
+                          "Sensor outlines and event picking return after the sweep.");
+    if (multiple || ctx.collision_cycle) {
+        beside("Cycle events");
+        bool cycle = ctx.collision_cycle;
+        // A pending seek or an empty event must never prevent stopping the loop.
+        ImGui::BeginDisabled(!cycle && !ctx.collision_cycle_available);
+        if (ImGui::Checkbox("Cycle events", &cycle)) {
+            actions.cycle_events(cycle);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s",
+                              !cycle && !ctx.collision_cycle_available
+                                  ? "Finish loading or exporting and turn off the debug view."
+                                  : "Play from this event, hold each result for 1.2 seconds,\n"
+                                    "then advance. Wrap to the first event after the last.");
+        }
+        ImGui::EndDisabled();
+    }
+}
+
 namespace {
 
 void eventSelector(const EventView &view, float scale, const UiActions &actions) {
@@ -624,6 +688,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
             actions.event_style_changed();
         }
     }
+    renderCollisionControls(ctx, actions, live);
     if (ImGui::Checkbox("Ignore detector cut", &ctx.cfg.event_full_azimuth)) {
         actions.event_style_changed();
     }

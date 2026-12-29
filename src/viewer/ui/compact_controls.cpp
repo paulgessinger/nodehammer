@@ -182,6 +182,7 @@ void eventControls(const ViewerUiContext &ctx, const UiActions &actions) {
     if (ctx.has_detector && ImGui::Checkbox("Show detector", &view.show_detector)) {
         actions.event_style_changed();
     }
+    renderCollisionControls(ctx, actions, live);
 }
 
 } // namespace

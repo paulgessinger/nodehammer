@@ -221,7 +221,8 @@ sg_pipeline EventRenderer::ensurePipeline(sg_pixel_format color_format, bool ble
 
 void EventRenderer::render(const EventRenderData &data, const Camera &camera,
                            const glm::mat4 &view_proj, sg_pixel_format color_format,
-                           const Config &cfg, float viewport_height, Target target) {
+                           const Config &cfg, float viewport_height, Target target,
+                           CollisionFrame collision) {
     if (draws_.empty()) {
         return;
     }
@@ -242,6 +243,9 @@ void EventRenderer::render(const EventRenderData &data, const Camera &camera,
     fs.cut_start[3] = wedge.large ? 1.f : 0.f;
     fs.cut_end[0] = wedge.end.x;
     fs.cut_end[1] = wedge.end.y;
+    fs.pulse[0] = collision.inverse_radius;
+    fs.pulse[1] = collision.progress;
+    fs.pulse[2] = collision.hide_unlit ? 1.f : 0.f;
 
     event_vs_params_t vs{};
     std::memcpy(vs.view_proj, glm::value_ptr(view_proj), sizeof(vs.view_proj));

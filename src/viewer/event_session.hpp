@@ -1,5 +1,6 @@
 #pragma once
 
+#include <viewer/event_animation.hpp>
 #include <viewer/event_source.hpp>
 #include <viewer/event_step.hpp>
 #include <viewer/viewer_messages.hpp>
@@ -17,6 +18,7 @@ class EventSession {
     using Upload = std::function<void(const EventRenderData &)>;
 
     EventView view;
+    EventAnimation animation;
 
     EventSession() = default;
     EventSession(const EventSession &) = delete;
@@ -24,7 +26,10 @@ class EventSession {
     ~EventSession();
 
     /// Starting a new file request, seeking or detaching invalidates late file reads.
-    std::uint32_t request();
+    std::uint32_t request(std::optional<std::size_t> seek = {});
+    /// Only a local or published multi-event source can drive timed seeks.
+    [[nodiscard]] bool canCycle() const;
+    std::optional<std::size_t> cycleTarget(double now);
     [[nodiscard]] bool current(std::uint32_t id) const;
     /// A native worker may supply the already prepared selection. Presentation
     /// styles are always taken from the view at installation time.
@@ -66,7 +71,7 @@ class EventSession {
     bool paused_{};
     std::optional<commands::ShowEvent> deferred_;
 
-    void install(EventSource source, std::size_t index, EventRenderData data);
+    void install(EventSource source, std::size_t index, EventRenderData data, bool monitor = false);
 };
 
 } // namespace nodehammer::viewer

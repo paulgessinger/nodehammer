@@ -24,14 +24,29 @@ bool EventSession::attached() const {
                       (step_->status() == StepStatus::Next || step_->failedWhileAttached()));
 }
 
-std::uint32_t EventSession::request() {
-    view.loading_index.reset();
+std::uint32_t EventSession::request(std::optional<std::size_t> seek) {
+    if (!seek && animation.cycling()) {
+        animation.play(false);
+    }
+    view.loading_index = seek;
     return ++request_;
+}
+
+bool EventSession::canCycle() const {
+    return !attached() && !view.loading_index && view.source.size() > 1;
+}
+
+std::optional<std::size_t> EventSession::cycleTarget(double now) {
+    if (!canCycle() || !animation.advance(now)) {
+        return {};
+    }
+    return (view.index + 1) % view.source.size();
 }
 
 bool EventSession::current(std::uint32_t id) const { return id == request_ && !attached(); }
 
-void EventSession::install(EventSource source, std::size_t index, EventRenderData data) {
+void EventSession::install(EventSource source, std::size_t index, EventRenderData data,
+                           bool monitor) {
     view.source = std::move(source);
     view.index = index;
     view.loading_index.reset();
@@ -39,6 +54,7 @@ void EventSession::install(EventSource source, std::size_t index, EventRenderDat
     view.select(std::nullopt);
     view.visible_outlines = 0;
     view.outline_note.clear();
+    animation.installed(view.current.instance_count != 0, monitor);
     ++request_;
 }
 
@@ -77,6 +93,7 @@ void EventSession::select(std::size_t index, const EventDisplayOptions &options,
     // outstanding file read. Only an actual navigation changes the request.
     if (view.index != index) {
         view.index = index;
+        animation.installed(view.current.instance_count != 0);
         ++request_;
     }
 }
@@ -105,6 +122,7 @@ void EventSession::clear() {
 
 void EventSession::clearView() {
     installed_ = false;
+    animation.play(false);
     view = {};
     ++request_;
 }
@@ -200,7 +218,7 @@ bool EventSession::show(commands::ShowEvent event, const EventDisplayOptions &op
             return false;
         }
         upload(data);
-        install(std::move(source), 0, std::move(data));
+        install(std::move(source), 0, std::move(data), step->monitor);
         installed_ = true;
         return true;
     } catch (const std::exception &error) {

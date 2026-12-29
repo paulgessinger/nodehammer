@@ -1,5 +1,6 @@
 #pragma once
 
+#include <viewer/event_animation.hpp>
 #include <viewer/event_inspector.hpp>
 
 #include <glm/mat4x4.hpp>
@@ -36,7 +37,7 @@ class EventRenderer {
     /// Visibility, color, energy thresholds and selection are live.
     void render(const EventRenderData &data, const Camera &camera, const glm::mat4 &view_proj,
                 sg_pixel_format color_format, const Config &cfg, float viewport_height,
-                Target target);
+                Target target, CollisionFrame collision = {});
     /// Release all resources before sg_shutdown.
     void release();
 
