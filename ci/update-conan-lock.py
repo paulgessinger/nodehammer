@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the multi-platform dependency lock; requires Conan 2.30.0."""
+"""Regenerate the multi-platform dependency lock; requires Conan 2.36.0."""
 
 import argparse
 import subprocess
@@ -20,8 +20,8 @@ def main():
     update = ["--update"] if args.update else []
     # Export exactly the recipes used by CI before resolving their revisions.
     for name, version in [
-        ("cli11", "2.7.2"), ("sokol", "2026.07.02"), ("imgui", "1.92.8"),
-        ("implot", "1.0.0"), ("nfd", "1.3.0"), ("sokol-shdc", "2026.06.13"),
+        ("sokol", "2026.12.29"), ("imgui", "1.93.1"),
+        ("implot", "1.1.0"), ("nfd", "1.4.1"), ("sokol-shdc", "2026.11.24"),
     ]:
         run("export", f"recipes/{name}", f"--version={version}")
     # Explicit profiles permit graph resolution on one machine without running
@@ -30,7 +30,7 @@ def main():
         "linux": ["os=Linux", "arch=x86_64", "compiler=gcc", "compiler.version=14", "compiler.libcxx=libstdc++11"],
         "macos": ["os=Macos", "arch=armv8", "compiler=apple-clang", "compiler.version=17", "compiler.libcxx=libc++"],
         "windows": ["os=Windows", "arch=x86_64", "compiler=msvc", "compiler.version=194", "compiler.runtime=dynamic", "compiler.runtime_type=Release"],
-        "wasm": ["os=Emscripten", "arch=wasm", "compiler=clang", "compiler.version=22", "compiler.libcxx=libc++"],
+        "wasm": ["os=Emscripten", "arch=wasm", "compiler=clang", "compiler.version=23", "compiler.libcxx=libc++"],
     }
     with tempfile.TemporaryDirectory(prefix="nh-lock-") as directory:
         locks = []

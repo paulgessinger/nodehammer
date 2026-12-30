@@ -28,22 +28,19 @@ class Nodehammer(ConanFile):
     tool_requires = ("flatbuffers/25.12.19",)
 
     def requirements(self):
-        self.requires("zstd/1.5.7")
-        self.requires("catch2/3.15.1")
+        self.requires("zstd/1.6.0")
+        self.requires("catch2/3.16.1")
         self.requires("cli11/2.7.2")
         self.requires("nlohmann_json/3.12.0")
         self.requires("pugixml/1.16", options={"header_only": True})
         self.requires("glm/1.0.3")
         self.requires("tomlplusplus/3.4.0")
+        # ConanCenter jumps from 2.9.7 to 3.1.0, which no longer installs
+        # tiny_gltf.h with the C++ Model and Value types used by the exporter.
         self.requires("tinygltf/2.9.7")
+        self.requires("stb/cci.20261021", override=True)
         self.requires("flatbuffers/25.12.19")
-        self.requires("unordered_dense/4.8.1")
-        # Plain ConanCenter package — manifold's own CMake now runs its
-        # install/export rules unconditionally under Emscripten, so the local
-        # patched recipe nodehammer used to carry (recipes/manifold/) is no
-        # longer needed. ConanCenter is one patch release behind upstream
-        # (3.5.1 vs 3.5.2); reintroduce a local recipe here if we need
-        # something ConanCenter hasn't packaged yet.
+        self.requires("unordered_dense/5.5.0")
         self.requires("manifold/3.5.1")
         # ZIP read/write backing ZipWorkingSet, ArchiveProjectFs and archive
         # export — i.e. reading and writing .nhproj, which is a capability of the
@@ -57,7 +54,7 @@ class Nodehammer(ConanFile):
         # dep to make unconditional — plain C, no OS deps, builds for Emscripten
         # — and static-lib dead-strip keeps it out of any binary that does not
         # reference it.
-        self.requires("miniz/3.0.2")
+        self.requires("miniz/3.1.2")
         # Lua scripting config front-end: the `config flatten` CLI command and
         # `Config::read`'s `.lua` branch. Lua is a small C interpreter; sol2 is
         # its header-only C++ binding (and pulls lua transitively, but we pin lua
@@ -70,7 +67,9 @@ class Nodehammer(ConanFile):
         # the interpreter compiles and runs perfectly well under Emscripten (see
         # `configure`). Static-lib dead-strip keeps it out of any binary that
         # never calls the `.lua` path, which today is both wasm bundles.
-        self.requires("lua/5.4.6")
+        # sol2 3.5.0 requires 5.4.6 in ConanCenter. Keep its Lua 5.4 API
+        # while selecting the latest patch release for both consumers.
+        self.requires("lua/5.4.8", force=True)
         self.requires("sol2/3.5.0")
         # The static server behind `viewer serve`. Gated on the platform rather
         # than unconditional, unlike miniz and lua above, because this one is not
@@ -83,7 +82,7 @@ class Nodehammer(ConanFile):
         # sockets, and no OpenSSL unless CPPHTTPLIB_OPENSSL_SUPPORT is defined,
         # which nothing here defines.
         if self.settings.os != "Emscripten":
-            self.requires("cpp-httplib/0.47.0")
+            self.requires("cpp-httplib/0.65.0")
         # Viewer-only runtime dep. PlatformFolders resolves the OS-appropriate
         # cache / config directory on native; not needed on web. Skip under
         # Emscripten — the wasm viewer never links it and the package fails to
@@ -96,20 +95,20 @@ class Nodehammer(ConanFile):
             # on-disk tree to watch.
             self.requires("watcher/0.14.1")
         if self.options.viewer:
-            self.requires("sokol/2026.07.02")
-            self.requires("imgui/1.92.8")
-            self.requires("implot/1.0.0")
+            self.requires("sokol/2026.12.29")
+            self.requires("imgui/1.93.1")
+            self.requires("implot/1.1.0")
             if self.settings.os != "Emscripten":
-                self.requires("nfd/1.3.0")
+                self.requires("nfd/1.4.1")
 
     def build_requirements(self):
         # sokol-shdc is the shader compiler: a prebuilt static binary wrapped
         # by the local recipe under recipes/sokol-shdc. tool_requires resolves
         # against the build profile, so cross-compiling to Emscripten still
         # picks the host's binary (verified by Justfile passing `-pr:b default`
-        # to wasm-deps). Re-exported by `just recipes` alongside manifold.
+        # to wasm-deps). Re-exported by `just recipes` alongside sokol.
         if self.options.viewer:
-            self.tool_requires("sokol-shdc/2026.06.13")
+            self.tool_requires("sokol-shdc/2026.11.24")
 
     def configure(self):
         self.settings.compiler.cppstd = "23"

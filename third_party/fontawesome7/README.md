@@ -34,7 +34,7 @@ atlas only rasterizes glyphs that actually exist in the font.
 
 ### `fa-solid-900.h` — *bytes → pixels*
 
-A C array containing the entire Font Awesome 7 Free Solid font, LZ4-compressed
+A C array containing the entire Font Awesome 7 Free Solid font, compressed
 and embedded as `fa_solid_900_compressed_data[]`. ImGui decompresses this at
 startup, hands it to stb_truetype, and rasterizes the requested glyphs into
 the font atlas.
@@ -47,15 +47,16 @@ the small tool that ships with imgui:
 
 ```bash
 # Download FA7 Free desktop release and extract the solid OTF
-curl -LO https://github.com/FortAwesome/Font-Awesome/releases/download/7.2.0/fontawesome-free-7.2.0-desktop.zip
-unzip -j fontawesome-free-7.2.0-desktop.zip 'fontawesome-free-7.2.0-desktop/otfs/Font Awesome 7 Free-Solid-900.otf'
+curl -LO https://github.com/FortAwesome/Font-Awesome/releases/download/7.3.1/fontawesome-free-7.3.1-desktop.zip
+echo 'c61edde261707f33376a28e9a30bb8c70c1a20bf0bd975206b809f3b3b70add5  fontawesome-free-7.3.1-desktop.zip' | shasum -a 256 -c -
+unzip -j fontawesome-free-7.3.1-desktop.zip 'fontawesome-free-7.3.1-desktop/otfs/Font Awesome 7 Free-Solid-900.otf'
 
 # Build imgui's font compressor (lives in the imgui source tree)
 c++ -std=c++17 -O2 -o binary_to_compressed_c \
-    build/RelWithDebInfo/_deps/imgui-src/misc/fonts/binary_to_compressed_c.cpp
+    "$(conan cache path imgui/1.93.1 --folder=source)/src/misc/fonts/binary_to_compressed_c.cpp"
 
 # Convert the OTF to a C header
-./binary_to_compressed_c "Font Awesome 7 Free-Solid-900.otf" fa_solid_900 \
+./binary_to_compressed_c "Font Awesome 7 Free-Solid-900.otf" fa_solid_900 | clang-format \
     > third_party/fontawesome7/fa-solid-900.h
 ```
 
@@ -63,7 +64,7 @@ Despite ImGui's `AddFontFromMemoryCompressedTTF` API name, the loader handles
 both TTF and OTF — stb_truetype parses CFF outlines just fine. We use the OTF
 because that's what ships in the official release.
 
-- Source: [Font Awesome 7.2.0 Free desktop release](https://github.com/FortAwesome/Font-Awesome/releases/tag/7.2.0).
+- Source: [Font Awesome 7.3.1 Free desktop release](https://github.com/FortAwesome/Font-Awesome/releases/tag/7.3.1).
 - License: SIL OFL 1.1 — see [`LICENSES/OFL-1.1.txt`](../../LICENSES/OFL-1.1.txt).
 
 ## Why vendor instead of FetchContent?

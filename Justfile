@@ -12,12 +12,11 @@ build_nodehammer_cmd := if os_family() == "windows" { "powershell -NoProfile -Ex
 
 # Cheap to re-export every time; conan dedupes by recipe revision.
 recipes:
-    conan export recipes/cli11 --version=2.7.2
-    conan export recipes/sokol --version=2026.07.02
-    conan export recipes/imgui --version=1.92.8
-    conan export recipes/implot --version=1.0.0
-    conan export recipes/nfd --version=1.3.0
-    conan export recipes/sokol-shdc --version=2026.06.13
+    conan export recipes/sokol --version=2026.12.29
+    conan export recipes/imgui --version=1.93.1
+    conan export recipes/implot --version=1.1.0
+    conan export recipes/nfd --version=1.4.1
+    conan export recipes/sokol-shdc --version=2026.11.24
 
 deps: recipes
     conan install . -s build_type=RelWithDebInfo --build=missing -c tools.cmake.cmaketoolchain:generator=Ninja -o viewer=True
@@ -107,7 +106,7 @@ cli *args:
 # ── Emscripten / wasm ────────────────────────────────────────────────────────
 # Prereqs (one-time):
 #   git clone https://github.com/emscripten-core/emsdk ~/emsdk
-#   ~/emsdk/emsdk install latest && ~/emsdk/emsdk activate latest
+#   ~/emsdk/emsdk install 7.0.5 && ~/emsdk/emsdk activate 7.0.5
 # Each shell session:
 #   source ~/emsdk/emsdk_env.sh  # exports EMSDK and puts em++ on PATH
 #

@@ -66,9 +66,9 @@ function(nh_connector_dependencies)
     FetchContent_Declare(zstd
         SYSTEM
         GIT_REPOSITORY https://github.com/facebook/zstd.git
-        GIT_TAG        v1.5.7
+        GIT_TAG        v1.6.0
         SOURCE_SUBDIR  build/cmake
-        FIND_PACKAGE_ARGS 1.5.7
+        FIND_PACKAGE_ARGS 1.6.0
     )
     set(ZSTD_BUILD_SHARED OFF)
     set(ZSTD_BUILD_CONTRIB OFF)
@@ -115,8 +115,8 @@ function(nh_connector_dependencies)
     FetchContent_Declare(unordered_dense
         SYSTEM
         GIT_REPOSITORY https://github.com/martinus/unordered_dense.git
-        GIT_TAG        v4.8.1
-        FIND_PACKAGE_ARGS 4.8.1
+        GIT_TAG        v5.5.0
+        FIND_PACKAGE_ARGS 5.5.0
     )
     if(NOT TARGET unordered_dense::unordered_dense)
         FetchContent_MakeAvailable(unordered_dense)

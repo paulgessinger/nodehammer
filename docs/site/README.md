@@ -19,7 +19,7 @@ in a temporary directory, then invokes Zensical without modifying this checkout:
 Build documentation without detector inputs or a WASM build:
 
 ```bash
-uv run --no-project --with zensical==0.0.71 python scripts/build_example_gallery.py \
+uv run --no-project --with zensical==0.1.8 python scripts/build_example_gallery.py \
   --site build/docs-site
 python3 -m http.server --directory build/docs-site 8000
 ```

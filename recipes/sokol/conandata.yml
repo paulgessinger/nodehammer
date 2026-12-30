@@ -1,4 +1,5 @@
 sources:
-  "2026.07.02":
-    # floooh/sokol@9205dc118a79442b0d5c3b5542d7d7596e33895c
-    url: "https://github.com/floooh/sokol/archive/9205dc118a79442b0d5c3b5542d7d7596e33895c.tar.gz"
+  "2026.12.29":
+    # floooh/sokol@3cfdd911c21bec5cdbc7d404bb46df07415c0605
+    url: "https://github.com/floooh/sokol/archive/3cfdd911c21bec5cdbc7d404bb46df07415c0605.tar.gz"
+    sha256: "fc172a111f03e0fb570aace925f617a810768b3bfca1f30e0f23b38dfb0181b2"

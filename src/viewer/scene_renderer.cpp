@@ -28,6 +28,7 @@
 #include <limits>
 #include <optional>
 #include <print>
+#include <utility>
 #include <vector>
 
 namespace nodehammer::viewer {
@@ -50,20 +51,7 @@ struct GpuMesh {
     float stack_feature_size{0.f};
 };
 
-struct InstanceGroupKey {
-    ir::render::MeshAssetId mesh;
-    ir::render::MaterialId material;
-    bool operator==(const InstanceGroupKey &o) const noexcept {
-        return mesh == o.mesh && material == o.material;
-    }
-};
-
-struct InstanceGroupKeyHash {
-    using is_avalanching = void;
-    [[nodiscard]] uint64_t operator()(const InstanceGroupKey &k) const noexcept {
-        return ankerl::unordered_dense::detail::wyhash::mix(k.mesh.value, k.material.value);
-    }
-};
+using InstanceGroupKey = std::pair<ir::render::MeshAssetId, ir::render::MaterialId>;
 
 constexpr int kInstanceVbufSlot = 1;
 
@@ -383,7 +371,7 @@ void SceneRenderer::Impl::uploadInstanceBuffer() {
     sg_buffer_desc bdesc{};
     bdesc.size = bytes;
     bdesc.usage.vertex_buffer = true;
-    bdesc.usage.stream_update = true;
+    bdesc.usage.write_transient = true;
     instance_buf = makeBuffer(bdesc);
     instance_buf_capacity = bytes;
 }
@@ -462,7 +450,6 @@ void SceneRenderer::Impl::uploadBatch() {
     sg_buffer_desc vdesc{};
     vdesc.size = batch.vertices.size() * sizeof(ir::render::Vertex);
     vdesc.usage.vertex_buffer = true;
-    vdesc.usage.immutable = true;
     vdesc.data = {batch.vertices.data(), vdesc.size};
     vdesc.label = "scene mesh vertex batch";
     const auto vbuf = makeBuffer(vdesc);
@@ -470,7 +457,6 @@ void SceneRenderer::Impl::uploadBatch() {
     sg_buffer_desc idesc{};
     idesc.size = batch.indices.size() * sizeof(uint32_t);
     idesc.usage.index_buffer = true;
-    idesc.usage.immutable = true;
     idesc.data = {batch.indices.data(), idesc.size};
     idesc.label = "scene mesh index batch";
     const auto ibuf = makeBuffer(idesc);
@@ -510,7 +496,7 @@ void SceneRenderer::Impl::finalizeUpload() {
         materials.emplace(id, gm);
     }
 
-    ankerl::unordered_dense::map<InstanceGroupKey, size_t, InstanceGroupKeyHash> group_idx;
+    ankerl::unordered_dense::map<InstanceGroupKey, size_t> group_idx;
     glm::vec3 bmin{std::numeric_limits<float>::max()};
     glm::vec3 bmax{std::numeric_limits<float>::lowest()};
     bool any_bounds = false;
@@ -705,8 +691,8 @@ void SceneRenderer::Impl::clearShadows() {
 void SceneRenderer::clearShadows() { impl_->clearShadows(); }
 
 bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
-    // Both passes use the same instances. Sokol permits one update per
-    // buffer per frame, even when both lights need new maps.
+    // Both lights share this buffer. A light can move without changing the
+    // cut, so its shadow pass may reuse these transforms in a later frame.
     if (caster_cut == cut) {
         return true;
     }
@@ -743,18 +729,17 @@ bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
     if (transforms.empty()) {
         return false;
     }
-    if (shadow_instances.id == SG_INVALID_ID) {
-        sg_buffer_desc desc{};
-        desc.size = instance_buf_capacity / sizeof(InstanceGpu) * sizeof(glm::mat4);
-        desc.usage.vertex_buffer = true;
-        desc.usage.stream_update = true;
-        desc.label = "shadow_map_instances";
-        shadow_instances = sg_make_buffer(desc);
-        if (sg_query_buffer_state(shadow_instances) != SG_RESOURCESTATE_VALID) {
-            return false;
-        }
+    if (shadow_instances.id != SG_INVALID_ID) {
+        sg_destroy_buffer(shadow_instances);
     }
-    sg_update_buffer(shadow_instances, {transforms.data(), transforms.size() * sizeof(glm::mat4)});
+    sg_buffer_desc desc{};
+    desc.data = {transforms.data(), transforms.size() * sizeof(glm::mat4)};
+    desc.usage.vertex_buffer = true;
+    desc.label = "shadow_map_instances";
+    shadow_instances = sg_make_buffer(desc);
+    if (sg_query_buffer_state(shadow_instances) != SG_RESOURCESTATE_VALID) {
+        return false;
+    }
     caster_cut = cut;
     return true;
 }
@@ -952,7 +937,10 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
         return;
     }
     const size_t visible_bytes = impl_->visible_instances.size() * sizeof(InstanceGpu);
-    sg_update_buffer(impl_->instance_buf, {impl_->visible_instances.data(), visible_bytes});
+    sg_write_buffer_desc write{};
+    write.src.data = {impl_->visible_instances.data(), visible_bytes};
+    write.dst.buffer = impl_->instance_buf;
+    sg_write_buffer_transient(write);
 
     scene_vs_params_t vs_params{};
     const auto &shadows = impl_->shadows;

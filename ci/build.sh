@@ -50,12 +50,11 @@ esac
 
 case "$cmd" in
   conan-install)
-    conan export recipes/cli11 --version=2.7.2
-    conan export recipes/sokol --version=2026.07.02
-    conan export recipes/imgui --version=1.92.8
-    conan export recipes/implot --version=1.0.0
-    conan export recipes/nfd --version=1.3.0
-    conan export recipes/sokol-shdc --version=2026.06.13
+    conan export recipes/sokol --version=2026.12.29
+    conan export recipes/imgui --version=1.93.1
+    conan export recipes/implot --version=1.1.0
+    conan export recipes/nfd --version=1.4.1
+    conan export recipes/sokol-shdc --version=2026.11.24
     python3 ci/conan-cache.py . --build=missing "${conan_args[@]}" "$@"
     ;;
   configure)

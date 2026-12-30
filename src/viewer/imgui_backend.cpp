@@ -37,6 +37,8 @@ void ImGui_ImplSokol_NewFrame(int fb_width, int fb_height, double delta_time, fl
 
 bool ImGui_ImplSokol_HandleEvent(const sapp_event *ev) { return simgui_handle_event(ev); }
 
-void ImGui_ImplSokol_Render() { simgui_render(); }
+void ImGui_ImplSokol_Flush() { simgui_flush(); }
+
+void ImGui_ImplSokol_Draw() { simgui_draw(); }
 
 } // namespace nodehammer::viewer

@@ -53,9 +53,10 @@ ctest --test-dir build/connector --output-on-failure
 ```
 
 The fetch option defaults to **OFF** and requires the importer to be enabled.
-It builds GeoModel 6.29.0 with the same compiler as nodehammer. The connector
-builds the Core subproject and needs Eigen3 3.4. Full builds add IO, which
-requires SQLite3, Xerces-C and nlohmann_json. The pinned Key4hep environment
+It builds GeoModel 6.34.0 with the same compiler as nodehammer. The connector
+builds the Core subproject and needs Eigen 3.4 or 5.x. Full builds from source
+also need CMake 3.26 or later and add IO, which requires SQLite3, Xerces-C
+and nlohmann_json. The pinned Key4hep environment
 supplies these dependencies. ATLAS extensions, simulation, visualization and
 upstream tests are disabled. To use a local source checkout, set
 `FETCHCONTENT_SOURCE_DIR_GEOMODEL=/absolute/path/to/GeoModel`.

@@ -1,4 +1,5 @@
 sources:
-  "1.92.8":
-    # ocornut/imgui docking branch, tag v1.92.8-docking.
-    url: "https://github.com/ocornut/imgui/archive/572f249ce1975f98ad9f8aabce512ffa12a52d6c.tar.gz"
+  "1.93.1":
+    # ocornut/imgui docking branch, tag v1.93.1-docking.
+    url: "https://github.com/ocornut/imgui/archive/144727fad6ded3055d388dadc4072c9c25ee1891.tar.gz"
+    sha256: "030bb83d923df2e51ab9ec0b899675ec677b7644caf93851f13994a0723b3ce5"

@@ -37,7 +37,6 @@ template <class T> sg_buffer makeBuffer(const std::vector<T> &values, const char
     sg_buffer_desc desc{};
     desc.usage.index_buffer = std::is_same_v<T, std::uint32_t>;
     desc.usage.vertex_buffer = !desc.usage.index_buffer;
-    desc.usage.immutable = true;
     desc.size = values.size() * sizeof(T);
     desc.data = {values.data(), desc.size};
     desc.label = label;

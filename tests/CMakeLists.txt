@@ -146,7 +146,7 @@ endif()
 # character tables as namespace-scope references bound to temporaries, and a
 # module that links one traps in `__funcs_on_exit` with "function signature
 # mismatch" on the way out, after every test has passed. The fix is the CLI11
-# floor in cmake/Dependencies.cmake and recipes/cli11; this line is what would
+# floor in cmake/Dependencies.cmake and conanfile.py; this line is what would
 # notice it slipping, so it is a regression test and not merely a suite member.
 target_sources(nodehammer_tests PRIVATE
     cli/test_cli_run.cpp

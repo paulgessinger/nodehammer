@@ -1,5 +1,4 @@
 sources:
-  "1.0.0":
-    # epezent/implot tag v1.0, first tagged release compatible with Dear ImGui
-    # 1.92's ImTextureRef/ImTextureID texture APIs.
-    url: "https://github.com/epezent/implot/archive/refs/tags/v1.0.tar.gz"
+  "1.1.0":
+    url: "https://github.com/epezent/implot/archive/refs/tags/v1.1.tar.gz"
+    sha256: "f13e1e111db2df1687e1568644429c2184eb5115867dc76bb0a8bd17a2e72ae8"

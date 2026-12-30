@@ -172,7 +172,6 @@ IblBakeData bakeIblGpu(const IblSettings &settings) {
     const std::array<float, 6> tri_verts = {-1.f, -1.f, 3.f, -1.f, -1.f, 3.f};
     sg_buffer_desc vdesc{};
     vdesc.usage.vertex_buffer = true;
-    vdesc.usage.immutable = true;
     vdesc.data.ptr = tri_verts.data();
     vdesc.data.size = tri_verts.size() * sizeof(float);
     vdesc.label = "ibl_bake_fst_vbuf";
@@ -248,8 +247,8 @@ void IblResources::createDummy() {
     lut_desc.height = 1;
     lut_desc.num_mipmaps = 1;
     lut_desc.pixel_format = SG_PIXELFORMAT_RGBA8;
-    lut_desc.data.mip_levels[0].ptr = lut_pixel.data();
-    lut_desc.data.mip_levels[0].size = lut_pixel.size();
+    lut_desc.data.ptr = lut_pixel.data();
+    lut_desc.data.size = lut_pixel.size();
     lut_desc.label = "ibl_brdf_lut_dummy";
     brdf_lut = SharedImage{sg_make_image(&lut_desc)};
 
@@ -266,8 +265,8 @@ void IblResources::createDummy() {
     irr_desc.height = 1;
     irr_desc.num_mipmaps = 1;
     irr_desc.pixel_format = SG_PIXELFORMAT_RGBA8;
-    irr_desc.data.mip_levels[0].ptr = irr_pixels.data();
-    irr_desc.data.mip_levels[0].size = irr_pixels.size();
+    irr_desc.data.ptr = irr_pixels.data();
+    irr_desc.data.size = irr_pixels.size();
     irr_desc.label = "ibl_irradiance_dummy";
     irradiance = SharedImage{sg_make_image(&irr_desc)};
 
@@ -277,8 +276,8 @@ void IblResources::createDummy() {
     pre_desc.height = 1;
     pre_desc.num_mipmaps = 1;
     pre_desc.pixel_format = SG_PIXELFORMAT_RGBA8;
-    pre_desc.data.mip_levels[0].ptr = irr_pixels.data();
-    pre_desc.data.mip_levels[0].size = irr_pixels.size();
+    pre_desc.data.ptr = irr_pixels.data();
+    pre_desc.data.size = irr_pixels.size();
     pre_desc.label = "ibl_prefilter_dummy";
     prefilter = SharedImage{sg_make_image(&pre_desc)};
     prefilter_mip_count = 1;

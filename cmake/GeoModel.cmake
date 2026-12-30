@@ -2,8 +2,8 @@ include_guard(GLOBAL)
 include(FetchContent)
 
 function(nh_geomodel_dependency)
-    # Keep the minimum supported version in sync with the source pin below.
-    set(geomodel_release 6.29.0)
+    # Installed backends may predate the release we fetch from source.
+    set(geomodel_minimum 6.29.0)
     # Reuse the embedding application's targets, even when fetching is enabled.
     # Never introduce a second GeoModel into an experiment process.
     if(TARGET GeoModelCore::GeoModelKernel AND
@@ -12,10 +12,10 @@ function(nh_geomodel_dependency)
     endif()
     if(NOT NODEHAMMER_FETCH_GEOMODEL)
         if(NOT TARGET GeoModelCore::GeoModelKernel)
-            find_package(GeoModelCore ${geomodel_release} CONFIG REQUIRED)
+            find_package(GeoModelCore ${geomodel_minimum} CONFIG REQUIRED)
         endif()
         if(NOT NODEHAMMER_CONNECTOR_ONLY)
-            find_package(GeoModelIO ${geomodel_release} CONFIG REQUIRED)
+            find_package(GeoModelIO ${geomodel_minimum} CONFIG REQUIRED)
         endif()
         return()
     endif()
@@ -38,27 +38,33 @@ function(nh_geomodel_dependency)
     set(CMAKE_INSTALL_LIBDIR lib)
     set(geomodel_subdir ".")
     if(NODEHAMMER_CONNECTOR_ONLY)
-        # The top-level project always configures IO. Supply the two inputs
-        # normally set by that project and build the Core subproject directly.
-        set(geomodel_subdir GeoModelCore)
-        set(GeoModel_VERSION ${geomodel_release})
+        # Populate only. The top-level project always configures IO, while
+        # Core needs its parent's CMake helpers before add_subdirectory.
+        set(geomodel_subdir cmake)
         if(NOT TARGET Eigen3::Eigen)
-            find_package(Eigen3 3.4.0 CONFIG REQUIRED)
+            find_package(Eigen3 3.4...<6 CONFIG REQUIRED)
         endif()
     endif()
     FetchContent_Declare(geomodel
         SYSTEM
         SOURCE_SUBDIR "${geomodel_subdir}"
         GIT_REPOSITORY https://gitlab.cern.ch/GeoModelDev/GeoModel.git
-        GIT_TAG 961bfb7d3af556d875d1b416796fb07266b2bb9d
+        GIT_TAG cc4705aa5a9efd93e2cd670bcce30d2e73816081
         GIT_SUBMODULES ""
         # Large LFS detector examples are not needed for Core/IO.
         GIT_CONFIG filter.lfs.smudge= filter.lfs.process= filter.lfs.required=false
     )
-    # GeoModel 6.29 Core/IO uses no C++ modules. Scanning adds GCC module
+    # GeoModel 6.34 Core/IO uses no C++ modules. Scanning adds GCC module
     # flags that prevent ccache from reusing these objects between builds.
     set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
     FetchContent_MakeAvailable(geomodel)
+    if(NODEHAMMER_CONNECTOR_ONLY)
+        include("${geomodel_SOURCE_DIR}/cmake/GeoModel-version.cmake")
+        include("${geomodel_SOURCE_DIR}/cmake/GeoModelFunctions.cmake")
+        add_subdirectory("${geomodel_SOURCE_DIR}/GeoModelCore" "${geomodel_BINARY_DIR}"
+            EXCLUDE_FROM_ALL SYSTEM)
+        return()
+    endif()
     # CMake 3.25-compatible equivalent of FetchContent's EXCLUDE_FROM_ALL.
     # GeoModel remains a separately installed runtime dependency, as on the
     # find_package path; its headers and exports do not enter the nodehammer SDK.
