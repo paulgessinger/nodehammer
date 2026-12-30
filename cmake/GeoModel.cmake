@@ -42,7 +42,12 @@ function(nh_geomodel_dependency)
         # Core needs its parent's CMake helpers before add_subdirectory.
         set(geomodel_subdir cmake)
         if(NOT TARGET Eigen3::Eigen)
-            find_package(Eigen3 3.4...<6 CONFIG REQUIRED)
+            # Eigen 3.4.0's SameMajorVersion check rejects ranges spanning major versions.
+            find_package(Eigen3 CONFIG REQUIRED)
+            if(Eigen3_VERSION VERSION_LESS 3.4 OR
+                    NOT (Eigen3_VERSION_MAJOR EQUAL 3 OR Eigen3_VERSION_MAJOR EQUAL 5))
+                message(FATAL_ERROR "GeoModel requires Eigen 3.4 or 5.x, found ${Eigen3_VERSION}")
+            endif()
         endif()
     endif()
     FetchContent_Declare(geomodel
