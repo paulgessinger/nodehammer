@@ -83,6 +83,7 @@ function(nh_add_viewer_lib name sokol_lib backend)
         ${_dir}/ui/menu_bar.cpp
         ${_dir}/ui/notifications.cpp
         ${_dir}/ui/project_panel.cpp
+        ${_dir}/ui/publish_dialog.cpp
         ${_dir}/ui/status_ui.cpp
         ${_dir}/ui/view_panel.cpp
         ${_dir}/ui/viewer_ui.cpp

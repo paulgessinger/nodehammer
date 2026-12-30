@@ -67,7 +67,29 @@ void NativePickerState::openFolderPicker() { pending_folder_picker_ = true; }
 void NativePickerState::openArchivePicker() { pending_archive_picker_ = true; }
 void NativePickerState::saveArchivePicker() { pending_save_archive_picker_ = true; }
 
+void NativePickerState::pickPublishPath(bool folder,
+                                        std::function<void(std::filesystem::path)> callback) {
+#ifdef NH_VIEWER_NATIVE_DIALOG
+    pending_publish_picker_ = [folder, callback = std::move(callback)] {
+        NFD::Guard nfd;
+        NFD::UniquePathU8 picked;
+        const nfdu8filteritem_t filter{"Event recordings", "nhe,json"};
+        const auto result = folder ? NFD::PickFolder(picked) : NFD::OpenDialog(picked, &filter, 1);
+        if (result == NFD_OKAY) {
+            const std::string_view selected{picked.get()};
+            callback(std::u8string(selected.begin(), selected.end()));
+        }
+    };
+#else
+    (void)folder;
+    (void)callback;
+#endif
+}
+
 void NativePickerState::drainPickers(App &app) {
+    if (auto pick = std::exchange(pending_publish_picker_, {})) {
+        pick();
+    }
     if (pending_file_picker_) {
         pending_file_picker_ = false;
         runFilePickerModal(app);

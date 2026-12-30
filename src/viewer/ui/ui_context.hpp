@@ -38,6 +38,7 @@ namespace ui {
 
 class Notifications;
 struct PerfHistory;
+enum class PublishPath;
 
 struct UiState {
     bool show_project{true};
@@ -78,7 +79,9 @@ struct UiActions {
     /// Persist the current archive: write in place if bound, else save-as
     /// (native) / download (web). Gated by `is_archive_mode`.
     std::function<void()> save_archive;
-    /// Publish the current project as a self-contained web package (web only).
+    /// Begin a fresh publishing draft, select paths or submit it.
+    std::function<void()> begin_publish;
+    std::function<void(PublishPath)> pick_publish_path;
     std::function<void()> publish_package;
     std::function<void()> replace_saved_copy;
     std::function<void()> frame_scene;

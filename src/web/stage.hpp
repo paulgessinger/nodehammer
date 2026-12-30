@@ -10,8 +10,10 @@
 // that script as the dev-loop tool it actually is rather than the definition of
 // the payload.
 
+#include <cstddef>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace nodehammer::ir {
@@ -55,6 +57,10 @@ struct StageOptions {
     std::optional<double> event_world_scale{};
     std::optional<double> event_energy_scale{};
     std::string event_format{"auto"};
+    /// An unsaved working copy from the native viewer, instead of a disk path.
+    std::span<const std::byte> archive_bytes{};
+    std::string archive_name{};
+    bool lock{true};
 };
 
 struct StagedRoot {

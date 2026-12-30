@@ -176,7 +176,13 @@ void registerCmdProject(CLI::App &app, const CliOptions &options, ir::ImporterRe
             stage.project = optionText(*pubSub, "path");
             stage.config = optionText(*pubSub, "--config");
             stage.geometry = optionText(*pubSub, "--input");
+            std::error_code ec;
+            const bool updating = std::filesystem::exists(out / "nh_manifest.json", ec);
             const web::StagedRoot staged = web::stageRoot(stage);
+            if (updating) {
+                say("Previous files may still be accessible. Deploy from a clean folder to exclude "
+                    "old recordings.");
+            }
 
             say("runtime   {}", runtime.version);
             say("posture   {}", staged.posture == web::Posture::Application ? "application (empty)"

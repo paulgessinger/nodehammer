@@ -323,6 +323,7 @@ endif()
 target_sources(nodehammer_tests PRIVATE
     viewer/test_zip_working_set.cpp
     viewer/test_project_manifest.cpp
+    viewer/test_publish_dialog.cpp
 )
 target_link_libraries(nodehammer_tests PRIVATE miniz::miniz)
 

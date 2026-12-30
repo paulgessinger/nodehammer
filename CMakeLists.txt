@@ -277,6 +277,7 @@ set(NH_CORE_SOURCES
     # Host-side, despite the directory: locating and vetting the wasm runtime is
     # something the *serving* process does. src/web/'s other two TUs are the
     # Emscripten entry points and are not core.
+    src/web/publication.cpp
     src/web/runtime_locator.cpp
     src/web/executable_path.cpp
     src/scene_build.cpp

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -11,6 +12,10 @@
 
 struct sapp_desc;
 struct sapp_event;
+
+#ifdef __EMSCRIPTEN__
+#include <web/publication.hpp>
+#endif
 
 namespace nodehammer::viewer {
 class App;
@@ -22,6 +27,13 @@ namespace nodehammer::viewer::platform {
 
 #ifdef __EMSCRIPTEN__
 inline constexpr bool kIsWeb = true;
+struct PublishedSite {
+    web::PublicationEvents events;
+    std::string title;
+    std::string view_defaults;
+    bool lock{true};
+    bool omitted_settings{};
+};
 /// Report startup milestones to the HTML shell. An empty string hands the
 /// progress display to ImGui. Later milestones only update the diagnostic log.
 void webStartupStatus(const char *message);
@@ -183,10 +195,15 @@ class Platform {
     void loadProjectBlob();
     void saveProjectBlob(std::span<const std::byte> bytes, std::uint32_t request);
 
-    /// Fetch all runtime files for web publishing. Pass them to App::addPackageFile
-    /// and finish with App::finalizePackage, reporting failures there too.
-    /// The native CLI stages the web runtime directly.
-    void fetchRuntimeForPublish();
+#ifdef __EMSCRIPTEN__
+    /// The original deployment defaults, independent of any private overlay.
+    [[nodiscard]] PublishedSite publishedSite() const;
+    void choosePublishFile(std::uint32_t request);
+    void clearPublishFile();
+    /// Stage the runtime and optional recording via App::addPackageFile and
+    /// App::finalizePackage. The recording can come from the site or a File.
+    void fetchRuntimeForPublish(bool include_recording, bool reuse_published);
+#endif
 
     /// Request a "pick files" gesture. Web dispatches the browser's
     /// transient `<input type=file multiple>` inline (the browser
@@ -219,6 +236,11 @@ class Platform {
     /// or an empty path on cancellation. Web is a no-op — web archives persist via
     /// `downloadArchive`.
     void saveArchivePicker();
+#ifndef __EMSCRIPTEN__
+    /// The publication window owns the selection. Picking a recording here
+    /// must never replace the displayed event or add a file to the project.
+    void pickPublishPath(bool folder, std::function<void(std::filesystem::path)> callback);
+#endif
 
     /// Run pending native picker modals once at end of frame after the ImGui
     /// pass has been rendered and committed. Web pickers dispatch inline.

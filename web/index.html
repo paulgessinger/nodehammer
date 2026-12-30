@@ -244,6 +244,37 @@
             .catch(function () { return null; })
             .then(function (manifest) { boot(manifest || {}); });
 
+        // Only deployment settings can travel to another site. Keep the
+        // original lock and safe presentation values, never URL overrides,
+        // archive addresses, source selectors or live connection details.
+        function publicationView(manifest) {
+            const view = { lock: manifest.lock !== false, defaults: {}, omitted: false };
+            if (manifest.title) {
+                if (typeof manifest.title === 'string' &&
+                    /^[\p{L}\p{N}\p{M} .,_()+:!–—-]{1,180}$/u.test(manifest.title)) {
+                    view.title = manifest.title;
+                } else {
+                    view.omitted = true;
+                }
+            }
+            const flags = ['pauseWhenUnfocused', 'autoOrbit', 'angleCut', 'shaderAngleCut',
+                           'booleanCut', 'pbr', 'compact'];
+            const numbers = ['orbitSpeed', 'cutStart', 'cutEnd', 'cameraTargetX', 'cameraTargetY',
+                             'cameraTargetZ', 'cameraDistance', 'cameraYaw', 'cameraPitch'];
+            for (const [key, value] of Object.entries(manifest.defaults || {})) {
+                const safe = ['number', 'boolean', 'string'].includes(typeof value) && (
+                    (flags.includes(key) && /^(true|false|0|1|on|off|yes|no)$/i.test(value)) ||
+                    (numbers.includes(key) && typeof value !== 'boolean' && value !== '' &&
+                        Number.isFinite(Number(value))) ||
+                    (key === 'cull' && ['auto', 'force-on', 'force-off'].includes(value)) ||
+                    (key === 'cameraProjection' && ['perspective', 'orthographic'].includes(value)) ||
+                    (key === 'background' && /^(black|white|sky|#?[0-9a-f]{6})$/i.test(value)));
+                if (safe) view.defaults[key] = value;
+                else view.omitted = true;
+            }
+            return view;
+        }
+
         async function boot(manifest) {
             var params = new URLSearchParams(window.location.search);
             // Only a standalone, explicitly opted-in local viewer can control a
@@ -419,6 +450,10 @@
             progress.log(useWorker && typeof Worker === 'function' ? 'Worker build' : 'Main thread build');
             let lastError;
             window.Module = {
+                // Preserve the deployed defaults for an explicit re-publication.
+                // A query replacing the detector does not inherit the site's files.
+                publicationEvents: !live && samePublication ? manifest.events : undefined,
+                publicationView: !live && samePublication ? publicationView(manifest) : undefined,
                 createComputeJob: useWorker ? createComputeJob : null,
                 canvas: document.getElementById('canvas'),
                 compactDevice: compactDevice,

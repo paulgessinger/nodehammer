@@ -20,6 +20,7 @@
 #include "event_file.hpp"
 #ifndef __EMSCRIPTEN__
 #include "event_load_job.hpp"
+#include "native_job.hpp"
 #endif
 #include "event_outlines.hpp"
 #include "event_pick.hpp"
@@ -40,9 +41,11 @@
 #include "ui/icon_font.hpp"
 #include "ui/notifications.hpp"
 #include "ui/perf_history.hpp"
+#include "ui/publish_dialog.hpp"
 #include "ui/viewer_ui.hpp"
 #include "web_project_persistence.hpp"
 #ifdef __EMSCRIPTEN__
+#include "web_package.hpp"
 #include "web_touch_input.hpp"
 #endif
 
@@ -251,10 +254,14 @@ struct App::Impl {
     std::optional<Camera> last_published_camera_;
     bool scene_presented_{false};
 
-    // In-flight "Publish package" working set: seeded with the sidecar + archive,
-    // then the async runtime fetch adds the index.html + wasm files before
-    // finalize serializes + downloads it.
-    std::optional<ZipWorkingSet> package_ws_;
+    std::optional<ui::PublishDialog> publication;
+    std::uint32_t publish_picker_request{};
+#ifdef __EMSCRIPTEN__
+    std::optional<WebPackage> web_package;
+#else
+    NativeJob<void> publish_job;
+#endif
+
     EventSession event_session;
     EventView &events = event_session.view;
     std::string picker_format{"auto"};
@@ -627,6 +634,9 @@ struct App::Impl {
     // throttle to a low rate, or hold a cached still. Computed identically at
     // three sites in render()/onFrame(); centralized here.
     [[nodiscard]] bool jobsRunning() const {
+        if (publication && (publication->busy || pending_change_ || !active_modals.empty())) {
+            return true;
+        }
 #ifndef __EMSCRIPTEN__
         if (event_load.busy()) {
             return true;
@@ -670,6 +680,7 @@ struct App::Impl {
     void reportArchiveError(std::string message);
     void requestProjectChange(ProjectChange action, std::unique_ptr<ProjectFs> next = {},
                               bool locked = false);
+    void promptProjectChange();
     void finishProjectChange();
     void closeProject();
     void installProject(std::unique_ptr<ProjectFs> proj, bool locked);
@@ -685,11 +696,10 @@ struct App::Impl {
     void applyPersistedRootKeyOverride();
     void createArchiveFromScene();
 
-    // Publish package (web): seed the package with sidecar + archive, then the
-    // async runtime fetch fills in the rest before finalize downloads it.
+    void beginPublish();
     void publishPackage();
-    void addPackageFile(const std::string &name, std::span<const std::byte> bytes);
-    void finalizePackage(std::string_view error);
+    void drawPublishDialog(const ui::UiActions &actions);
+    void publishFailed(std::string_view error);
 
     // Web application-mode project persistence (IndexedDB). No-ops on native and
     // in web viewer mode; see the strategy doc §3.2 / R2.
@@ -1693,8 +1703,9 @@ void App::Impl::onEvent(const sapp_event *ev) {
         frame_count = 0;
     } else if (ev->type == SAPP_EVENTTYPE_QUIT_REQUESTED) {
         if (cfg.presentation != PresentationMode::Surface &&
-            (pending_change_ || projectSavePrompt(*project_, ProjectChange::Quit, platform::kIsWeb,
-                                                  initial_generation_) != SavePrompt::None)) {
+            (publication || pending_change_ ||
+             projectSavePrompt(*project_, ProjectChange::Quit, platform::kIsWeb,
+                               initial_generation_) != SavePrompt::None)) {
             sapp_cancel_quit();
             requestProjectChange(ProjectChange::Quit);
             return;
@@ -3219,14 +3230,6 @@ void App::Impl::addProjectPath(const std::filesystem::path &path) {
     }
 }
 
-namespace {
-std::vector<std::byte> stringToBytes(std::string_view s) {
-    std::vector<std::byte> out(s.size());
-    std::memcpy(out.data(), s.data(), s.size());
-    return out;
-}
-} // namespace
-
 void App::Impl::addProjectBytes(const std::string &filename, std::span<const std::byte> bytes) {
     using enum ProjectDropDecision::Kind;
     if (pending_change_) {
@@ -3278,7 +3281,7 @@ std::string App::Impl::publicationUnitsNotice(const ProjectManifest &manifest) c
     return std::format("\n\nThis site uses {:.6g} detector units per mm. The archive alone "
                        "does not include this override. {}",
                        *cfg.published_world_scale,
-                       viewer_locked_ ? "Open the copy in the application to set its units."
+                       viewer_locked_ ? "Download a published package to keep it."
                                       : "Use Project > Event settings to save these units.");
 }
 
@@ -3484,12 +3487,21 @@ void App::Impl::requestProjectChange(ProjectChange action, std::unique_ptr<Proje
         notifications.error("Could not open project. The current project is unchanged.");
         return;
     }
+    pending_change_.emplace(PendingChange{action, std::move(next), locked});
+    // Close an idle Publish window first. A worker can finish writing the
+    // current snapshot before a replacement or quit is allowed to proceed.
+    if (!publication) {
+        promptProjectChange();
+    }
+}
+
+void App::Impl::promptProjectChange() {
+    const auto action = pending_change_->action;
     // Host-controlled surfaces have no dialog layer and accept no file drops.
     const auto prompt =
         cfg.presentation == PresentationMode::Surface
             ? SavePrompt::None
             : projectSavePrompt(*project_, action, platform::kIsWeb, initial_generation_);
-    pending_change_.emplace(PendingChange{action, std::move(next), locked});
     if (prompt == SavePrompt::None) {
         finishProjectChange();
         return;
@@ -4036,64 +4048,124 @@ void App::Impl::restoreWebProjectFromIdb() {
     platform_->loadProjectBlob();
 }
 
-void App::Impl::publishPackage() try {
-    if (!platform::kIsWeb) {
-        notifications.info("Publish package is currently web-only");
+void App::Impl::beginPublish() try {
+    const auto *archive = dynamic_cast<const ArchiveProjectFs *>(project_.get());
+    if (!project_ || archive_fetch_pending || publication || pending_change_ ||
+        !active_modals.empty()) {
         return;
     }
-    if (package_ws_) {
-        notifications.info("A package is already being published");
-        return;
-    }
-    auto *ar = dynamic_cast<ArchiveProjectFs *>(project_.get());
-    if (ar == nullptr) {
-        notifications.warning("No project to publish");
-        return;
-    }
-    auto archive_bytes = ar->serialize();
-    const std::string name = publishedArchiveName(archive_bytes);
-    // A minimal sidecar: index.html fetches nh_manifest.json → viewer mode.
-    const std::string sidecar = "{\n  \"archive\": \"" + name + "\",\n  \"lock\": true\n}\n";
-    package_ws_ = ZipWorkingSet::create();
-    package_ws_->writeEntry("nh_manifest.json", stringToBytes(sidecar));
-    package_ws_->writeEntry(name, std::move(archive_bytes));
-    platform_->fetchRuntimeForPublish();
-} catch (const std::exception &error) {
-    package_ws_.reset();
-    notifications.error(std::format("Could not publish package: {}", error.what()));
-}
-
-void App::Impl::addPackageFile(const std::string &name, std::span<const std::byte> bytes) try {
-    if (package_ws_) {
-        package_ws_->writeEntry(name, std::vector<std::byte>(bytes.begin(), bytes.end()));
-    }
-} catch (const std::exception &error) {
-    finalizePackage(error.what());
-}
-
-void App::Impl::finalizePackage(std::string_view error) try {
-    if (!package_ws_) {
-        return;
-    }
-    if (!error.empty()) {
-        package_ws_.reset();
-        notifications.error(std::format("Could not publish package: {}", error));
-        return;
-    }
-    for (const auto file : web::kRuntimeFiles) {
-        if (!package_ws_->contains(file)) {
-            package_ws_.reset();
-            notifications.error(std::format("Cannot publish without {}", file));
-            return;
+    ui::PublishDialog draft;
+    draft.project_id = upload_target;
+    draft.generation = project_->generation();
+    if (archive && !archive->list().empty()) {
+        draft.archive_files = archiveEventFiles(*archive);
+        draft.project = "the current project";
+        if (archive->isBound()) {
+            const auto name = archive->path().filename().u8string();
+            draft.project.assign(name.begin(), name.end());
         }
     }
-    auto zip = package_ws_->serialize();
-    package_ws_.reset();
-    platform_->downloadArchive("nodehammer-package.zip", zip);
-    notifications.info("Package download started. Unzip it onto any static host.");
-} catch (const std::exception &e) {
-    package_ws_.reset();
-    notifications.error(std::format("Could not publish package: {}", e.what()));
+#ifdef __EMSCRIPTEN__
+    // A replacement local project must never silently pick up a previous
+    // deployment's recording. The same applies to a private live session.
+    if ((archive && archive->provenance() == ArchiveProjectFs::Provenance::Remote) ||
+        (upload_target == 1 && cfg.web_archive_url.empty() && cfg.published_events)) {
+        auto site = platform_->publishedSite();
+        draft.published = std::move(site.events);
+        draft.lock = site.lock;
+        draft.title = std::move(site.title);
+        draft.view_defaults = std::move(site.view_defaults);
+        draft.omitted_settings = site.omitted_settings;
+        if (!draft.published.source.empty()) {
+            draft.source = ui::PublishSource::Published;
+        }
+    }
+#endif
+    if (draft.project.empty() && draft.source == ui::PublishSource::Project) {
+        draft.source = ui::PublishSource::File;
+    }
+    draft.setUnits(project_world_scale, cfg.event_world_scale_explicit
+                                            ? std::optional{cfg.event_world_scale}
+                                            : std::nullopt);
+    publication = std::move(draft);
+} catch (const std::exception &error) {
+    notifications.error(std::format("Cannot prepare publication: {}", error.what()));
+}
+
+void App::Impl::publishFailed(std::string_view error) {
+#ifdef __EMSCRIPTEN__
+    web_package.reset();
+#endif
+    publication->busy = false;
+    publication->error = std::format("Could not publish package: {}", error);
+    if (pending_change_ || !active_modals.empty()) {
+        notifications.error(publication->error);
+    }
+}
+
+void App::Impl::publishPackage() try {
+    auto &draft = *publication;
+    const auto *archive = dynamic_cast<const ArchiveProjectFs *>(project_.get());
+    if (!project_ || (!draft.project.empty() && !archive) || upload_target != draft.project_id ||
+        draft.generation != project_->generation() || pending_change_) {
+        draft.error = "Project changed. Cancel and reopen Publish to review the updated files.";
+        return;
+    }
+    draft.error.clear();
+    const auto options = draft.selection();
+    draft.busy = true;
+    auto bytes = draft.project.empty() ? std::vector<std::byte>{} : archive->serialize();
+#ifdef __EMSCRIPTEN__
+    const bool reuse = draft.source == ui::PublishSource::Published;
+    std::optional<bool> nhe;
+    if (draft.source != ui::PublishSource::Project) {
+        nhe = !draft.isJson();
+    }
+    web_package.emplace(std::move(bytes), draft.lock, options, nhe, draft.title,
+                        draft.view_defaults);
+    platform_->fetchRuntimeForPublish(nhe.has_value(), reuse);
+#else
+    const auto path = [](std::string_view text) {
+        return std::filesystem::path{std::u8string(text.begin(), text.end())};
+    };
+    // Only the working-set snapshot needs the viewer thread. Validation,
+    // copying a large run and writing the site use an independent worker.
+    const auto recording =
+        draft.source == ui::PublishSource::File ? path(draft.recording) : std::filesystem::path{};
+    publish_job.start([bytes = std::move(bytes), target = path(draft.destination), recording,
+                       options, lock = draft.lock, runtime = path(draft.runtime)] {
+        publishNative(bytes, target, recording, options, lock, runtime);
+    });
+#endif
+} catch (const std::exception &error) {
+    publishFailed(error.what());
+}
+
+void App::Impl::drawPublishDialog(const ui::UiActions &actions) {
+#ifndef __EMSCRIPTEN__
+    if (publication->busy && publish_job.poll()) {
+        try {
+            publish_job.take();
+            publication->finished = true;
+            notifications.info("Web package published to " + publication->destination);
+        } catch (const std::exception &error) {
+            publishFailed(error.what());
+        }
+    }
+#endif
+    if (publication->yieldsToPrompt(pending_change_.has_value() || !active_modals.empty())) {
+        publication->finished = true;
+    }
+    if (!ui::renderPublishDialog(*publication, actions)) {
+#ifdef __EMSCRIPTEN__
+        platform_->clearPublishFile();
+#endif
+        ++publish_picker_request;
+        publication.reset();
+        if (pending_change_) {
+            promptProjectChange();
+        }
+    }
 }
 
 void App::Impl::createArchiveFromScene() try {
@@ -4892,6 +4964,38 @@ void App::Impl::onFrame() {
         modal.on_confirm = std::move(save);
         enqueueModal(std::move(modal));
     };
+    // An empty native bag can publish a recording on its own. Loose detector
+    // files or a watched directory need Create archive from scene first.
+    if (!archive_fetch_pending && (is_archive_mode || (!scene && project_->listingIsComplete() &&
+                                                       project_->list().empty()))) {
+        ui_actions.begin_publish = [this]() { beginPublish(); };
+    }
+#ifdef __EMSCRIPTEN__
+    ui_actions.pick_publish_path = [this](ui::PublishPath) {
+        platform_->choosePublishFile(++publish_picker_request);
+    };
+#elif defined(NH_VIEWER_NATIVE_DIALOG)
+    ui_actions.pick_publish_path = [this](ui::PublishPath field) {
+        const auto request = ++publish_picker_request;
+        platform_->pickPublishPath(
+            field != ui::PublishPath::Recording,
+            [this, field, request](std::filesystem::path path) {
+                if (!publication || publication->busy || request != publish_picker_request) {
+                    return;
+                }
+                auto &draft = *publication;
+                auto &dest = field == ui::PublishPath::Recording ? draft.recording
+                             : field == ui::PublishPath::Runtime ? draft.runtime
+                                                                 : draft.destination;
+                const auto text = path.u8string();
+                dest.assign(text.begin(), text.end());
+                if (field == ui::PublishPath::Recording) {
+                    draft.recordingChanged();
+                }
+                draft.error.clear();
+            });
+    };
+#endif
     ui_actions.publish_package = [this]() { publishPackage(); };
     if (webAppModeProject() && web_persistence_.canReplaceSavedCopy()) {
         ui_actions.replace_saved_copy = [this]() {
@@ -4949,7 +5053,11 @@ void App::Impl::onFrame() {
         // updateCameraInput unchanged.
     } else {
         ui::renderViewerUi(ui_state, ui_ctx, ui_actions);
-        renderActiveModal();
+        if (publication) {
+            drawPublishDialog(ui_actions);
+        } else {
+            renderActiveModal();
+        }
         notifications.render(ui_state.compact);
     }
 
@@ -5305,13 +5413,43 @@ void App::onArchiveFetchError(int status) {
     }
 }
 
-void App::publishPackage() { impl_->publishPackage(); }
-
-void App::addPackageFile(const std::string &name, std::span<const std::byte> bytes) {
-    impl_->addPackageFile(name, bytes);
+#ifdef __EMSCRIPTEN__
+bool App::onPublishFile(std::uint32_t request, std::string_view name, std::string_view error) {
+    auto &draft = impl_->publication;
+    if (!draft || draft->busy || request != impl_->publish_picker_request) {
+        return false;
+    }
+    draft->recording = error.empty() ? name : std::string_view{};
+    draft->recordingChanged();
+    draft->error = error;
+    return true;
 }
 
-void App::finalizePackage(std::string_view error) { impl_->finalizePackage(error); }
+void App::addPackageFile(const std::string &name, std::span<const std::byte> bytes) try {
+    if (impl_->web_package) {
+        impl_->web_package->add(name, bytes);
+    }
+} catch (const std::exception &error) {
+    impl_->publishFailed(error.what());
+}
+
+void App::finalizePackage(std::string_view error) try {
+    if (!impl_->web_package) {
+        return;
+    }
+    if (!error.empty()) {
+        impl_->publishFailed(error);
+        return;
+    }
+    auto zip = impl_->web_package->finish();
+    impl_->web_package.reset();
+    impl_->platform_->downloadArchive("nodehammer-package.zip", zip);
+    impl_->publication->finished = true;
+    impl_->notifications.info("Package download started. Unzip it onto any static host.");
+} catch (const std::exception &e) {
+    impl_->publishFailed(e.what());
+}
+#endif
 
 void App::onProjectBlobLoaded(std::span<const std::byte> bytes, bool success) {
     impl_->onProjectBlobLoaded(bytes, success);

@@ -1,5 +1,8 @@
 #pragma once
 
+#include <web/publication.hpp>
+
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -9,5 +12,12 @@ class ArchiveProjectFs;
 
 /// Include ordinary project files that could hold events, even when inactive.
 [[nodiscard]] std::vector<std::string> archiveEventFiles(const ArchiveProjectFs &archive);
+
+#ifndef __EMSCRIPTEN__
+/// Publish the working copy without changing the open document or its save path.
+void publishNative(std::span<const std::byte> archive, const std::filesystem::path &target,
+                   const std::filesystem::path &recording, const web::PublicationEvents &events,
+                   bool lock, const std::filesystem::path &runtime = {});
+#endif
 
 } // namespace nodehammer::viewer

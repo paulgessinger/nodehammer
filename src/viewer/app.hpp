@@ -139,14 +139,13 @@ class App {
     void openArchiveRemote(std::span<const std::byte> bytes, bool locked);
     void onArchiveFetchError(int status);
 
-    /// Publish the current project as a self-contained web package (§6.6). Web
-    /// only: seeds a package with the sidecar + `.nhproj`, then the platform fetches
-    /// the app's own runtime siblings — `addPackageFile` collects each and
-    /// `finalizePackage` downloads `nodehammer-package.zip` on success or
-    /// discards the pending package and shows the error.
-    void publishPackage();
+#ifdef __EMSCRIPTEN__
+    /// Web callbacks for the Publish dialog. A chosen file remains in the
+    /// browser until the user explicitly submits the package.
+    bool onPublishFile(std::uint32_t request, std::string_view name, std::string_view error);
     void addPackageFile(const std::string &name, std::span<const std::byte> bytes);
     void finalizePackage(std::string_view error);
+#endif
 
     /// Web persistence and tab-close hooks. Only application mode writes to IndexedDB.
     ///   - `restoreWebProjectFromIdb()` kicks the async cold-load at startup.

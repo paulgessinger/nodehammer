@@ -6,6 +6,9 @@
 // root selects a posture, which means a stale sidecar left behind by a previous
 // stage silently changes what the next one is.
 
+#include "viewer/archive_project_fs.hpp"
+#include "viewer/publication.hpp"
+#include "web/publication.hpp"
 #include "web/runtime_locator.hpp"
 #include "web/stage.hpp"
 
@@ -257,13 +260,15 @@ TEST_CASE("event-only JSON publications preserve source bytes, selections and sc
     CHECK_FALSE(manifest.contains("lock"));
     CHECK(manifest.at("title") == "nodehammer events");
     const auto &events = manifest.at("events");
-    CHECK(events.at("source") == "events.json");
+    const auto filename = events.at("source").get<std::string>();
+    CHECK(filename.starts_with("events-"));
+    CHECK(filename.ends_with(".json"));
     CHECK(events.at("initialIndex") == 0);
     CHECK_FALSE(events.contains("initialEvent"));
     CHECK(events.at("format") == "phoenix");
     CHECK(events.at("energyScale") == 0.001);
     CHECK(events.at("worldScale") == 0.1);
-    CHECK(readAll(target.path() / "events.json") == eventMap);
+    CHECK(readAll(target.path() / filename) == eventMap);
 
     options.event_index.reset();
     options.initialEvent = escapedKey;
@@ -370,6 +375,102 @@ TEST_CASE("invalid event options never replace a previous publication", "[web][s
     }
     CHECK_THROWS_AS(web::stageRoot(options), nodehammer::Error);
     CHECK(readAll(sidecar) == original);
-    CHECK(readAll(target.path() / "events.json") == eventMap);
+    const auto file = nlohmann::json::parse(original).at("events").at("source").get<std::string>();
+    CHECK(readAll(target.path() / file) == eventMap);
+    for (const auto &entry : fs::directory_iterator(target.path())) {
+        if (entry.path().filename().string().starts_with("events-")) {
+            CHECK(entry.path().filename() == file);
+        }
+    }
     checkNoScratch(target);
+}
+
+TEST_CASE("native and browser publishing agree on recording selection and archive contents",
+          "[web][stage][publication]") {
+    TempDir runtime, target, source;
+    for (const auto file : web::kRuntimeFiles) {
+        runtime.write(file, "runtime");
+    }
+    makeRuntime(runtime);
+    runtime.write("private.nhe", "must not travel");
+    const auto path = source.path() / "local-recording.nhe";
+    makeRecording(path);
+    const auto raw = readAll(path);
+    const auto bytes = std::as_bytes(std::span{raw});
+    const web::PublicationEvents selection{.event_index = 1, .event_world_scale = 0.1};
+    const auto name = web::publicationFileName(bytes, true, selection);
+    CHECK_THROWS_AS(web::publicationFileName(bytes, true, {.event_index = 2}), nodehammer::Error);
+
+    namespace viewer = nodehammer::viewer;
+    auto ws = viewer::ZipWorkingSet::create();
+    ws.writeEntry("detector.nhb", {});
+    ws.writeEntry("events/example.nhe", {bytes.begin(), bytes.end()});
+    ws.writeEntry("extra.JSON", {});
+    ws.writeEntry("removed.xml", {});
+    auto copy = viewer::ZipWorkingSet::openFromBytes(ws.serialize());
+    copy.removeEntry("removed.xml");
+    copy.writeEntry("extra.JSON", {});
+    copy.writeEntry("data/test.XML", {});
+    copy.writeEntry("legacy.NHPROJ", {});
+    viewer::ArchiveProjectFs project(std::move(copy));
+    CHECK(viewer::archiveEventFiles(project) ==
+          std::vector<std::string>{"data/test.XML", "events/example.nhe", "extra.JSON",
+                                   "legacy.NHPROJ"});
+    const auto archive = project.serialize();
+    const auto out = target.path() / "site";
+    CHECK_THROWS_WITH(viewer::publishNative(archive, out, path, selection, true, source.path()),
+                      Catch::Matchers::ContainsSubstring("Web runtime folder"));
+    const auto eventsOnly = target.path() / "events-only";
+    viewer::publishNative({}, eventsOnly, path, selection, true, runtime.path());
+    const auto noProject = nlohmann::json::parse(readAll(eventsOnly / "nh_manifest.json"));
+    CHECK_FALSE(noProject.contains("archive"));
+    CHECK(noProject.at("events").at("source") == name);
+    CHECK_THROWS(
+        viewer::publishNative(archive, out, path, {.event_index = 4}, false, runtime.path()));
+    CHECK(fs::is_empty(out));
+    viewer::publishNative(archive, out, path, selection, false, runtime.path());
+    const auto manifest = readAll(out / "nh_manifest.json");
+    const auto site = nlohmann::json::parse(manifest);
+    const auto archiveName = site.at("archive").get<std::string>();
+    auto browser = selection;
+    browser.source = name;
+    CHECK(site == nlohmann::json::parse(web::publicationManifest(archiveName, false, browser)));
+    CHECK_FALSE(site.at("lock").get<bool>());
+    CHECK(site.at("events").at("initialIndex") == 1);
+    CHECK(site.at("events").at("worldScale") == 0.1);
+    CHECK(manifest.find("local-recording") == std::string::npos);
+    CHECK(readAll(out / name) == raw);
+    CHECK_FALSE(fs::exists(out / "private.nhe"));
+    CHECK(readAll(out / archiveName) ==
+          std::string(reinterpret_cast<const char *>(archive.data()), archive.size()));
+    CHECK_THROWS(viewer::publishNative(archive, out, {}, {}, true, runtime.path()));
+    CHECK(readAll(out / "nh_manifest.json") == manifest);
+}
+
+TEST_CASE("CLI staging inherits the project units even without a recording", "[web][stage]") {
+    TempDir runtime, target, source;
+    makeRuntime(runtime);
+    namespace viewer = nodehammer::viewer;
+    auto ws = viewer::ZipWorkingSet::create();
+    const auto manifest = viewer::serializeProjectManifest(
+        {.config_key = "a.toml", .geometry_key = "a.nhb", .world_scale = 0.5f});
+    auto raw = std::as_bytes(std::span{manifest});
+    ws.writeEntry("nodehammer.toml", {raw.begin(), raw.end()});
+    const auto archive = ws.serialize();
+    const auto file = source.write(
+        "project.nhproj",
+        std::string_view(reinterpret_cast<const char *>(archive.data()), archive.size()));
+    web::StageOptions options{.runtime = runtime.path(), .target = target.path(), .project = file};
+    auto published = [&]() {
+        static_cast<void>(web::stageRoot(options));
+        return nlohmann::json::parse(readAll(target.path() / "nh_manifest.json")).at("events");
+    };
+    CHECK(published() == nlohmann::json{{"worldScale", 0.5}});
+    options.project.clear();
+    options.config = source.write("a.toml", "[project]\n");
+    options.geometry = source.write("a.nhb", "blob");
+    source.write("nodehammer.toml", manifest);
+    CHECK(published() == nlohmann::json{{"worldScale", 0.5}});
+    options.event_world_scale = 1.;
+    CHECK(published() == nlohmann::json{{"worldScale", 1.}});
 }

@@ -8,7 +8,7 @@ which data travels with it.
 | --- | --- | --- |
 | Inspect a run privately | **View > Events > Open events…** or connect a producer | The project stays unchanged. |
 | Share one collision | **Include current event in project…**, then save or download | A portable `.nhproj` that opens on that event offline. |
-| Publish a run | `nodehammer project publish` with a recording and starting event | A static site with a separate recording and shareable event links. |
+| Publish a run | **File > Publish package…** and choose a recording and starting event | A static site with a separate recording and shareable event links. |
 
 ## Inspect privately
 
@@ -58,10 +58,42 @@ from a private run. Anyone with the archive can read **every** member.
 
 ## Publish a run
 
-Use the CLI to publish a separate recording and starting event. The web
-application's **Publish package** command downloads the working project and
-runtime only. When republishing an existing site, use the CLI to include
-the external recording and deployment settings again.
+For many events, [pack JiveXML or JSON into an indexed NHE recording](events-cli.md)
+once. Archive members are loaded into memory. A separate indexed recording
+supports file seeks on native and HTTP range requests on the web.
+
+Choose **File > Publish package…** to open the publishing window.
+
+- **Project contents only** includes every project member, including any
+  examples, without adding a separate run.
+- **Include a recording** adds a separate file. Select an indexed `.nhe`
+  or a JSON map. For JSON, check the format and energy units. Choose the
+  initial event by zero-based index. Index 1 opens the second event.
+- **Keep published recording** on the web reuses the site's recording.
+  Keep the published start or choose another index. Following a link to a
+  different event leaves the original start intact.
+- **Lock project editing** limits editing in the viewer. It leaves event
+  navigation, private overlays and downloads available.
+
+On native, choose a new or empty output folder and click **Publish**. If
+automatic discovery fails, set **Web runtime folder** to a matching web
+build or installed runtime. On web, choose **Download package** and unzip
+the resulting ZIP. Browser packaging accepts an external recording up to
+64 MiB and can fetch a published recording from the same origin. For a
+larger NHE file use native publishing or the CLI. JSON maps are limited to
+64 MiB on both platforms.
+
+Serve the resulting directory over HTTP or HTTPS. For indexed NHE, enable
+[byte ranges](event-viewer.md#open-or-publish-a-recording) and disable extra
+HTTP compression for the recording. Add `?eventIndex=1` to a published URL
+to open the second event, or use **Sync to URL**. For offline deployment,
+keep the entire folder and serve it locally. Downloading just the
+`.nhproj` leaves the separate run behind.
+
+A site can also override the detector units for its visitors. If the units
+differ, downloading the archive prompts you about the difference. In an
+editable project, choose **Project > Event settings… > Save site units in
+project** to keep the site's scale in the archive.
 
 These commands open the same second event in a native window, serve it
 locally and publish it to a directory. The detector uses centimetres, so
@@ -72,6 +104,10 @@ nodehammer viewer detector.nhproj open --event-file run.nhe --event-index 1 --ev
 nodehammer viewer detector.nhproj serve --event-file run.nhe --event-index 1 --event-world-scale 0.1
 nodehammer project publish detector.nhproj --event-file run.nhe --event-index 1 --event-world-scale 0.1 -o site/
 ```
+
+Use a clean deployment directory when replacing a run. The CLI leaves
+earlier recording files in an existing destination. Removing a recording
+from the site's settings does not revoke access to its old URL.
 
 ## Project and publication settings
 
