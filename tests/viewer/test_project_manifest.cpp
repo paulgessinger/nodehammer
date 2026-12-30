@@ -102,13 +102,13 @@ TEST_CASE("Editing project defaults preserves view and extension metadata",
                 "[other]\nflag = true\n");
     auto settings = parseProjectManifest(input).value();
     settings.event_source = "example.nhe";
-    settings.world_scale = 1;
+    settings.world_scale = 1.f;
     auto updated = editProjectManifest(input, settings, ProjectSetting::DetectorScale);
     updated = editProjectManifest(asBytes(updated), settings, ProjectSetting::EventSource);
     auto reopened = parseProjectManifest(asBytes(updated));
     REQUIRE(reopened);
     CHECK(reopened->event_source == "example.nhe");
-    CHECK(reopened->world_scale == 1);
+    CHECK(reopened->world_scale == 1.f);
     settings.event_source.clear();
     settings.world_scale.reset();
     updated = editProjectManifest(asBytes(updated), settings, ProjectSetting::EventSource);
