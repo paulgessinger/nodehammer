@@ -35,10 +35,7 @@ class Nodehammer(ConanFile):
         self.requires("pugixml/1.16", options={"header_only": True})
         self.requires("glm/1.0.3")
         self.requires("tomlplusplus/3.4.0")
-        # ConanCenter jumps from 2.9.7 to 3.1.0, which no longer installs
-        # tiny_gltf.h with the C++ Model and Value types used by the exporter.
-        self.requires("tinygltf/2.9.7")
-        self.requires("stb/cci.20261021", override=True)
+        self.requires("tinygltf/3.1.0")
         self.requires("flatbuffers/25.12.19")
         self.requires("unordered_dense/5.5.0")
         self.requires("manifold/3.5.1")
@@ -139,7 +136,7 @@ class Nodehammer(ConanFile):
         # Stage every host dependency's license files under the generators
         # folder, plus a manifest. CMake reads the manifest at configure time,
         # ships the per-dep folders + a concatenated THIRD-PARTY-NOTICES.txt.
-        # Transitive deps (clipper2 via manifold, stb via tinygltf, ...) are
+        # Transitive deps (such as clipper2 via manifold) are
         # included automatically — Conan's graph is the source of truth.
         licenses_root = Path(self.generators_folder) / "third_party_licenses"
         licenses_root.mkdir(parents=True, exist_ok=True)

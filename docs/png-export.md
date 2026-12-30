@@ -56,8 +56,8 @@ freed with the `sg_image`.
   `encodePngRgba8` helpers.
 - `src/viewer/png_export.cpp` — downscale + encode (no GPU).
 - `src/viewer/stb_image_write_impl.cpp` — the single `STB_IMAGE_WRITE_IMPLEMENTATION` TU.
-- `third_party/stb/stb_image_write.h` — vendored (Conan's tinygltf ships only
-  `tiny_gltf.h`); excluded from clang-format.
+- `third_party/stb/stb_image_write.h` — vendored for PNG encoding and
+  excluded from clang-format.
 - `src/viewer/png_export_readback.hpp` — `ImageReadback` interface
   (`begin` / `poll` / `reset`, `ReadbackStatus`). Returns tightly-packed RGBA8,
   top-left origin (each backend handles BGRA→RGBA swizzle and bottom-left flips).

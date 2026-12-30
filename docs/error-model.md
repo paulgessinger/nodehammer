@@ -101,7 +101,7 @@ Consequences:
 - `hasErrors()` answers exactly one question — *is the result partial?* — at
   both layers, instead of meaning "did it work" internally and "is it degraded"
   publicly.
-- Third-party throws (manifold, toml++, zstd, tinygltf, FlatBuffers) are caught
+- Third-party throws (manifold, toml++, zstd, FlatBuffers) are caught
   where they are called, by the code that knows what the failure means, and
   rethrown as `Error` with a code. Every `catch` names what it caught; there are
   no bare `catch (...)`.
