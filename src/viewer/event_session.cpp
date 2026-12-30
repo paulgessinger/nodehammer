@@ -127,6 +127,14 @@ void EventSession::clearView() {
     ++request_;
 }
 
+void EventSession::expireFile() {
+    if (view.loading_index) {
+        ++request_;
+    }
+    animation.play(false);
+    view = {};
+}
+
 void EventSession::stop(const std::shared_ptr<EventStep> &step) {
     if (step && step == step_ &&
         (step->stop() || step->stopAfterNext() || step->stopAfterFailure())) {
@@ -218,6 +226,7 @@ bool EventSession::show(commands::ShowEvent event, const EventDisplayOptions &op
             return false;
         }
         upload(data);
+        source.live = true;
         install(std::move(source), 0, std::move(data), step->monitor);
         installed_ = true;
         return true;

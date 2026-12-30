@@ -146,15 +146,17 @@ ZipWorkingSet ZipWorkingSet::openFromFile(const std::filesystem::path &path) {
     return openFromBytes(bytes);
 }
 
-bool ZipWorkingSet::contains(std::string_view key) const {
-    std::string k{key};
-    if (impl_->overrides.find(k) != impl_->overrides.end()) {
-        return true;
+bool ZipWorkingSet::contains(std::string_view key) const { return entrySize(key).has_value(); }
+
+std::optional<std::uint64_t> ZipWorkingSet::entrySize(std::string_view key) const {
+    const std::string name{key};
+    if (const auto entry = impl_->overrides.find(name); entry != impl_->overrides.end()) {
+        return entry->second.size();
     }
-    if (impl_->tombstones.find(k) != impl_->tombstones.end()) {
-        return false;
+    if (!impl_->tombstones.contains(name) && impl_->hasOriginal(name)) {
+        return impl_->originals.at(name).size;
     }
-    return impl_->hasOriginal(k);
+    return std::nullopt;
 }
 
 std::optional<ByteBuffer> ZipWorkingSet::read(std::string_view key) {
@@ -209,6 +211,20 @@ void ZipWorkingSet::removeEntry(std::string_view key) {
     } else if (had_override) {
         impl_->dirty = true;
     }
+}
+
+std::vector<std::string> ZipWorkingSet::fileKeys() const {
+    std::vector<std::string> keys;
+    for (const auto &key : impl_->original_order) {
+        if (!impl_->tombstones.contains(key) && !impl_->overrides.contains(key)) {
+            keys.push_back(key);
+        }
+    }
+    for (const auto &entry : impl_->overrides) {
+        keys.push_back(entry.first);
+    }
+    std::ranges::sort(keys);
+    return keys;
 }
 
 std::vector<ZipDirEntry> ZipWorkingSet::listAtPrefix(std::string_view prefix) const {

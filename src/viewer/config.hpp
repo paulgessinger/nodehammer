@@ -74,6 +74,8 @@ struct Config {
     std::optional<std::size_t> event_index;
     bool live_events{};
     bool published_events{};
+    /// Sidecar units apply only to the detector in that publication.
+    std::optional<float> published_world_scale;
     /// Cancel held HTTP requests from the window cleanup callback, including
     /// on platforms where the application main loop never returns.
     std::function<void()> stop_event_server;

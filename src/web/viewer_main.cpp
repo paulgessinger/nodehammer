@@ -213,9 +213,12 @@ __attribute__((used)) int nh_viewer_start(const char *opts_json) {
     bool lock = true; // viewer-mode publications are content-locked by default
     readField(j, "publishedEvents", cfg.published_events);
     readField(j, "eventFormat", cfg.event_format);
-    cfg.event_world_scale_explicit = readField(j, "eventWorldScale", cfg.event_world_scale);
+    float published_scale = 1.f;
+    if (readField(j, "eventWorldScale", published_scale)) {
+        cfg.published_world_scale = published_scale;
+    }
     readField(j, "eventEnergyScale", cfg.event_energy_scale);
-    if (!std::isfinite(cfg.event_world_scale) || cfg.event_world_scale <= 0 ||
+    if (!std::isfinite(published_scale) || published_scale <= 0 ||
         !std::isfinite(cfg.event_energy_scale) || cfg.event_energy_scale <= 0) {
         std::fprintf(stderr, "viewer: invalid event scale\n");
         return 1;

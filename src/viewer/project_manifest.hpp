@@ -16,12 +16,28 @@ inline constexpr std::string_view kProjectManifestKey = "nodehammer.toml";
 
 /// The archive-internal project manifest (`nodehammer.toml` at the archive root)
 /// that makes a `.nhproj` self-describing: opening it "just builds" on any
-/// platform without extension-based recognition. Only the `[project]` entry keys
-/// are modelled today; `[view]` steer is applied by the steer cascade (R4).
+/// platform without extension-based recognition. The steer cascade applies [view].
 struct ProjectManifest {
-    std::string config_key;   ///< [project].config — the entry TOML config key
-    std::string geometry_key; ///< [project].geometry — the entry geometry key
+    std::string config_key;             ///< [project].config — the entry TOML config key
+    std::string geometry_key;           ///< [project].geometry — the entry geometry key
+    std::optional<float> world_scale{}; ///< Detector units per mm, independent of the event.
+    std::string event_source{};         ///< Exact archive member name. Empty for detector only.
+    std::size_t initial_index{};
+    std::string event_error{}; ///< Invalid event settings never invalidate the detector.
 };
+
+/// A canonical archive key, never a URL, drive, absolute path or parent reference.
+bool validEventMember(std::string_view key);
+
+/// Refresh the two build roots of a loose project without reformatting the manifest.
+bool editProjectRoots(std::string &text, std::string_view config, std::string_view geometry);
+
+enum class ProjectSetting { DetectorScale, EventSource };
+
+/// Amend only the requested settings in an existing manifest. Preserve [view] and
+/// extension fields, including any unrecognised keys in [project] or [events].
+std::string editProjectManifest(std::span<const std::byte> bytes, const ProjectManifest &settings,
+                                ProjectSetting field);
 
 /// Parse a project's root `nodehammer.toml`. Returns the `[project]` entry keys
 /// only when *both* config and geometry are present; returns `nullopt` on a parse

@@ -6,8 +6,10 @@
 #include <ir/expanded/scene.hpp>
 #include <ir/fb/semantic/flatbuffer.hpp>
 #include <viewer/build_session.hpp>
+#include <viewer/event_source.hpp>
 #include <viewer/project_change.hpp>
 #include <viewer/project_fs.hpp>
+#include <viewer/project_recording.hpp>
 #include <viewer/zip_working_set.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -169,6 +171,56 @@ TEST_CASE("ArchiveProjectFs opens a zip and resolves entries", "[viewer][archive
 
     REQUIRE(fs.resolve("nope.toml").status == ResolveStatus::Missing);
     REQUIRE(fs.resolve("../escape").status == ResolveStatus::Missing);
+}
+
+TEST_CASE("A bundled recording stays readable after a project file changes",
+          "[viewer][archive_project_fs]") {
+    using namespace nodehammer;
+    using viewer::projectRecording;
+    TempArchive ta{"examples",
+                   {{"nodehammer.toml", "[project]\nconfig='a'\ngeometry='b'\nworld_scale=0.1\n"
+                                        "[events]\nsource='run.nhe'\ninitial_index=1\n"},
+                    {"a", "detector config"},
+                    {"b", "geometry"}}};
+    const auto recording = ta.root / "private.nhe";
+    const auto events = viewer::demoEvents();
+    {
+        EventRecordingWriter out{recording};
+        out.append(events.events.front());
+        out.append(events.events.at(1));
+        out.finish();
+    }
+    ArchiveProjectFs fs{ta.zip};
+    const auto bytes = detail::file_io::readFile(recording);
+    fs.addBytes("run.nhe", bytes);
+    const auto m = fs.manifest();
+    REQUIRE(m.event_source == "run.nhe");
+    CHECK(m.world_scale == 0.1f);
+    REQUIRE(m.initial_index == 1);
+    const auto held = projectRecording(fs.eventMember(m.event_source));
+    REQUIRE(held.index().size() == 2);
+    CHECK(held.read(m.initial_index).key() == events.events.at(1).key());
+    SECTION("moving and removing the member updates the selector") {
+        fs.moveKey("run.nhe", "moved.nhe");
+        CHECK(fs.manifest().event_source == "moved.nhe");
+        fs.removeKey("moved.nhe");
+    }
+    SECTION("replacement clears the selector") {
+        fs.addBytes("run.nhe", asBytes("other recording"));
+        CHECK(asString(fs.eventMember("run.nhe").span()) == "other recording");
+    }
+    CHECK(fs.manifest().event_source.empty());
+    CHECK(held.read(0).key() == "demo/1");
+}
+
+TEST_CASE("A restored archive resolves default events by exact key only",
+          "[viewer][archive_project_fs]") {
+    auto ws = ZipWorkingSet::create();
+    ws.writeEntry("example.nhe", asBytes("unrelated file"));
+    ArchiveProjectFs scratch{std::move(ws), ArchiveProjectFs::Provenance::Empty};
+    REQUIRE(scratch.resolve("dir/example.nhe").status == ResolveStatus::Ready);
+    CHECK_THROWS(scratch.eventMember("dir/example.nhe"));
+    CHECK_THROWS(scratch.eventMember("../example.nhe"));
 }
 
 TEST_CASE("ArchiveProjectFs synthesizes a directory tree", "[viewer][archive_project_fs]") {

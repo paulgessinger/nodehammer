@@ -36,6 +36,29 @@ TEST_CASE("Event session ignores late reads after a seek, newer request or unloa
     CHECK_FALSE(session.view.current.source.valid());
 }
 
+TEST_CASE(
+    "Expiring a project or published file preserves a newer private read but cancels a seek") {
+    for (const bool published : {false, true}) {
+        CAPTURE(published);
+        EventSession session;
+        auto file = demoEvents();
+        file.published = published;
+        if (!published) {
+            file.project_key = "events/example.nhe";
+        }
+        REQUIRE(session.open(session.request(), file, 0, {}, upload));
+        auto pending = session.request();
+        session.expireFile();
+        CHECK_FALSE(session.view.current.source.valid());
+        REQUIRE(session.open(pending, hits(), 0, {}, upload));
+        CHECK(session.view.current.source.key() == "same");
+        REQUIRE(session.open(session.request(), file, 0, {}, upload));
+        const auto seek = session.request(1);
+        session.expireFile();
+        CHECK_FALSE(session.open(seek, file, 1, {}, upload));
+    }
+}
+
 TEST_CASE("Only the first step of a live job should take panel focus") {
     for (bool monitor : {false, true}) {
         CAPTURE(monitor);
@@ -52,6 +75,7 @@ TEST_CASE("Only the first step of a live job should take panel focus") {
         CHECK(session.continues(second));
         CHECK_FALSE(session.continues(std::make_shared<EventStep>("other", 1, monitor)));
         session.end("job");
+        CHECK(session.view.source.live);
         CHECK_FALSE(session.continues(second));
     }
 }

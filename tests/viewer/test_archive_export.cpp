@@ -85,6 +85,28 @@ TEST_CASE("buildArchiveWorkingSet captures only the build closure for filesystem
     REQUIRE_FALSE(out.contains("other.toml"));
 }
 
+TEST_CASE("Folder promotion keeps detector units but omits a private recording",
+          "[viewer][archive_export]") {
+    TempDir dir{"folder-events"};
+    dir.write("nodehammer.toml", "[project]\nconfig='a.toml'\ngeometry='b.nhb'\nworld_scale=0.1\n"
+                                 "[events]\nsource='private.nhe'\n");
+    dir.write("a.toml", "x = 1");
+    dir.write("b.nhb", "detector");
+    dir.write("private.nhe", "sensitive");
+    FilesystemProjectFs fs{dir.root};
+    bool omitted = false;
+    auto ws = buildArchiveWorkingSet(fs, "a.toml", "b.nhb", nullptr, &omitted);
+    CHECK(omitted);
+    CHECK_FALSE(ws.contains("private.nhe"));
+    const auto text = ws.read("nodehammer.toml");
+    REQUIRE(text);
+    CHECK_FALSE(asString(text->span()).contains("private.nhe"));
+    const auto manifest = parseProjectManifest(text->span());
+    REQUIRE(manifest);
+    CHECK(manifest->world_scale == 0.1f);
+    CHECK(manifest->event_source.empty());
+}
+
 TEST_CASE("buildArchiveWorkingSet captures the whole working set for complete backends",
           "[viewer][archive_export]") {
     // An unbound archive is exhaustively listable, so every entry — including a

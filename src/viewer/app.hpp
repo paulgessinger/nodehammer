@@ -79,7 +79,7 @@ class App {
 
     /// Picker callbacks for transient overlays. Consume the bytes synchronously
     /// and ignore responses for requests superseded while a read was pending.
-    std::uint32_t beginPublishedEvents();
+    std::uint32_t beginBrowserEvents(bool published);
     void onEventIndex(std::uint32_t request, std::shared_ptr<const BrowserRecording> recording,
                       std::string_view key, std::optional<std::size_t> ordinal);
     void onPublishedEvent(std::uint32_t request, std::span<const std::byte> bytes,

@@ -236,6 +236,24 @@ if(NODEHAMMER_WITH_VIEWER AND NOT EMSCRIPTEN)
     nh_add_viewer_usage_test(outline_xray NH0901
                              viewer open --event-outline-xray --event-file no-such-events.json)
     nh_add_viewer_usage_test(unknown_event_key NH0900 viewer open --event-demo --event-key absent)
+    # Reject corrupt archives before treating them as ordinary detector-only
+    # projects, and check malformed bundled defaults before starting graphics.
+    set(event_project_dir "${CMAKE_CURRENT_BINARY_DIR}/startup-project")
+    file(MAKE_DIRECTORY "${event_project_dir}")
+    file(WRITE "${event_project_dir}/corrupt.nhproj" "not a zip")
+    file(WRITE "${event_project_dir}/nodehammer.toml"
+        "[project]\nconfig='a.toml'\ngeometry='b.nhb'\n[events]\nsource='example.nhe'\ninitial_index=-1\n")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E tar cf invalid.nhproj --format=zip nodehammer.toml
+                    WORKING_DIRECTORY "${event_project_dir}" COMMAND_ERROR_IS_FATAL ANY)
+    nh_add_viewer_usage_test(corrupt_event_project NH1100
+        viewer "${event_project_dir}/corrupt.nhproj" open --event-index 1)
+    nh_add_viewer_usage_test(invalid_event_project NH1413
+        viewer "${event_project_dir}/invalid.nhproj" shot -o shot.png)
+    nh_add_viewer_usage_test(invalid_event_project_selector NH1413
+        viewer "${event_project_dir}/invalid.nhproj" open --event-key example)
+    foreach(case corrupt_event_project invalid_event_project invalid_event_project_selector)
+        set_tests_properties(cli_viewer_${case}_reports cli_viewer_${case}_fails PROPERTIES TIMEOUT 15)
+    endforeach()
     # A worker error must reach the CLI before the platform opens a window.
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/startup-event.json" [=[{"one":{}}]=])
     nh_add_viewer_usage_test(unknown_event_index "No matching event ordinal" viewer open

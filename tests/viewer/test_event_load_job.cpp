@@ -85,6 +85,31 @@ TEST_CASE("Native event loading opens an indexed path and prepares only the sele
     CHECK(recovered->data.source.key() == "demo/1");
 }
 
+TEST_CASE("Native archive events keep their provenance and selected ordinal across seeks") {
+    const TempFile file;
+    file.record();
+    EventLoadJob job;
+    job.start({.request = 1,
+               .input = ByteBuffer{detail::file_io::readFile(file.path)},
+               .options = {.world_scale = 0.1f},
+               .index = 1,
+               .project_key = "events/run.nhe"});
+    auto loaded = settle(job);
+    REQUIRE(loaded);
+    REQUIRE_FALSE(loaded->error);
+    CHECK(loaded->data.source.key() == "demo/2");
+    CHECK(loaded->data.world_scale == 0.1f);
+    CHECK(loaded->source.project_key == "events/run.nhe");
+    CHECK_FALSE(loaded->source.published);
+    CHECK_FALSE(loaded->source.live);
+    job.start({.request = 2, .input = std::move(loaded->source), .index = 0});
+    auto sought = settle(job);
+    REQUIRE(sought);
+    REQUIRE_FALSE(sought->error);
+    CHECK(sought->data.source.key() == "demo/1");
+    CHECK(sought->source.project_key == "events/run.nhe");
+}
+
 TEST_CASE("Native seeks run off-thread and retain only the newest waiting request") {
     const TempFile file;
     file.record();

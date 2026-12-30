@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -12,6 +13,11 @@
 namespace nodehammer::viewer {
 
 class ProjectFs;
+
+/// Only inherit units from the folder manifest that names this exact detector.
+/// Packing loose files never opts a recording into the archive.
+std::optional<float> folderDetectorScale(const ProjectFs &fs, std::string_view config_key,
+                                         std::string_view geometry_key, bool *events_omitted);
 
 /// Collect a project's archivable content into a fresh in-memory `ZipWorkingSet`
 /// (strategy doc §5.3, step 7). The content set depends on the backend:
@@ -26,12 +32,14 @@ class ProjectFs;
 ///   unbounded, uncurated directory tree, so we follow the same include walk the
 ///   `BuildSession` uses instead.
 ///
-/// `config_key` / `geometry_key` are the current build's root keys (ignored for
-/// complete backends). Keys that don't resolve `Ready` are appended to `skipped`
-/// when it is non-null. The result serializes to a `.zip` via `serialize()`.
+/// `config_key` / `geometry_key` are the current build's root keys.
+/// Keys that don't resolve `Ready` are appended to `skipped`
+/// when it is non-null. A folder contributes its detector scale but no implicit
+/// recording. Report an omitted default via `events_omitted`.
 ZipWorkingSet buildArchiveWorkingSet(const ProjectFs &fs, std::string_view config_key,
                                      std::string_view geometry_key,
-                                     std::vector<std::string> *skipped = nullptr);
+                                     std::vector<std::string> *skipped = nullptr,
+                                     bool *events_omitted = nullptr);
 
 /// Save a flat loose-file bag, including incomplete projects. Preserve every
 /// dropped file. If both roots are selected, update the manifest or report

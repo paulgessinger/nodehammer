@@ -51,6 +51,7 @@
 #include <viewer/png_export.hpp>
 #include <viewer/project_change.hpp>
 #include <viewer/project_manifest.hpp>
+#include <viewer/project_recording.hpp>
 #include <viewer/render_quality.hpp>
 
 #include <ir/render.hpp>
@@ -92,6 +93,7 @@
 #include <print>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -207,6 +209,7 @@ struct App::Impl {
     std::shared_ptr<const ir::render::Scene> cut_scene;
     std::unique_ptr<ProjectFs> project_;
     std::uint64_t initial_generation_{0};
+    std::uint64_t settings_generation_{0};
     struct PendingChange {
         ProjectChange action;
         std::unique_ptr<ProjectFs> replacement;
@@ -252,9 +255,13 @@ struct App::Impl {
     std::string picker_format{"auto"};
     std::optional<double> picker_energy_scale;
     std::string undecided_json;
+    std::string requested_project_key;
+    std::optional<float> project_world_scale{cfg.published_world_scale};
+    std::optional<std::uint32_t> project_event_request;
     std::shared_ptr<const BrowserRecording> pending_recording;
     std::size_t pending_ordinal{};
     bool browser_file_pending{};
+    bool reading_publication{};
     bool initialized{};
 #ifndef __EMSCRIPTEN__
     EventLoadJob event_load;
@@ -263,6 +270,7 @@ struct App::Impl {
     void cancelEventRead() {
         pending_recording.reset();
         browser_file_pending = false;
+        reading_publication = false;
 #ifndef __EMSCRIPTEN__
         event_load.cancel();
 #endif
@@ -294,6 +302,7 @@ struct App::Impl {
         const auto request =
             events.source.browser == source ? requestEvents(ordinal) : requestEvents();
         pending_recording = std::move(source);
+        reading_publication = pending_recording->published;
         pending_ordinal = ordinal;
         pending_recording->fetch(request, std::span{pending_recording->index}.subspan(ordinal));
     }
@@ -542,8 +551,12 @@ struct App::Impl {
     }
 
     void onInit();
+    float configuredEventScale() const {
+        return cfg.event_world_scale_explicit ? cfg.event_world_scale
+                                              : project_world_scale.value_or(cfg.event_world_scale);
+    }
     float eventScale() const {
-        return events.current.source.valid() ? events.current.world_scale : cfg.event_world_scale;
+        return events.current.source.valid() ? events.current.world_scale : configuredEventScale();
     }
     EventDisplayOptions eventOptions(float scale) const {
         return {.world_scale = scale,
@@ -555,7 +568,10 @@ struct App::Impl {
     }
     void openEvents(std::uint32_t request, EventSource source, std::size_t index = 0);
     void readEvents(std::uint32_t request, std::string_view json, std::string_view format,
-                    std::optional<double> scale);
+                    std::optional<double> scale, std::string project_key = {});
+    void projectSettingsChanged();
+    void projectMemberChanged(std::string_view key, std::string_view destination = {});
+    void openProjectEvent(const ArchiveProjectFs &archive, const ProjectManifest &manifest);
     void eventInstalled();
     void selectEvent(std::size_t index, float scale);
     void frameEvent();
@@ -564,6 +580,8 @@ struct App::Impl {
     void prepareEventGeometry();
     void outlineError(const std::string &message);
     void clearEvents(bool detach = true);
+    void expireFile();
+    void clearEventDisplay();
     void eventError(const std::string &message);
     ViewerContent content() const {
         return {.has_detector = static_cast<bool>(scene),
@@ -1130,10 +1148,11 @@ void App::Impl::outlineError(const std::string &message) {
 float App::Impl::effectiveEventScale(const EventScene &event, const EventSource &source) const {
     // The catalog match is local to this event, even within a recording.
     const auto &sceneSource = build_controller_.sourceScene();
-    if (scene_uploaded && sceneSource && !source.detector && !cfg.event_world_scale_explicit) {
+    if (scene_uploaded && sceneSource && !source.detector && !cfg.event_world_scale_explicit &&
+        !project_world_scale) {
         return eventDetectorScale(event, *sceneSource).value_or(cfg.event_world_scale);
     }
-    return cfg.event_world_scale;
+    return configuredEventScale();
 }
 
 void App::Impl::prepareEventGeometry() {
@@ -1218,16 +1237,28 @@ void App::Impl::frameEvent() {
 void App::Impl::clearEvents(bool detach) {
     cancelEventRead();
     undecided_json.clear();
-    resetOutlines();
-    event_renderer.clear();
-    scene_click_armed = false;
     if (detach) {
         event_session.clear();
     } else {
         event_session.clearView();
     }
+    clearEventDisplay();
+}
+
+void App::Impl::expireFile() {
+    if (events.loading_index) {
+        cancelEventRead();
+    }
+    event_session.expireFile();
+    clearEventDisplay();
+}
+
+void App::Impl::clearEventDisplay() {
+    resetOutlines();
+    event_renderer.clear();
+    scene_click_armed = false;
     if (cfg.connection) {
-        cfg.connection->setEventOptions(eventOptions(cfg.event_world_scale));
+        cfg.connection->setEventOptions(eventOptions(configuredEventScale()));
     }
     events.dark_background = !quality.background_override;
     ++scene_revision_;
@@ -1252,7 +1283,7 @@ void App::Impl::eventError(const std::string &message) {
 void App::Impl::openEvents(std::uint32_t request, EventSource source, std::size_t index) {
     try {
         if (event_session.open(request, std::move(source), index,
-                               eventOptions(cfg.event_world_scale), [this](const auto &data) {
+                               eventOptions(configuredEventScale()), [this](const auto &data) {
                                    if (initialized) {
                                        event_renderer.upload(data);
                                    }
@@ -1274,7 +1305,7 @@ void App::Impl::openEvents(std::uint32_t request, EventSource source, std::size_
 }
 
 void App::Impl::readEvents(std::uint32_t request, std::string_view json, std::string_view format,
-                           std::optional<double> scale) {
+                           std::optional<double> scale, std::string project_key) {
     if (!event_session.current(request)) {
         if (event_session.attached()) {
             notifications.info("Stop the live event before opening a file.");
@@ -1282,16 +1313,23 @@ void App::Impl::readEvents(std::uint32_t request, std::string_view json, std::st
         return;
     }
     browser_file_pending = false;
+    requested_project_key = project_key;
+    if (!project_key.empty()) {
+        project_event_request = request;
+    }
     last_activity_time = stm_now();
 #ifndef __EMSCRIPTEN__
     event_load.start({.request = request,
                       .input = std::string{json},
-                      .options = eventOptions(cfg.event_world_scale),
+                      .options = eventOptions(configuredEventScale()),
                       .format = std::string{format},
-                      .energy_scale = scale});
+                      .energy_scale = scale,
+                      .project_key = std::move(project_key)});
 #else
     try {
-        openEvents(request, loadEvents(json, format, scale));
+        auto source = loadEvents(json, format, scale);
+        source.project_key = std::move(project_key);
+        openEvents(request, std::move(source));
     } catch (const Error &error) {
         if (error.code() == codes::kFatalEventFormatUnknown && format == "auto") {
             undecided_json = json;
@@ -3145,6 +3183,9 @@ void App::Impl::addProjectPath(const std::filesystem::path &path) {
     auto decision = project_->planAddPath(path);
     if (decision.kind == Accept) {
         project_->addPath(path);
+        if (path.filename().string() == kProjectManifestKey) {
+            projectSettingsChanged();
+        }
         build_controller_.clearError();
         return;
     }
@@ -3154,7 +3195,11 @@ void App::Impl::addProjectPath(const std::filesystem::path &path) {
             if (project_ == nullptr) {
                 return;
             }
+            const auto generation = project_->generation();
             project_->addPath(path);
+            if (project_->generation() != generation) {
+                projectMemberChanged(path.filename().string());
+            }
             build_controller_.clearError();
         });
     } else {
@@ -3206,6 +3251,9 @@ void App::Impl::addProjectBytes(const std::string &filename, std::span<const std
     auto decision = project_->planAddBytes(filename, bytes);
     if (decision.kind == Accept) {
         project_->addBytes(filename, bytes);
+        if (filename == kProjectManifestKey) {
+            projectSettingsChanged();
+        }
         build_controller_.clearError();
         return;
     }
@@ -3217,8 +3265,12 @@ void App::Impl::addProjectBytes(const std::string &filename, std::span<const std
                 if (project_ == nullptr) {
                     return;
                 }
+                const auto generation = project_->generation();
                 project_->addBytes(filename,
                                    std::span<const std::byte>{bytes.data(), bytes.size()});
+                if (project_->generation() != generation) {
+                    projectMemberChanged(filename);
+                }
                 build_controller_.clearError();
             });
     } else {
@@ -3240,7 +3292,13 @@ void App::Impl::removeProjectKey(const std::string &key) {
         if (project_ == nullptr) {
             return;
         }
-        project_->removeKey(key);
+        try {
+            project_->removeKey(key);
+        } catch (const std::exception &error) {
+            notifications.error(error.what());
+            return;
+        }
+        projectMemberChanged(key);
         // A removed build root can't build; clear the selection so we fall back
         // to manifest/extension recognition rather than erroring on a missing
         // file. (Persisted web root keys re-derive from these on the next save.)
@@ -3284,7 +3342,13 @@ void App::Impl::moveProjectKey(const std::string &from_key, const std::string &d
         if (project_ == nullptr) {
             return;
         }
-        project_->moveKey(from_key, to_key);
+        try {
+            project_->moveKey(from_key, to_key);
+        } catch (const std::exception &error) {
+            notifications.error(error.what());
+            return;
+        }
+        projectMemberChanged(from_key, to_key);
         // A moved file keeps its identity: re-point any build-root selection so
         // the same file stays selected at its new key.
         if (build_controller_.rootConfigKey() == from_key) {
@@ -3402,7 +3466,10 @@ void App::Impl::finishProjectChange() {
 }
 
 void App::Impl::closeProject() {
+    archive_fetch_pending = false;
     scene_uploaded = false;
+    cfg.published_world_scale.reset();
+    project_world_scale.reset();
     clearEvents();
     resetGeometry();
     scene_renderer.clearScene();
@@ -3460,7 +3527,128 @@ void App::Impl::installProject(std::unique_ptr<ProjectFs> proj, bool locked) {
     applyProjectManifest();
 }
 
+void App::Impl::projectMemberChanged(std::string_view key, std::string_view destination) {
+    if (key == kProjectManifestKey || destination == kProjectManifestKey) {
+        projectSettingsChanged();
+    }
+    const auto affected = [&](std::string_view member) {
+        return !member.empty() && (member == key || member == destination);
+    };
+    if (project_event_request && event_session.current(*project_event_request) &&
+        affected(requested_project_key)) {
+        // A late result still holds the old immutable member and its old name.
+        requestEvents();
+        undecided_json.clear();
+    }
+    if (!event_session.attached() && affected(events.source.project_key)) {
+        if (!destination.empty() && events.source.project_key == key) {
+            if (events.loading_index) {
+                requestEvents();
+            }
+            events.source.project_key = destination;
+        } else {
+            expireFile();
+        }
+    }
+}
+
+void App::Impl::projectSettingsChanged() {
+    settings_generation_ = project_ ? project_->generation() : 0;
+    const auto previous = project_world_scale;
+    const auto *archive = dynamic_cast<const ArchiveProjectFs *>(project_.get());
+    project_world_scale = cfg.published_world_scale;
+    if (!project_world_scale && archive) {
+        project_world_scale = archive->manifest().world_scale;
+    } else if (!archive && project_) {
+        const auto file = project_->resolve(kProjectManifestKey);
+        if (file.status == ResolveStatus::Ready) {
+            const auto manifest = parseProjectManifest(file.file.bytes.span());
+            if (manifest) {
+                project_world_scale = manifest->world_scale;
+            }
+        }
+    }
+    if (previous == project_world_scale && !archive) {
+        return;
+    }
+    if (initialized && events.current.source.valid()) {
+        prepareEventGeometry();
+        ++scene_revision_;
+    } else if (cfg.connection) {
+        cfg.connection->setEventOptions(eventOptions(configuredEventScale()));
+    }
+}
+
+void App::Impl::openProjectEvent(const ArchiveProjectFs &archive, const ProjectManifest &manifest) {
+    // A sidecar recording can arrive before OR after the archive, or fail.
+    // Its selector belongs to that source alone. Honor a pending private
+    // picker, an explicit native launch file and live producers as well.
+    if (manifest.event_source.empty() || cfg.live_events || event_session.attached() ||
+        events.current.source.valid() || browser_file_pending || pending_recording ||
+        !undecided_json.empty() ||
+        (cfg.published_events && archive.provenance() == ArchiveProjectFs::Provenance::Remote)) {
+        return;
+    }
+#ifndef __EMSCRIPTEN__
+    if (event_load.pending()) {
+        return;
+    }
+#endif
+    try {
+        auto member = archive.eventMember(manifest.event_source);
+        const auto request = requestEvents();
+        project_event_request = request;
+        requested_project_key = manifest.event_source;
+#ifndef __EMSCRIPTEN__
+        // CLI selectors are launch-only. Never transfer one to the next project.
+        const auto key = initialized ? std::string{} : cfg.event_key;
+        auto index = initialized ? std::optional<std::size_t>{} : cfg.event_index;
+        if (key.empty() && !index) {
+            index = manifest.initial_index;
+        }
+        event_load.start({.request = request,
+                          .input = std::move(member),
+                          .options = eventOptions(configuredEventScale()),
+                          .index = index,
+                          .key = key,
+                          .project_key = manifest.event_source});
+        ui_state.show_events = ui_state.focus_events = true;
+#else
+        EventSource source;
+        source.project_key = manifest.event_source;
+        source.recording = std::make_shared<EventRecording>(projectRecording(std::move(member)));
+        const auto index = source.find({}, manifest.initial_index);
+        openEvents(request, std::move(source), index);
+#endif
+    } catch (const std::exception &error) {
+        if (!initialized && (!cfg.event_key.empty() || cfg.event_index ||
+                             startup_screenshot_pending || bench_pending_)) {
+            throw Error(codes::kFatalEventRecording, error.what(), manifest.event_source);
+        }
+        notifications.error(std::format("Cannot open project event: {}", error.what()));
+    }
+}
+
 void App::Impl::applyProjectManifest() {
+    // The first remote archive and its independent event fetch can land in
+    // either order. Opening a local project ends ownership of both.
+    const auto *installed = dynamic_cast<const ArchiveProjectFs *>(project_.get());
+    const bool remote =
+        installed && installed->provenance() == ArchiveProjectFs::Provenance::Remote;
+    if (!remote) {
+        cfg.published_world_scale.reset();
+    }
+    if ((!remote && reading_publication) ||
+        (project_event_request && event_session.current(*project_event_request))) {
+        requestEvents();
+        undecided_json.clear();
+    }
+    if (!event_session.attached() &&
+        (!events.source.project_key.empty() || (!remote && events.source.published))) {
+        expireFile();
+    }
+    project_event_request.reset();
+    projectSettingsChanged();
     // Discard the previous archive's background even if the new one has no manifest.
     quality.background_override = startup_overrides.background;
     events.dark_background = !quality.background_override;
@@ -3478,6 +3666,12 @@ void App::Impl::applyProjectManifest() {
     const auto sp = r.file.bytes.span();
     if (auto m = parseProjectManifest(sp)) {
         build_controller_.setRootKeys(m->config_key, m->geometry_key);
+        if (const auto *archive = dynamic_cast<const ArchiveProjectFs *>(project_.get())) {
+            if (!m->event_error.empty()) {
+                notifications.warning(m->event_error);
+            }
+            openProjectEvent(*archive, *m);
+        }
     }
     // Archive [view] is the archive layer of the steer cascade. URL/sidecar
     // startup overrides already landed on `cfg` at construction, so apply the
@@ -3540,6 +3734,10 @@ void App::Impl::openArchiveFromBytes(std::span<const std::byte> bytes) {
 }
 
 void App::Impl::openArchiveRemote(std::span<const std::byte> bytes, bool locked) {
+    // A local replacement can win while the initial detector is downloading.
+    if (!archive_fetch_pending) {
+        return;
+    }
     platform::webStartupStatus("Opening project");
     std::unique_ptr<ProjectFs> proj;
     try {
@@ -3791,9 +3989,11 @@ void App::Impl::createArchiveFromScene() try {
 
     std::vector<std::string> skipped;
     bool roots_omitted = false;
+    bool events_omitted = false;
     auto ws = project_->name() == "bag"
                   ? buildLooseArchive(*project_, config_key, geometry_key, &roots_omitted)
-                  : buildArchiveWorkingSet(*project_, config_key, geometry_key, &skipped);
+                  : buildArchiveWorkingSet(*project_, config_key, geometry_key, &skipped,
+                                           &events_omitted);
 
     // The scene can be non-null while the build roots are empty (e.g. after
     // setProject()/setScene() before roots are re-established): the closure walk
@@ -3814,11 +4014,16 @@ void App::Impl::createArchiveFromScene() try {
 #endif
     project_ = std::move(archive);
     project_->setLogSink(&notifications);
+    projectSettingsChanged();
     active_modals.clear();
     build_controller_.setRootKeys(config_key, geometry_key);
 
     if (roots_omitted) {
         notifications.warning(kRootsOmittedWarning);
+    }
+    if (events_omitted) {
+        notifications.warning("The folder's default recording was not copied. Include an event "
+                              "explicitly to open it with this archive.");
     }
     if (!skipped.empty()) {
         notifications.warning("Archive bundle: " + std::to_string(skipped.size()) +
@@ -4025,6 +4230,18 @@ void App::Impl::onFrame() {
         project_.get(),
         BuildController::AngleCut{cfg.boolean_cut, cfg.angle_cut_start_deg, cfg.angle_cut_end_deg},
         cut_uploaded);
+
+    // The build controller pumps filesystem watches. A manifest edit can
+    // change event units without changing any tessellation input.
+    if (project_ && !project_->listingIsComplete() &&
+        project_->generation() != settings_generation_) {
+        const std::string manifest[]{std::string{kProjectManifestKey}};
+        if (project_->inputsChangedSince(settings_generation_, manifest)) {
+            projectSettingsChanged();
+        } else {
+            settings_generation_ = project_->generation();
+        }
+    }
 
     // Web application mode: debounce-flush the working set to IndexedDB so edits
     // survive a reload. No-op on native and in web viewer mode.
@@ -4416,7 +4633,7 @@ void App::Impl::onFrame() {
             if (format.empty()) {
                 undecided_json = {};
             } else if (!undecided_json.empty()) {
-                readEvents(requestEvents(), undecided_json, format, scale);
+                readEvents(requestEvents(), undecided_json, format, scale, requested_project_key);
             }
         };
     }
@@ -4435,7 +4652,8 @@ void App::Impl::onFrame() {
             }
             auto bytes = resolved.file.bytes.span();
             readEvents(requestEvents(),
-                       {reinterpret_cast<const char *>(bytes.data()), bytes.size()}, format, scale);
+                       {reinterpret_cast<const char *>(bytes.data()), bytes.size()}, format, scale,
+                       std::string{key});
         } catch (const std::exception &error) {
             notifications.error(error.what());
         }
@@ -4669,7 +4887,7 @@ void App::startEventFile(std::optional<double> energy_scale) {
     app.ui_state.show_events = app.ui_state.focus_events = true;
     app.event_load.start({.request = request,
                           .input = std::filesystem::path{app.cfg.event_file},
-                          .options = app.eventOptions(app.cfg.event_world_scale),
+                          .options = app.eventOptions(app.configuredEventScale()),
                           .index = app.cfg.event_index,
                           .format = app.cfg.event_format,
                           .energy_scale = energy_scale,
@@ -4681,9 +4899,10 @@ void App::onEventPath(const std::filesystem::path &path) {
         impl_->notifications.info("Stop the live event before opening a file.");
         return;
     }
+    impl_->requested_project_key.clear();
     impl_->event_load.start({.request = impl_->requestEvents(),
                              .input = path,
-                             .options = impl_->eventOptions(impl_->cfg.event_world_scale),
+                             .options = impl_->eventOptions(impl_->configuredEventScale()),
                              .format = impl_->picker_format,
                              .energy_scale = impl_->picker_energy_scale});
 }
@@ -4706,14 +4925,16 @@ void App::onEventFileError(std::uint32_t request_id, std::string message) {
         impl_->events.loading_index.reset();
         impl_->pending_recording.reset();
         impl_->browser_file_pending = false;
+        impl_->reading_publication = false;
         impl_->stopCycling();
         impl_->notifications.error(message);
     }
 }
 
-std::uint32_t App::beginPublishedEvents() {
+std::uint32_t App::beginBrowserEvents(bool published) {
     const auto request = impl_->requestEvents();
     impl_->browser_file_pending = true;
+    impl_->reading_publication = published;
     return request;
 }
 
@@ -4735,6 +4956,7 @@ void App::onPublishedEvent(std::uint32_t request, std::span<const std::byte> byt
         return;
     }
     app.browser_file_pending = false;
+    app.reading_publication = false;
     EventSource source;
     if (indexed) {
         app.events.loading_index.reset();
@@ -4776,7 +4998,7 @@ void App::setEvents(EventSource source) {
     auto &session = impl_->event_session;
     // The GPU starts in onInit(), after the initial event has been prepared.
     session.open(session.request(), std::move(source), index,
-                 impl_->eventOptions(cfg.event_world_scale), [](const auto &) {});
+                 impl_->eventOptions(impl_->configuredEventScale()), [](const auto &) {});
     impl_->ui_state.show_events = impl_->ui_state.focus_events = true;
 }
 
@@ -4852,7 +5074,9 @@ void App::openArchiveRemote(std::span<const std::byte> bytes, bool locked) {
 }
 
 void App::onArchiveFetchError(int status) {
-    impl_->reportArchiveError(std::format("Failed to fetch viewer project (HTTP {})", status));
+    if (impl_->archive_fetch_pending) {
+        impl_->reportArchiveError(std::format("Failed to fetch viewer project (HTTP {})", status));
+    }
 }
 
 void App::publishPackage() { impl_->publishPackage(); }
@@ -4948,15 +5172,26 @@ App &App::Handle::operator*() const noexcept { return *slot(); }
 
 int App::run() {
 #ifndef __EMSCRIPTEN__
-    // Only --event-file can be pending before the window opens. Report CLI
-    // errors here because the macOS event loop never returns to its caller.
+    // Report explicit CLI errors here because the macOS event loop never
+    // returns to its caller. A broken optional example leaves the detector usable.
     if (auto result = impl_->event_load.wait()) {
         if (result->error) {
-            std::rethrow_exception(result->error);
+            try {
+                std::rethrow_exception(result->error);
+            } catch (const std::exception &error) {
+                if (result->request != impl_->project_event_request ||
+                    !impl_->cfg.event_key.empty() || impl_->cfg.event_index ||
+                    impl_->startup_screenshot_pending || impl_->bench_pending_) {
+                    throw;
+                }
+                impl_->notifications.error(
+                    std::format("Cannot open project event: {}", error.what()));
+            }
+        } else {
+            impl_->event_session.open(
+                result->request, std::move(result->source), result->index, result->options,
+                [](const auto &) {}, std::move(result->data));
         }
-        impl_->event_session.open(
-            result->request, std::move(result->source), result->index, result->options,
-            [](const auto &) {}, std::move(result->data));
     }
 #endif
     sapp_desc desc{};

@@ -41,6 +41,9 @@ class EventSession {
     void rebuild(const EventDisplayOptions &options, const Upload &upload);
     void clear();
     void clearView();
+    /// The displayed file expired with its project. Retire a seek on that file,
+    /// but leave the request for a newer, independent overlay intact.
+    void expireFile();
 
     /// Commands carry the exact step handle across decode, upload and presentation.
     /// No run number or event key is assumed to be unique.

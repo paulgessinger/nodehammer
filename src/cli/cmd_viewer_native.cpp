@@ -134,9 +134,8 @@ WindowOptions addWindowOptions(CLI::App &sub,
         ->check(CLI::IsMember(eventFormats))
         ->capture_default_str()
         ->needs(win.eventFileOpt);
-    sub.add_option("--event-index", cfg->event_index, "Zero-based event ordinal")
-        ->needs(win.eventFileOpt);
-    sub.add_option("--event-key", cfg->event_key, "Select an event by key (default: first)");
+    sub.add_option("--event-index", cfg->event_index, "Zero-based event ordinal");
+    sub.add_option("--event-key", cfg->event_key, "Select an event by key");
     win.eventEnergyScaleOpt = sub.add_option("--event-energy-scale", cfg->event_energy_scale,
                                              "GeV per Phoenix energy unit (use 0.001 for MeV)")
                                   ->capture_default_str()
@@ -385,9 +384,12 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
 
             cfg->event_world_scale_explicit = win.eventWorldScaleOpt->count() > 0;
             const bool hasEvents = *win.eventFileOpt || cfg->event_demo;
-            if (!hasEvents && !cfg->event_key.empty()) {
-                throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
-                                        "--event-key requires --event-file or --event-demo"};
+            const bool archivePath = isArchivePath(projectPath);
+            const bool selectExample = !hasEvents && (!cfg->event_key.empty() || cfg->event_index);
+            if (selectExample && (!archivePath || eventPort->count())) {
+                throw nodehammer::Error{
+                    nodehammer::codes::kFatalCliUsage,
+                    "Selecting an event requires --event-file, --event-demo or a project example"};
             }
             if (*win.eventEnergyScaleOpt && cfg->event_format != "auto" &&
                 !std::ranges::any_of(nodehammer::eventReadFormats(), [&](const auto &format) {
@@ -421,7 +423,7 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
                 throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
                                         "Detector captures require both --input and --config"};
             }
-            if (mode != NativeMode::Open && inputPath.empty() && !hasEvents) {
+            if (mode != NativeMode::Open && inputPath.empty() && !hasEvents && !archivePath) {
                 throw nodehammer::Error{
                     nodehammer::codes::kFatalCliUsage,
                     std::format("`viewer {}` needs --input, --event-file or --event-demo",
@@ -472,7 +474,10 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
                 application->requestScreenshot(outPath, *screenshot);
             } else if (mode == NativeMode::Bench) {
                 const std::string eventLabel = cfg->event_demo ? "event-demo" : cfg->event_file;
-                application->requestBench(outPath, inputPath.empty() ? eventLabel : inputPath,
+                application->requestBench(outPath,
+                                          !inputPath.empty() ? inputPath
+                                          : hasEvents        ? eventLabel
+                                                             : projectPath,
                                           *benchScale);
             }
 
@@ -490,12 +495,37 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
                                             projectPath};
                 }
                 if (std::filesystem::is_directory(path_abs)) {
+                    if (selectExample ||
+                        (mode != NativeMode::Open && inputPath.empty() && !hasEvents)) {
+                        throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
+                                                "Expected a detector archive", projectPath};
+                    }
                     application->setProject(
                         std::make_unique<nodehammer::viewer::WatchedFilesystemProjectFs>(
                             std::make_unique<nodehammer::viewer::FilesystemProjectFs>(path_abs)));
                 } else if (isArchivePath(path_abs)) {
-                    application->setProject(
-                        std::make_unique<nodehammer::viewer::ArchiveProjectFs>(path_abs));
+                    auto archive = std::make_unique<nodehammer::viewer::ArchiveProjectFs>(path_abs);
+                    if (archive->status() == nodehammer::viewer::ProjectFsStatus::Error) {
+                        throw nodehammer::Error{nodehammer::codes::kFatalProjectPack,
+                                                "Cannot read detector archive", projectPath};
+                    }
+                    const auto manifest = archive->manifest();
+                    if ((selectExample || (!hasEvents && mode != NativeMode::Open)) &&
+                        !manifest.event_error.empty()) {
+                        throw nodehammer::Error{nodehammer::codes::kFatalEventRecording,
+                                                manifest.event_error, projectPath};
+                    }
+                    if (selectExample && manifest.event_source.empty()) {
+                        throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
+                                                "Project has no default recording", projectPath};
+                    }
+                    if (mode != NativeMode::Open && inputPath.empty() && !hasEvents &&
+                        manifest.geometry_key.empty()) {
+                        throw nodehammer::Error{nodehammer::codes::kFatalCliUsage,
+                                                "Detector capture needs project entry keys",
+                                                projectPath};
+                    }
+                    application->setProject(std::move(archive));
                 } else {
                     throw nodehammer::Error{
                         nodehammer::codes::kFatalCliUsage,
