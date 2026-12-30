@@ -1,3 +1,5 @@
+#include <viewer/event_drop.hpp>
+#include <viewer/event_file.hpp>
 #include <viewer/event_render_data.hpp>
 #include <viewer/event_source.hpp>
 
@@ -7,11 +9,75 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <cstdint>
+#include <memory>
 #include <span>
+#include <vector>
 
 using namespace nodehammer;
 using namespace nodehammer::viewer;
 using Catch::Approx;
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("A native mixed drop opens one project before its recording choices", "[event]") {
+    std::vector<std::filesystem::path> paths{"one.nhe", "two.json", "DETECTOR.NHPROJ", "three.xml"};
+    REQUIRE(orderProjectDrop(paths));
+    CHECK(paths == std::vector<std::filesystem::path>{"DETECTOR.NHPROJ", "one.nhe", "two.json",
+                                                      "three.xml"});
+    CHECK(isProjectArchive(paths.front().string()));
+    paths.push_back("other.nhproj");
+    CHECK_FALSE(orderProjectDrop(paths));
+    paths = {"scene.toml", "detector.nhb", "run.nhe"};
+    CHECK(orderProjectDrop(paths));
+    CHECK(paths.front() == "scene.toml");
+}
+#endif
+
+TEST_CASE("Opening an archive in the same drop keeps the recording decision private", "[event]") {
+    EventDrops files;
+    int opened{};
+    std::vector<std::uint32_t> additions;
+    const auto add = [&](std::uint32_t project) { additions.push_back(project); };
+    files.offer({"run.nhe", [&]() { ++opened; }, add});
+    files.offer({"example.xml", [&]() { ++opened; }, add});
+    REQUIRE(files.name() == "run.nhe");
+    // The picker delivered an archive while the prompt for the old project
+    // was on screen. A stale Add cannot target either project.
+    files.addToProject(1, 2);
+    CHECK(additions.empty());
+    CHECK(opened == 0);
+    REQUIRE_FALSE(files.empty());
+    REQUIRE(files.name() == "run.nhe");
+    files.openPrivately();
+    CHECK(opened == 1);
+    CHECK(additions.empty());
+    REQUIRE(files.name() == "example.xml");
+    files.addToProject(2, 2);
+    CHECK(additions == std::vector<std::uint32_t>{2});
+    CHECK(files.empty());
+}
+
+TEST_CASE("Cancelling an event drop releases the pending file without reading it", "[event]") {
+    EventDrops files;
+    auto file = std::make_shared<int>(0);
+    auto held = std::weak_ptr{file};
+    files.offer({"run.nhe", [file]() { FAIL("opened " << *file); },
+                 [file](std::uint32_t) { FAIL("added " << *file); }});
+    file.reset();
+    CHECK_FALSE(held.expired());
+    files.cancel();
+    CHECK(held.expired());
+    CHECK(files.empty());
+}
+
+TEST_CASE("Event drops include ambiguous inputs before a project can retain them", "[event]") {
+    for (const auto &filename : {"run.nhe", "a/EXAMPLE.NHE", "data.Json", "collision.XML"}) {
+        CHECK(possibleEventFile(filename));
+    }
+    for (const auto &filename : {"", "a.nhe.bak", "events.nhproj", "run.json/data.nhb", "toml"}) {
+        CHECK_FALSE(possibleEventFile(filename));
+    }
+}
 
 TEST_CASE("Event source detects EDM4hep envelopes before Phoenix group names") {
     const auto source = loadEvents(R"({

@@ -1611,3 +1611,56 @@ test('geometry worker releases its heap before falling back on result allocation
     assert.ok(module.__nhWorker.fatal);
     assert.match(module.__nhWorker.error, /out of memory/);
 });
+
+test('picker and drop decisions defer reading event files and keep private NHE indexed', async () => {
+    const calls = [];
+    const heap = new Uint8Array(64);
+    const listeners = {};
+    const Module = {
+        HEAPU8: heap, _malloc: () => 8, _free() {},
+        ccall(name, type, types, args) {
+            calls.push([name, ...args]);
+            if (name === 'nh_viewer_offer_event_file') return args[0].endsWith('.nhe');
+            if (name === 'nh_events_begin') return 42;
+        },
+        openEventFile(file, request) { calls.push(['indexed', file.name, request]); },
+    };
+    const context = { Module, Uint8Array, setTimeout,
+        window: { addEventListener(type, callback) { listeners[type] = callback; } } };
+    const bridge = (name, params = '') => {
+        const body = platform.match(new RegExp(
+            'EM_JS\\(\\w+, nh_viewer_' + name + ',[^{]+\\{([\\s\\S]*?)\\n\\}\\);'))[1];
+        return vm.runInNewContext('(function(' + params + '){' + body + '})', context);
+    };
+    bridge('install_event_files')();
+    const drop = bridge('offer_drop', 'index');
+    const read = bridge('read_choice', 'token,project');
+    const release = bridge('release_choice', 'token');
+    const file = { name: 'private.nhe', size: 3, async arrayBuffer() {
+        calls.push(['full read']);
+        return new Uint8Array([1, 2, 3]).buffer;
+    } };
+    listeners.drop({ dataTransfer: { files: [file, { name: 'geometry.nhb' }] } });
+    assert.equal(drop(0), 1);
+    assert.equal(drop(1), 0);
+    assert.equal(Module.__nhPendingFiles.size, 1);
+    const token = calls[0][2];
+    assert.deepEqual(calls, [
+        ['nh_viewer_offer_event_file', 'private.nhe', token],
+        ['nh_viewer_offer_event_file', 'geometry.nhb', token + 1],
+    ]);
+    calls.length = 0;
+    read(token, 0);
+    release(token);
+    assert.deepEqual(calls, [['nh_events_begin', 0], ['indexed', 'private.nhe', 42]]);
+    assert.equal(Module.__nhPendingFiles.size, 0);
+    calls.length = 0;
+    assert.ok(Module.__nhOfferEventFile(file));
+    const approved = calls.pop()[2];
+    read(approved, 7);
+    release(approved);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [['full read'], ['nh_viewer_add_event_file', 7, 'private.nhe', 8, 3]]);
+    assert.deepEqual([...heap.slice(8, 11)], [1, 2, 3]);
+    assert.equal(Module.__nhPendingFiles.size, 0);
+});

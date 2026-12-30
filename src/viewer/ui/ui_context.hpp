@@ -26,6 +26,7 @@ class SceneRenderer;
 struct Camera;
 struct IblSettings;
 struct EventView;
+struct ProjectManifest;
 struct CaloStyle;
 class EventStep;
 class DetectorTree;
@@ -85,6 +86,9 @@ struct UiActions {
     std::function<void(GeometryAction, std::size_t)> geometry_action;
     std::function<void(std::uint64_t)> reveal_placement;
     std::function<void()> demo_events, clear_events, frame_event;
+    std::function<void()> include_event;
+    std::function<void(std::string_view)> set_default_events;
+    std::function<void(std::optional<float>)> set_project_scale;
     std::function<void()> cancel_event_load;
     std::function<void()> next_step, stop_step;
     std::function<void(bool)> pause_events, play_collision, auto_collision;
@@ -209,6 +213,8 @@ struct ViewerUiContext {
     bool hdr_supported{false};
     IblSettings *ibl_settings{nullptr};
     EventView *events{nullptr};
+    const ProjectManifest *archive_manifest{};
+    std::optional<float> published_world_scale{};
     const std::optional<EventOutlines> *outlines{};
     PickMode *pick_mode{};
     std::shared_ptr<const EventStep> event_step;

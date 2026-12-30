@@ -3,6 +3,7 @@
 #include <detail/file_io.hpp>
 #include <viewer/app.hpp>
 #include <viewer/archive_project_fs.hpp>
+#include <viewer/event_file.hpp>
 #include <viewer/filesystem_project_fs.hpp>
 #include <viewer/native_bag_project_fs.hpp>
 #include <viewer/platform.hpp>
@@ -15,8 +16,6 @@
 #include <sago/platform_folders.h>
 #include <sokol_app.h>
 
-#include <algorithm>
-#include <cctype>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -27,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace nodehammer::viewer::platform {
 namespace {
@@ -35,12 +35,14 @@ std::filesystem::path persistentTextPath(const std::string &key) {
     return std::filesystem::path{sago::getConfigHome()} / "nodehammer" / key;
 }
 
-/// Case-insensitive ".nhproj" extension check for archive-drop detection.
-bool isProjectArchivePath(const std::filesystem::path &p) {
-    auto ext = p.extension().string();
-    std::ranges::transform(ext, ext.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return ext == ".nhproj";
+void addPickedFiles(App &app, std::span<std::filesystem::path> files) {
+    if (!orderProjectDrop(files)) {
+        app.onEventPickerError("Open one project archive at a time.");
+        return;
+    }
+    for (const auto &file : files) {
+        app.addProjectPath(file);
+    }
 }
 
 } // namespace
@@ -93,7 +95,7 @@ void NativePickerState::runFilePickerModal(App &app) {
     NFD::Guard nfd;
     NFD::UniquePathSet picked;
     nfdu8filteritem_t filters[] = {
-        {"Nodehammer scene", "toml,lua,nhb,zst,gltf,glb,gdml,root,fb,json,xml"},
+        {"Nodehammer scene", "nhproj,toml,lua,nhb,zst,gltf,glb,gdml,root,fb,json,xml,nhe"},
     };
     if (NFD::OpenDialogMultiple(picked, filters, 1) != NFD_OKAY) {
         return;
@@ -103,12 +105,14 @@ void NativePickerState::runFilePickerModal(App &app) {
     }
     nfdpathsetsize_t count = 0;
     NFD::PathSet::Count(picked, count);
+    std::vector<std::filesystem::path> files;
     for (nfdpathsetsize_t i = 0; i < count; ++i) {
         NFD::UniquePathSetPathU8 path;
         if (NFD::PathSet::GetPath(picked, i, path) == NFD_OKAY) {
-            app.addProjectPath(std::filesystem::path{path.get()});
+            files.emplace_back(path.get());
         }
     }
+    addPickedFiles(app, files);
 }
 
 void NativePickerState::runEventPickerModal(App &app) {
@@ -161,7 +165,7 @@ void NativePickerState::runSaveArchivePickerModal(App &app) try {
     }
     const std::string_view selected{picked.get()};
     std::filesystem::path path{std::u8string(selected.begin(), selected.end())};
-    if (!isProjectArchivePath(path)) {
+    if (!isProjectArchive(path.filename().string())) {
         path += ".nhproj";
         // The picker only confirmed overwriting the literal selection.
         if (std::filesystem::exists(path)) {
@@ -216,6 +220,7 @@ void dispatchNativeDroppedFiles(App &app) {
     // fresh FilesystemProjectFs and ignores any sibling files in the
     // same gesture. Mixing folder + file drops is ambiguous (overlay /
     // union semantics) and a Stage 4+ concern.
+    std::vector<std::filesystem::path> files;
     for (int i = 0; i < n; ++i) {
         std::filesystem::path p{sapp_get_dropped_file_path(i)};
         std::error_code ec;
@@ -224,20 +229,9 @@ void dispatchNativeDroppedFiles(App &app) {
                 std::make_unique<FilesystemProjectFs>(std::move(p))));
             return;
         }
+        files.push_back(std::move(p));
     }
-    // A single dropped .nhproj replaces the project with a live archive mode. Only
-    // the sole-file case is unambiguous; a .nhproj mixed with other files falls
-    // through to flat ingestion below.
-    if (n == 1) {
-        std::filesystem::path p{sapp_get_dropped_file_path(0)};
-        if (isProjectArchivePath(p)) {
-            app.setProject(std::make_unique<ArchiveProjectFs>(std::move(p)));
-            return;
-        }
-    }
-    for (int i = 0; i < n; ++i) {
-        app.addProjectPath(std::filesystem::path{sapp_get_dropped_file_path(i)});
-    }
+    addPickedFiles(app, files);
 }
 
 std::optional<std::string> loadNativePersistentText(const std::string &key) {

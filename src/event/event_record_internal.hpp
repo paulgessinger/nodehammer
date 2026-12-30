@@ -4,6 +4,9 @@
 
 namespace nodehammer::detail {
 
+/// A complete, independently seekable recording for an archive member.
+[[nodiscard]] std::vector<std::byte> encodeEventExample(const EventScene &scene);
+
 /// Check the two halves of an indexed read on either side of the worker boundary.
 void verifyEventRange(std::span<const std::byte> record, std::uint64_t length,
                       std::uint32_t checksum);

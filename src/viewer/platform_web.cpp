@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <viewer/app.hpp>
 #include <viewer/archive_project_fs.hpp>
+#include <viewer/event_file.hpp>
 #include <viewer/event_source.hpp>
 #include <viewer/platform.hpp>
 #include <viewer/project_fs.hpp>
@@ -290,6 +291,79 @@ EM_JS(void, nh_viewer_publish_fetch_runtime, (const char *files, int schema), {
 // clang-format on
 
 // clang-format off
+// Keep a browser File alive while ImGui asks what to do. In particular, avoid
+// copying a whole NHE recording to Wasm merely to offer indexed private replay.
+EM_JS(void, nh_viewer_install_event_files, (), {
+    var files = new Map();
+    var next = 0;
+    Module['__nhPendingFiles'] = files;
+    Module['__nhOfferEventFile'] = function(file) {
+        var token = ++next;
+        files.set(token, file);
+        if (Module['ccall']('nh_viewer_offer_event_file', 'number',
+                            ['string', 'number'], [file.name, token])) {
+            return true;
+        }
+        files.delete(token);
+        return false;
+    };
+    // Sokol dispatches the drop synchronously. Its public async file API only
+    // offers full-file reads, so retain the original File during dispatch.
+    window.addEventListener('drop', function(event) {
+        if (!event.dataTransfer) { return; }
+        var dropped = Array.from(event.dataTransfer.files);
+        Module['__nhDroppedFiles'] = dropped;
+        setTimeout(function() {
+            if (Module['__nhDroppedFiles'] === dropped) { Module['__nhDroppedFiles'] = null; }
+        }, 0);
+    }, true);
+    Module['__nhReadEventFile'] = async function(file, project) {
+        var request = 0;
+        if (!project) {
+            request = Module['ccall']('nh_events_begin', 'number', ['number'], [0]);
+            if (file.name.toLowerCase().endsWith('.nhe') && Module['openEventFile']) {
+                Module['openEventFile'](file, request);
+                return;
+            }
+        }
+        var bytes, ptr = 0;
+        try {
+            // Avoid truncating a large file size at the wasm32 allocation boundary.
+            if (file.size > 0x7fffffff) { throw new RangeError(); }
+            bytes = new Uint8Array(await file.arrayBuffer());
+            ptr = Module['_malloc'](bytes.length || 1);
+            if (ptr) { Module['HEAPU8'].set(bytes, ptr); }
+        } catch (error) {
+            if (ptr) { Module['_free'](ptr); }
+            ptr = 0;
+        }
+        try {
+            if (project) {
+                Module['ccall']('nh_viewer_add_event_file', null,
+                    ['number', 'string', 'number', 'number'],
+                    [project, file.name, ptr, ptr ? bytes.length : 0]);
+            } else {
+                Module['_nh_viewer_event_file'](request, ptr, ptr ? bytes.length : 0);
+            }
+        } finally {
+            if (ptr) { Module['_free'](ptr); }
+        }
+    };
+});
+
+EM_JS(int, nh_viewer_offer_drop, (int index), {
+    var files = Module['__nhDroppedFiles'];
+    return files && files[index] && Module['__nhOfferEventFile'](files[index]) ? 1 : 0;
+});
+
+EM_JS(void, nh_viewer_read_choice, (uint32_t token, uint32_t project), {
+    Module['__nhReadEventFile'](Module['__nhPendingFiles'].get(token), project);
+});
+
+EM_JS(void, nh_viewer_release_choice, (uint32_t token), {
+    Module['__nhPendingFiles'].delete(token);
+});
+
 EM_JS(void, nh_viewer_install_window_observers, (uintptr_t handle), {
     if (Module['__nhWindowObserversInstalled']) {
         return;
@@ -445,11 +519,13 @@ EM_JS(void, nh_viewer_open_file_picker, (), {
     var input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
-    input.accept = '.nhproj,.toml,.lua,.nhb,.zst,.gltf,.glb,.gdml,.root,.fb,.json,.xml';
+    input.accept = '.nhproj,.toml,.lua,.nhb,.zst,.gltf,.glb,.gdml,.root,.fb,.json,.xml,.nhe';
     input.style.display = 'none';
     input.addEventListener(
         'change', async function(ev) {
-            var files = Array.from(ev.target.files);
+            var files = Array.from(ev.target.files).filter(function(file) {
+                return !Module['__nhOfferEventFile'](file);
+            });
             document.body.removeChild(input);
             if (files.length === 0) {
                 return;
@@ -502,31 +578,7 @@ EM_JS(void, nh_viewer_open_event_picker, (), {
         if (!file) {
             return;
         }
-        var request_id = Module['ccall']('nh_events_begin', 'number', ['number'], [0]);
-        if (file.name.toLowerCase().endsWith('.nhe') && Module['openEventFile']) {
-            Module['openEventFile'](file,request_id);
-            return;
-        }
-        var bytes;
-        try {
-            // Avoid truncating a large file size at the wasm32 allocation boundary.
-            if (file.size > 0x7fffffff) {
-                throw new RangeError();
-            }
-            bytes = new Uint8Array(await file.arrayBuffer());
-        } catch (e) {
-            Module['_nh_viewer_event_file'](request_id, 0, 0);
-            return;
-        }
-        var ptr = Module['_malloc'](bytes.length || 1);
-        try {
-            if (ptr) {
-                Module['HEAPU8'].set(bytes, ptr);
-            }
-            Module['_nh_viewer_event_file'](request_id, ptr, bytes.length);
-        } finally {
-            Module['_free'](ptr);
-        }
+        Module['__nhReadEventFile'](file, 0);
     });
     document.body.appendChild(input);
     input.click();
@@ -637,6 +689,7 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
     impl_->window_request = request;
     impl_->window_state.drag_hover.supported = request.track_drag_hover;
     impl_->window_state.supports_pinch_gesture = request.track_platform_gestures;
+    nh_viewer_install_event_files();
     nh_viewer_install_window_observers(reinterpret_cast<std::uintptr_t>(impl_.get()));
 #if defined(SOKOL_WGPU)
     // Observe the device sokol created, independently of its frame loop.
@@ -673,6 +726,9 @@ void Platform::dispatchDroppedFiles() {
     // are plain C function pointers and outlive any per-gesture
     // context, so we don't try to thread `impl_->app` through them.
     for (int i = 0; i < n; ++i) {
+        if (nh_viewer_offer_drop(i)) {
+            continue;
+        }
         const auto size = sapp_html5_get_dropped_file_size(i);
         auto ctx = std::make_unique<WebDropCtx>();
         ctx->filename = sapp_get_dropped_file_path(i);
@@ -789,6 +845,33 @@ void pushWebPinch(Platform::Impl *impl, int type, float scale_delta, float x, fl
 } // namespace nodehammer::viewer::platform
 
 extern "C" {
+
+EMSCRIPTEN_KEEPALIVE
+int nh_viewer_offer_event_file(const char *filename, std::uint32_t token) {
+    using namespace nodehammer::viewer;
+    auto *app = App::instance();
+    if (!app || !filename || !possibleEventFile(filename)) {
+        return 0;
+    }
+    // Cancellation and project replacement also release the pinned File.
+    struct Choice {
+        std::uint32_t id;
+        ~Choice() { nh_viewer_release_choice(id); }
+    };
+    auto file = std::make_shared<Choice>(token);
+    app->offerEventFile(
+        filename, [file]() { nh_viewer_read_choice(file->id, 0); },
+        [file](std::uint32_t project) { nh_viewer_read_choice(file->id, project); });
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void nh_viewer_add_event_file(std::uint32_t project, const char *filename, const std::uint8_t *data,
+                              std::size_t size) {
+    if (auto *app = nodehammer::viewer::App::instance()) {
+        app->addApprovedEventFile(project, filename, std::as_bytes(std::span{data, size}));
+    }
+}
 
 EMSCRIPTEN_KEEPALIVE
 void *nh_viewer_begin_upload_batch() { return reinterpret_cast<void *>(std::uintptr_t{1}); }

@@ -1,73 +1,77 @@
 # Opening, saving and sharing events
 
-**Proposal.** A physicist should be able to open a detector, inspect a private
-run, then send a colleague either one reproducible example or a link into a
-large recording. Opening the private run should leave the detector project
-unchanged.
+Start with **File > Open archive…** and choose a detector project. The same
+`.nhproj` works in the native and web applications. What you do next determines
+which data travels with it.
 
-## What works today
+| Goal | Action | What a colleague receives |
+| --- | --- | --- |
+| Inspect a run privately | **View > Events > Open events…** or connect a producer | The project stays unchanged. |
+| Share one collision | **Include current event in project…**, then save or download | A portable `.nhproj` that opens on that event offline. |
+| Publish a run | `nodehammer project publish` with a recording and starting event | A static site with a separate recording and shareable event links. |
 
-- **View > Events > Open events…** adds a local overlay in the native and web
-  viewers, including on a locked detector. **Unload** clears it. Adding files
-  through the **Project** panel or a regular drop can put their bytes in the
-  project. A project event file can be opened from its context menu.
-- The [archive manifest](../src/viewer/project_manifest.hpp) names the detector
-  config and geometry. The viewer also reads `[view]`, detector units and
-  an optional opening event from the project.
-- [CLI staging](../src/web/stage.cpp) can put an indexed NHE recording or
-  a JSON map up to 64 MiB beside the archive and identify it in
-  `nh_manifest.json`. [Browser publishing](../src/viewer/app.cpp) packages
-  the working archive and runtime. Its sidecar carries only the archive
-  and lock settings. Republishing a site this way drops its external
-  recording, starting event and scale. Private overlays also stay local.
+## Inspect privately
 
-These commands show the same second event locally, in a browser and in a
-static site. The detector in this example uses centimetres, so one mm of
-event data spans 0.1 detector units. Without an explicit scale or an exact
-[catalog match](event-catalog.md#matching-a-detector), the viewer assumes
-millimetres. For events alone, omit both the detector and the scale.
+Open a local recording in **Events**. This works even on a locked detector.
+The source label tells you where the displayed event came from. **Local**
+and **Live** are session inputs. **Project** names a member of the archive.
+**Published** refers to a recording supplied by the site.
+
+When dropping a file that could contain events, choose **Open events** to
+inspect it privately. **Add file to project** puts the **entire file** in
+the project, including every event, even if you only look at one. JSON and
+XML can also hold ordinary project data, so the viewer asks about those too.
+You can drop one detector archive together with a recording. The viewer
+opens the detector and asks how to handle the recording.
+
+Use **Unload** to clear the display for this session. Reopening the project
+loads its saved default again. For a [live producer](event-viewer.md#step-through-a-running-job),
+stop the live session before switching to a file. Playing a collision or
+including it in a project leaves the producer waiting for your next step.
+
+## Send one example
+
+1. Open the detector and select an event. For a native folder or loose scene,
+   choose **File > Create archive from scene** first. On the web, you can
+   also drop the config and geometry into an empty project and select them
+   in **Project**. The first event edit saves those selections in the manifest.
+2. In **Project > Event settings…**, choose the detector units. **Auto** uses
+   an exact [catalog match](event-catalog.md#matching-a-detector) when available
+   and otherwise assumes millimetres. The **Events** panel's mm/cm controls
+   override the units for the session.
+3. In **Events**, choose **Include current event in project…** and confirm.
+   The viewer captures the complete event, including hidden collections,
+   associations and metadata. Filters and animation progress do not trim it.
+4. Choose **File > Save archive** or **Save archive as…** on native, or
+   **Download archive…** on web. Check the listed files before sharing.
+
+A new example becomes the opening event. Previous examples stay in the
+archive. Use **Clear default** in project event settings to stop loading the
+example automatically. To delete its bytes, remove the file in **Project**.
+You can also right-click an existing indexed NHE member and choose **Set as
+default event source**.
+
+The archive contains the included event's own metadata. The viewer does
+not add a private file path, live endpoint, credentials or producer session
+ID to the project settings. Check the event contents before sharing data
+from a private run. Anyone with the archive can read **every** member.
+
+## Publish a run
+
+Use the CLI to publish a separate recording and starting event. The web
+application's **Publish package** command downloads the working project and
+runtime only. When republishing an existing site, use the CLI to include
+the external recording and deployment settings again.
+
+These commands open the same second event in a native window, serve it
+locally and publish it to a directory. The detector uses centimetres, so
+one millimetre of event data spans 0.1 detector units.
 
 ```sh
 nodehammer viewer detector.nhproj open --event-file run.nhe --event-index 1 --event-world-scale 0.1
 nodehammer viewer detector.nhproj serve --event-file run.nhe --event-index 1 --event-world-scale 0.1
 nodehammer project publish detector.nhproj --event-file run.nhe --event-index 1 --event-world-scale 0.1 -o site/
 ```
-
-## Proposed user workflow
-
-| Intent | Action | What a colleague gets |
-| --- | --- | --- |
-| Inspect privately | **Open events…** or connect a live producer | Saving or sharing the project adds no event data. |
-| Send one example | **Include current event in project**, then save or download | One portable `.nhproj` that opens on the example offline. |
-| Share a run | **Publish** and explicitly select a recording and starting event | The site loads the detector once and seeks into a separate recording. |
-
-Show the active source in **Events** as **Local**, **Project**, **Published**
-or **Live**. If a drop could be event data, offer **Open events** and
-**Add file to project** before copying the bytes. **Unload** lasts for the
-session. Reopening restores the saved default. Removing that default and
-deleting the file are separate edits. Before saving or publishing, show
-which event files will travel, including any ordinary project files.
-Replacing a default must never silently discard the old file.
-
-The [viewer project strategy](viewer-project-strategy.md) defines two web
-modes. Native currently has no mode switch. The native **Open publication**
-action below would add one.
-
-| Mode | Native | Web |
-| --- | --- | --- |
-| Application | Open an editable archive or a watched project folder. Save archives to their path or save a copy. | Open a local archive. Recover via IndexedDB and download a copy. |
-| Viewer | Proposed **Open publication** reads a local publication directory through its sidecar. | Open the site URL. Reload from the publication, leaving application recovery alone. |
-
-A watched folder rejects file drops. Allow private overlays there, and
-require an editable archive for **Include current event in project**.
-Pack the folder into an archive first.
-
-A locked publication permits navigation and private overlays. For persistent
-edits, open a copy in Application mode. Today's web viewer also accepts
-`?lock=0` for edits in place without IndexedDB recovery. Anyone who
-can download the archive can read every member, including a bundled example
-hidden by another source. Downloading only the archive leaves a separate
-recording behind. Offer the whole publication for offline replay.
 
 ## Project and publication settings
 
@@ -88,7 +92,8 @@ initial_index = 0
 
 When packing a folder, `nodehammer project pack` keeps the detector scale
 if the config and geometry blob match the entries in the root manifest.
-The folder's recording stays private. Use `--event-file` to publish a separate run.
+The folder's recording stays private. Use **Include current event in project…**
+to add an example or `--event-file` when publishing a separate run.
 
 Use `nodehammer project info detector.nhproj` to check the saved settings
 and files. The native viewer accepts `--event-index` or a unique

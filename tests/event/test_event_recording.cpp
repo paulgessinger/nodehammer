@@ -1,5 +1,6 @@
 #include "detail/file_io.hpp"
 #include "event/event_crc.hpp"
+#include "event/event_record_internal.hpp"
 #include <nodehammer/event_builder.hpp>
 #include <nodehammer/event_recording.hpp>
 
@@ -64,6 +65,27 @@ template <class F> void rejectsRecording(F action) {
 }
 
 } // namespace
+
+TEST_CASE("A bundled example is a complete single-event NHE recording", "[event][nhe]") {
+    EventBuilder builder{"sample", {.runNumber = "04", .eventNumber = "17"}};
+    builder.setDetectorRevision("tracker/A");
+    const auto hit = builder.hits("hits").add({.position = Vec3{1., 2., 3.}});
+    builder.tracks("tracks").add().addHit(hit);
+    builder.hits("hidden").add({.element = DetectorElementKey{"strips", 7}});
+    const auto scene = builder.finish();
+    Source source{detail::encodeEventExample(scene)};
+    const EventRecording recording(source.data.size(), std::ref(source));
+    REQUIRE(recording.index().size() == 1);
+    CHECK(recording.index().front().key == "sample");
+    CHECK(recording.index().front().runNumber == "04");
+    CHECK(recording.index().front().eventNumber == "17");
+    CHECK(encodeEventRecord(recording.read(0), false) == encodeEventRecord(scene, false));
+    const Files files;
+    EventRecordingWriter writer(files.input);
+    writer.append(scene);
+    writer.finish();
+    CHECK(readFile(files.input) == source.data);
+}
 
 TEST_CASE("NHE recording flushes each append and retains exact bytes and repeated keys",
           "[event][nhe]") {

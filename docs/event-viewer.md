@@ -316,7 +316,7 @@ collections with the same kind and name.
 ## Open or publish a recording
 
 Opening a private overlay through **Events** leaves your detector archive
-unchanged. For the proposed offline example and publication workflow, see
+unchanged. To include one event or publish a run, see
 [Opening, saving and sharing events](project-event-workflow.md).
 
 [Pack JSON or JiveXML files](events-cli.md), or take an indexed recording from
@@ -381,9 +381,10 @@ Serve `.nhe` with byte ranges and no extra HTTP compression. A server that
 ignores ranges can serve whole recordings up to 64 MiB. Keep recording
 URLs immutable. See the [manifest and range requirements](event-display-design.md#5-static-hosting-and-wasm).
 
-For exact [catalog matches](event-catalog.md), the viewer uses the
-detector's units automatically. Use `--event-world-scale 0.1` for a cm
-detector when there is no catalog. A manual scale takes precedence.
+Choose the detector units in **Project > Event settings…**. **Auto** uses
+the units from an exact [catalog match](event-catalog.md) and otherwise
+assumes millimetres. A session override takes precedence. For example,
+use `--event-world-scale 0.1` for a detector in centimetres.
 World-space hits can still draw without a matching catalog.
 
 ## Step through a running job

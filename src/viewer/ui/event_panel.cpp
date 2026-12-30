@@ -4,6 +4,7 @@
 #include <viewer/event_outlines.hpp>
 #include <viewer/event_source.hpp>
 #include <viewer/event_step.hpp>
+#include <viewer/project_manifest.hpp>
 
 #include <glm/gtc/type_ptr.hpp>
 #include <imgui.h>
@@ -98,6 +99,50 @@ bool renderLiveControls(const ViewerUiContext &ctx, const UiActions &actions) {
         }
     }
     return true;
+}
+
+void renderEventOrigin(const ViewerUiContext &ctx, const UiActions &actions) {
+    const auto &source = ctx.events->source;
+    const bool included = ctx.archive_manifest && !source.project_key.empty() &&
+                          source.project_key == ctx.archive_manifest->event_source &&
+                          ctx.events->index == ctx.archive_manifest->initial_index;
+    ImGui::PushTextWrapPos();
+    if (source.live) {
+        ImGui::TextDisabled("Live  ·  Session only");
+    } else if (source.published) {
+        ImGui::TextDisabled("Published  ·  Separate recording");
+    } else if (!source.project_key.empty()) {
+        ImGui::TextDisabled("Project  ·  %s%s", source.project_key.c_str(),
+                            included ? " (opening event)" : "");
+    } else {
+        ImGui::TextDisabled("Local  ·  Session only");
+    }
+    ImGui::PopTextWrapPos();
+    const char *reason = nullptr;
+    if (included && source.size() == 1) {
+        reason = "Already included as the project's opening event.";
+    } else if (ctx.viewer_locked) {
+        reason = "Download the archive and open it in the application to edit a copy.";
+    } else if (!actions.include_event) {
+        if (ctx.can_create_archive) {
+            reason = "Choose File > Create archive from scene first.";
+        } else if (ctx.is_archive_mode) {
+            reason = "Select the config and geometry in Project. Check nodehammer.toml if present.";
+        } else {
+            reason = "Open a detector archive or build a scene and create an archive first.";
+        }
+    }
+    constexpr auto label = "Include current event in project…";
+    const auto width = ImGui::CalcTextSize(label).x + 2.f * ImGui::GetStyle().FramePadding.x;
+    ImGui::BeginDisabled(reason != nullptr);
+    if (ImGui::Button(width <= ImGui::GetContentRegionAvail().x ? label : "Include event…")) {
+        actions.include_event();
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s",
+                          reason ? reason : "Save a complete copy as the project's opening event.");
+    }
 }
 
 void renderCollisionControls(const ViewerUiContext &ctx, const UiActions &actions, bool live) {
@@ -679,6 +724,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
     } else {
         eventSelector(view, view.current.world_scale, actions);
     }
+    renderEventOrigin(ctx, actions);
     if (ImGui::Button("Frame event")) {
         actions.frame_event();
     }
@@ -697,6 +743,7 @@ void renderEventPanel(bool *open, const ViewerUiContext &ctx, const UiActions &a
         actions.event_style_changed();
     }
     ImGui::TextDisabled("Detector units");
+    ImGui::SetItemTooltip("Session override. Save detector units in Project > Event settings.");
     ImGui::SameLine();
     const float scale = view.current.world_scale;
     if (ImGui::RadioButton("mm", scale == 1.f) && scale != 1.f) {

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -118,6 +119,13 @@ class App {
     /// (see `openArchiveFromBytes`) rather than added as a file.
     void addProjectPath(const std::filesystem::path &path);
     void addProjectBytes(const std::string &filename, std::span<const std::byte> bytes);
+
+    /// Hold the path or browser File until the user decides. Only the explicit
+    /// project choice may send the whole file to project storage.
+    void offerEventFile(std::string_view filename, std::function<void()> open_private,
+                        std::function<void(std::uint32_t)> add);
+    void addApprovedEventFile(std::uint32_t project_id, std::string_view filename,
+                              std::span<const std::byte> bytes);
 
     /// Open `.nhproj` bytes as a live project (unbound `ArchiveProjectFs`,
     /// provenance `Local`). Used by the web open-archive picker / drop and any
