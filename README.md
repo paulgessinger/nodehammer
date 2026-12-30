@@ -121,6 +121,10 @@ config, geometry, and materials for a scene, plus an optional root
 `nodehammer.toml` that makes it self-describing. The same archive opens
 natively, in the browser, and behind a published link.
 
+[Include a single event](docs/project-event-workflow.md) for offline replay,
+or publish an entire run alongside the detector. Opening events privately
+leaves the project unchanged.
+
 | Term | Meaning |
 |---|---|
 | **Working set** | the live, editable in-memory project (`ZipWorkingSet`) — what the viewer edits |

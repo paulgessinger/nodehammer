@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "detail/file_io.hpp"
+#include "event/event_record_internal.hpp"
 #include <filesystem>
 #include <random>
 #include <stdexcept>
@@ -18,6 +19,28 @@ EventSource hits() {
 constexpr auto upload = [](const EventRenderData &) {};
 
 } // namespace
+
+TEST_CASE("Including a live example retains hidden data without releasing the producer",
+          "[event]") {
+    EventSession session;
+    auto step = std::make_shared<EventStep>("private-job", 1);
+    REQUIRE(session.begin(step));
+    REQUIRE(session.show({step, hits()}, {}, upload));
+    session.presented();
+    auto &view = session.view;
+    REQUIRE(view.source.live);
+    view.current.layers.at(0).visible = false;
+    const auto snapshot = view.current.source;
+    const auto nhe = nodehammer::detail::encodeEventExample(snapshot);
+    CHECK(step->status() == StepStatus::Presented);
+    CHECK(session.attached());
+    const auto source = loadEvents({reinterpret_cast<const char *>(nhe.data()), nhe.size()}, "nhe");
+    REQUIRE(source.recording);
+    REQUIRE(source.size() == 1);
+    CHECK_FALSE(source.live);
+    CHECK(encodeEventRecord(source.read(0), false) == encodeEventRecord(snapshot, false));
+    CHECK(prepareEvent(source.read(0), {}).instance_count > 0);
+}
 
 TEST_CASE("Event session ignores late reads after a seek, newer request or unload") {
     EventSession session;

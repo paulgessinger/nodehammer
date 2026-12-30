@@ -276,11 +276,62 @@ std::vector<EventScene> EventRecording::readRange(std::size_t first, std::size_t
     return scenes;
 }
 
-struct EventRecordingWriter::Impl {
-    std::ofstream out;
-    Buffer index{std::byte{'N'}, std::byte{'H'}, std::byte{'I'}, std::byte{'1'}};
+namespace {
+
+struct RecordingIndex {
+    Buffer entries{std::byte{'N'}, std::byte{'H'}, std::byte{'I'}, std::byte{'1'}};
     std::uint64_t offset{};
     std::uint32_t count{};
+    void append(const EventScene &scene, Bytes bytes) {
+        if (count >= maxEntries) {
+            fail("Cannot append to NHE recording");
+        }
+        Buffer entry;
+        put(entry, offset);
+        put(entry, static_cast<std::uint64_t>(bytes.size()));
+        put(entry, detail::eventCrc32(bytes));
+        if (scene.key().empty()) {
+            fail("Missing NHE event key");
+        }
+        putText(entry, scene.key());
+        putText(entry, scene.runNumber());
+        putText(entry, scene.eventNumber());
+        if (entry.size() > maxEventIndexSize - entries.size()) {
+            fail("NHE index too large");
+        }
+        entries.insert(entries.end(), entry.begin(), entry.end());
+        offset += bytes.size();
+        ++count;
+    }
+    Buffer footer() const {
+        Buffer footer;
+        for (char c : std::string_view{"NHT1"}) {
+            footer.push_back(static_cast<std::byte>(c));
+        }
+        put(footer, std::uint32_t{0});
+        put(footer, offset);
+        put(footer, static_cast<std::uint64_t>(entries.size()));
+        put(footer, count);
+        put(footer, detail::eventCrc32(entries));
+        return footer;
+    }
+};
+
+} // namespace
+
+std::vector<std::byte> detail::encodeEventExample(const EventScene &scene) {
+    auto bytes = encodeEventRecord(scene);
+    RecordingIndex index;
+    index.append(scene, bytes);
+    const auto footer = index.footer();
+    bytes.insert(bytes.end(), index.entries.begin(), index.entries.end());
+    bytes.insert(bytes.end(), footer.begin(), footer.end());
+    return bytes;
+}
+
+struct EventRecordingWriter::Impl {
+    std::ofstream out;
+    RecordingIndex index;
     bool compress;
     bool closed{};
     Impl(const std::filesystem::path &path, bool compressed)
@@ -296,29 +347,14 @@ struct EventRecordingWriter::Impl {
         }
     }
     void append(const EventScene &scene, Bytes bytes) {
-        if (closed || !out || count >= maxEntries) {
+        if (closed || !out) {
             fail("Cannot append to NHE recording");
         }
-        Buffer entry;
-        put(entry, offset);
-        put(entry, static_cast<std::uint64_t>(bytes.size()));
-        put(entry, detail::eventCrc32(bytes));
-        if (scene.key().empty()) {
-            fail("Missing NHE event key");
-        }
-        putText(entry, scene.key());
-        putText(entry, scene.runNumber());
-        putText(entry, scene.eventNumber());
-        if (entry.size() > maxEventIndexSize - index.size()) {
-            fail("NHE index too large");
-        }
-        index.insert(index.end(), entry.begin(), entry.end());
+        index.append(scene, bytes);
         write(bytes);
         if (!out.flush()) {
             fail("NHE record flush failed");
         }
-        offset += bytes.size();
-        ++count;
     }
 };
 
@@ -337,17 +373,8 @@ void EventRecordingWriter::finish() {
         fail("Cannot finish NHE recording");
     }
     file.closed = true;
-    Buffer footer;
-    for (char c : std::string_view{"NHT1"}) {
-        footer.push_back(static_cast<std::byte>(c));
-    }
-    put(footer, std::uint32_t{0});
-    put(footer, file.offset);
-    put(footer, static_cast<std::uint64_t>(file.index.size()));
-    put(footer, file.count);
-    put(footer, detail::eventCrc32(file.index));
-    file.write(file.index);
-    file.write(footer);
+    file.write(file.index.entries);
+    file.write(file.index.footer());
     file.out.close();
     if (!file.out) {
         fail("Could not finalize NHE recording");

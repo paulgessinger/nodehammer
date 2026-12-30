@@ -157,6 +157,7 @@ void eventControls(const ViewerUiContext &ctx, const UiActions &actions) {
         return;
     }
     auto &view = *ctx.events;
+    renderEventOrigin(ctx, actions);
     const auto count = view.source.size();
     const bool browse = !live && count > 1;
     const float width = thirdWidth();

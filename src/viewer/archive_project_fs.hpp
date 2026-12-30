@@ -80,6 +80,7 @@ class ArchiveProjectFs final : public ProjectFs {
                             std::span<const std::string> keys) const override;
     std::span<const DirNode> list(std::string_view dir = {}) const override;
     void rescan() override;
+    std::vector<std::string> fileKeys() const;
 
     ProjectDropDecision planAddPath(const std::filesystem::path &path) const override;
     ProjectDropDecision planAddBytes(std::string_view filename,
@@ -108,8 +109,18 @@ class ArchiveProjectFs final : public ProjectFs {
     /// Event metadata is cached until the next archive mutation. No manifest
     /// means an empty result, e.g. for a new browser working set.
     ProjectManifest manifest() const;
+    /// First explicit authoring action on loose project files. Never replace
+    /// a user file that happens to share the reserved name.
+    bool canInitializeManifest(std::string_view config, std::string_view geometry) const;
+    void initializeManifest(std::string_view config, std::string_view geometry);
     /// Always resolve by exact member key (including in a restored scratch set).
     ByteBuffer eventMember(std::string_view key) const;
+    /// Require a self-describing archive; throw before committing invalid edits.
+    void setWorldScale(std::optional<float> scale);
+    /// An empty key unsets the default without removing any recording.
+    void setEventSource(std::string_view key, std::size_t index = 0);
+    /// Include a single indexed event under a new key and make it the default.
+    std::string includeEvent(std::vector<std::byte> nhe);
 
     /// The current effective state serialized to a fresh ZIP blob (originals −
     /// removals + overrides). Feeds the web "Download archive" path.
@@ -129,7 +140,6 @@ class ArchiveProjectFs final : public ProjectFs {
 #endif
 
   private:
-    void clearEventSource();
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

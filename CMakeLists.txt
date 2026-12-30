@@ -333,6 +333,7 @@ set(NH_CORE_SOURCES
 # fails naming the symbol.
 set(NH_APP_SOURCES
     src/viewer/app_state.cpp
+    src/viewer/publication.cpp
     src/viewer/camera.cpp
     src/viewer/touch_navigation.cpp
     src/viewer/calo_mesh.cpp

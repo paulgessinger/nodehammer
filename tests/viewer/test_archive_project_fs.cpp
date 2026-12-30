@@ -173,44 +173,77 @@ TEST_CASE("ArchiveProjectFs opens a zip and resolves entries", "[viewer][archive
     REQUIRE(fs.resolve("../escape").status == ResolveStatus::Missing);
 }
 
-TEST_CASE("A bundled recording stays readable after a project file changes",
+TEST_CASE("Project example round trip, replacement and removal keep file ownership explicit",
           "[viewer][archive_project_fs]") {
     using namespace nodehammer;
     using viewer::projectRecording;
     TempArchive ta{"examples",
-                   {{"nodehammer.toml", "[project]\nconfig='a'\ngeometry='b'\nworld_scale=0.1\n"
-                                        "[events]\nsource='run.nhe'\ninitial_index=1\n"},
+                   {{"nodehammer.toml", "[project]\nconfig='a'\ngeometry='b'\n"},
                     {"a", "detector config"},
                     {"b", "geometry"}}};
     const auto recording = ta.root / "private.nhe";
     const auto events = viewer::demoEvents();
     {
         EventRecordingWriter out{recording};
-        out.append(events.events.front());
         out.append(events.events.at(1));
         out.finish();
     }
-    ArchiveProjectFs fs{ta.zip};
     const auto bytes = detail::file_io::readFile(recording);
-    fs.addBytes("run.nhe", bytes);
-    const auto m = fs.manifest();
-    REQUIRE(m.event_source == "run.nhe");
-    CHECK(m.world_scale == 0.1f);
-    REQUIRE(m.initial_index == 1);
-    const auto held = projectRecording(fs.eventMember(m.event_source));
-    REQUIRE(held.index().size() == 2);
-    CHECK(held.read(m.initial_index).key() == events.events.at(1).key());
-    SECTION("moving and removing the member updates the selector") {
-        fs.moveKey("run.nhe", "moved.nhe");
-        CHECK(fs.manifest().event_source == "moved.nhe");
-        fs.removeKey("moved.nhe");
-    }
-    SECTION("replacement clears the selector") {
-        fs.addBytes("run.nhe", asBytes("other recording"));
-        CHECK(asString(fs.eventMember("run.nhe").span()) == "other recording");
-    }
+    ArchiveProjectFs fs{ta.zip};
+    const auto before = fs.generation();
+    CHECK_THROWS(fs.includeEvent(asBytes("invalid")));
+    CHECK_FALSE(fs.dirty());
+    CHECK_FALSE(fs.manifest().world_scale);
     CHECK(fs.manifest().event_source.empty());
+    CHECK(fs.resolve("events/example.nhe").status == ResolveStatus::Missing);
+    CHECK_THROWS(fs.setWorldScale(-1.f));
+    CHECK_FALSE(fs.dirty());
+    fs.setWorldScale(0.1f);
+    const auto key = fs.includeEvent(bytes);
+    REQUIRE(key == "events/example.nhe");
+    CHECK(fs.manifest().event_source == key);
+    CHECK(fs.generation() > before);
+    const std::array<std::string, 2> geometry{"a", "b"};
+    CHECK_FALSE(fs.inputsChangedSince(before, geometry));
+    const auto same = fs.generation();
+    CHECK(fs.includeEvent(bytes) == key);
+    CHECK(fs.generation() == same);
+    {
+        EventRecordingWriter out{recording};
+        out.append(events.events.front());
+        out.finish();
+    }
+    const auto replacement = fs.includeEvent(detail::file_io::readFile(recording));
+    REQUIRE(replacement != key);
+    REQUIRE(fs.save());
+    ArchiveProjectFs reopened{ta.zip};
+    const auto m = reopened.manifest();
+    CHECK(m.event_source == replacement);
+    CHECK(m.world_scale == 0.1f);
+    CHECK(m.initial_index == 0);
+    CHECK(reopened.resolve(key).status == ResolveStatus::Ready);
+    CHECK(reopened.resolve("private.nhe").status == ResolveStatus::Missing);
+    CHECK_THROWS(reopened.setEventSource("missing.nhe"));
+    CHECK_THROWS(reopened.setEventSource(key, 1));
+    CHECK_FALSE(reopened.dirty());
+    const auto held = projectRecording(reopened.eventMember(m.event_source));
+    CHECK(held.index().size() == 1);
+    CHECK(held.read(m.initial_index).key() == "demo/1");
+    reopened.moveKey(replacement, "moved.nhe");
+    CHECK(reopened.manifest().event_source == "moved.nhe");
+    reopened.removeKey("moved.nhe");
+    CHECK(reopened.manifest().event_source.empty());
     CHECK(held.read(0).key() == "demo/1");
+    reopened.setEventSource(key);
+    reopened.setEventSource({});
+    CHECK(reopened.manifest().event_source.empty());
+    CHECK(reopened.resolve(key).status == ResolveStatus::Ready);
+    reopened.moveKey(key, "run.nhe");
+    reopened.setEventSource("run.nhe");
+    reopened.addBytes("run.nhe", asBytes("other recording"));
+    CHECK(reopened.manifest().event_source.empty());
+    CHECK(asString(reopened.eventMember("run.nhe").span()) == "other recording");
+    CHECK(reopened.inputsChangedSince(1, geometry));
 }
 
 TEST_CASE("A restored archive resolves default events by exact key only",
@@ -408,4 +441,29 @@ TEST_CASE("ArchiveProjectFs Empty provenance falls back to basename for flat loo
     REQUIRE(opened.provenance() == ArchiveProjectFs::Provenance::Local);
     REQUIRE(opened.resolve("materials/common.toml").status == ResolveStatus::Missing);
     REQUIRE(opened.resolve("common.toml").status == ResolveStatus::Ready);
+}
+
+TEST_CASE("Loose archive roots are stamped only on explicit event authoring",
+          "[viewer][archive_project_fs]") {
+    ArchiveProjectFs scratch(ZipWorkingSet::create(), ArchiveProjectFs::Provenance::Empty);
+    scratch.addBytes("scene.toml", asBytes("a = 1"));
+    scratch.addBytes("geometry.nhb", asBytes("test"));
+    CHECK_FALSE(scratch.canInitializeManifest("scene.toml", "missing.nhb"));
+    CHECK_THROWS(scratch.initializeManifest("missing.toml", "geometry.nhb"));
+    CHECK(scratch.manifest().config_key.empty());
+    REQUIRE(scratch.canInitializeManifest("scene.toml", "geometry.nhb"));
+    scratch.initializeManifest("scene.toml", "geometry.nhb");
+    scratch.setWorldScale(0.1f);
+    scratch.initializeManifest("other.toml", "other.nhb");
+    ArchiveProjectFs reopened(ZipWorkingSet::openFromBytes(scratch.serialize()));
+    CHECK(reopened.manifest().config_key == "scene.toml");
+    CHECK(reopened.manifest().geometry_key == "geometry.nhb");
+    CHECK(reopened.manifest().world_scale == 0.1f);
+    ArchiveProjectFs collision(ZipWorkingSet::create());
+    collision.addBytes("nodehammer.toml", asBytes("user = true"));
+    collision.addBytes("scene.toml", asBytes("a = 1"));
+    collision.addBytes("geometry.nhb", asBytes("test"));
+    CHECK_FALSE(collision.canInitializeManifest("scene.toml", "geometry.nhb"));
+    CHECK_THROWS(collision.initializeManifest("scene.toml", "geometry.nhb"));
+    CHECK(asString(collision.resolve("nodehammer.toml").file.bytes.span()) == "user = true");
 }

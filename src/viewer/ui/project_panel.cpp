@@ -2,15 +2,18 @@
 #include <nodehammer/event_io.hpp>
 
 #include <viewer/project_fs.hpp>
+#include <viewer/project_manifest.hpp>
 
 #include <imgui.h>
 #include <imgui_internal.h>
 
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace nodehammer::viewer::ui {
 namespace {
@@ -67,6 +70,55 @@ const char *statusLabel(ProjectFsStatus status) {
     return "?";
 }
 
+void projectEventSettings(const ProjectManifest &manifest, std::optional<float> published_scale,
+                          const UiActions &actions) {
+    if (ImGui::Button("Event settings…")) {
+        ImGui::OpenPopup("Project event settings");
+    }
+    if (!ImGui::BeginPopup("Project event settings")) {
+        return;
+    }
+    ImGui::SeparatorText("Project detector units");
+    const auto scale = manifest.world_scale;
+    if (ImGui::RadioButton("Auto", !scale)) {
+        actions.set_project_scale(std::nullopt);
+    }
+    ImGui::SetItemTooltip("Use an exact detector catalog match, falling back to mm.");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("mm", scale == 1.f)) {
+        actions.set_project_scale(1.f);
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("cm", scale == 0.1f)) {
+        actions.set_project_scale(0.1f);
+    }
+    if (scale && *scale != 1.f && *scale != 0.1f) {
+        ImGui::TextDisabled("%.6g detector units per mm", static_cast<double>(*scale));
+    }
+    if (published_scale && published_scale != scale) {
+        ImGui::Text("Site override: %.6g detector units per mm",
+                    static_cast<double>(*published_scale));
+        if (ImGui::Button("Save site units in project")) {
+            actions.set_project_scale(published_scale);
+        }
+    }
+    ImGui::SeparatorText("Open with project");
+    if (!manifest.event_error.empty()) {
+        ImGui::TextWrapped("%s", manifest.event_error.c_str());
+    }
+    if (manifest.event_source.empty()) {
+        ImGui::TextDisabled("No default event");
+    } else {
+        ImGui::TextWrapped("%s", manifest.event_source.c_str());
+        ImGui::TextDisabled("Event index %zu", manifest.initial_index);
+        if (ImGui::Button("Clear default")) {
+            actions.set_default_events({});
+        }
+        ImGui::SetItemTooltip("Keep the file in the project.");
+    }
+    ImGui::EndPopup();
+}
+
 } // namespace
 
 void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions &actions) {
@@ -85,6 +137,9 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
     ImGui::Text("backend: %.*s   status: %s", static_cast<int>(backend_name.size()),
                 backend_name.data(), statusLabel(ctx.project->status()));
 
+    if (actions.set_project_scale && actions.set_default_events && ctx.archive_manifest) {
+        projectEventSettings(*ctx.archive_manifest, ctx.published_world_scale, actions);
+    }
     const auto root_nodes = ctx.project->list("");
     if (root_nodes.empty()) {
         ImGui::TextDisabled("(no files yet)");
@@ -100,6 +155,10 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
         progress_by_key.emplace(progress.url, &progress);
     }
 
+    // Editing the manifest or moving its default recording can invalidate
+    // every directory span in the tree. Commit after the walk.
+    std::optional<std::string> new_default;
+    std::optional<std::pair<std::string, std::string>> move;
     auto renderNodes = [&](this const auto &self, std::span<const DirNode> nodes) -> void {
         for (const auto &node : nodes) {
             ImGui::PushID(node.key.c_str());
@@ -126,8 +185,7 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
                 // items are submitted below.
                 if (actions.move_key && ImGui::BeginDragDropTarget()) {
                     if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload(kFileDragType)) {
-                        actions.move_key(std::string{static_cast<const char *>(pl->Data)},
-                                         node.key);
+                        move.emplace(static_cast<const char *>(pl->Data), node.key);
                     }
                     ImGui::EndDragDropTarget();
                 }
@@ -168,7 +226,12 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
                 flags |= ImGuiTreeNodeFlags_Selected;
             }
 
-            const char *tag = is_config ? " [config]" : is_geometry ? " [geometry]" : "";
+            const bool is_default =
+                ctx.archive_manifest && ctx.archive_manifest->event_source == node.key;
+            const char *tag = is_default    ? " [default events]"
+                              : is_config   ? " [config]"
+                              : is_geometry ? " [geometry]"
+                                            : "";
             ImGui::TreeNodeEx("##leaf", flags, "%s%s", node.name.c_str(), tag);
 
             // Drag a file onto a directory node to move it into that folder. The
@@ -198,6 +261,16 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
                 if (actions.open_events && lowerExtension(node.name) == ".nhe" &&
                     ImGui::MenuItem("Open events")) {
                     actions.open_events(node.key, "nhe", std::nullopt);
+                }
+                if (actions.set_default_events &&
+                    (is_default || lowerExtension(node.name) == ".nhe")) {
+                    if (ImGui::MenuItem(is_default ? "Remove as default"
+                                                   : "Set as default event source")) {
+                        new_default = is_default ? std::string{} : node.key;
+                    }
+                    ImGui::SetItemTooltip(is_default
+                                              ? "Keep the file in the project."
+                                              : "Open the first event when this project loads.");
                 }
                 if (actions.open_events) {
                     const auto extension = lowerExtension(node.name);
@@ -236,6 +309,11 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
         }
     };
     renderNodes(root_nodes);
+    if (new_default) {
+        actions.set_default_events(*new_default);
+    } else if (move) {
+        actions.move_key(std::move(move->first), std::move(move->second));
+    }
 
     if (ImGui::Button("Rescan") && actions.rescan_project) {
         actions.rescan_project();

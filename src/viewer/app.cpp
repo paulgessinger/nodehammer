@@ -16,6 +16,8 @@
 #include "diagnostic_codes.hpp"
 #include "event/event_record_internal.hpp"
 #include "event/event_record_validation.hpp"
+#include "event_drop.hpp"
+#include "event_file.hpp"
 #ifndef __EMSCRIPTEN__
 #include "event_load_job.hpp"
 #endif
@@ -52,6 +54,7 @@
 #include <viewer/project_change.hpp>
 #include <viewer/project_manifest.hpp>
 #include <viewer/project_recording.hpp>
+#include <viewer/publication.hpp>
 #include <viewer/render_quality.hpp>
 
 #include <ir/render.hpp>
@@ -118,8 +121,10 @@ struct RetainedModal {
     std::string cancel_label{"Cancel"};
     bool show_cancel{false};
     bool opened{false};
-    std::string save_label;
-    std::function<void()> on_save;
+    bool keep_after_first{};
+    std::string first_label;
+    std::vector<std::string> event_files;
+    std::function<void()> on_first;
     std::function<void()> on_confirm;
     std::function<void()> on_cancel;
 };
@@ -445,8 +450,11 @@ struct App::Impl {
     bool cut_uploaded{false};   ///< whether cut_scene is GPU-resident
     bool last_shown_cut{false}; ///< whether last frame drew the cut scene
 
+    // Pending event files survive replacement of the project in the same gesture.
+    EventDrops event_drops;
     std::vector<RetainedModal> active_modals;
     std::uint64_t next_modal_id{1};
+    std::uint32_t upload_target{1};
     ui::UiState ui_state;
 #ifdef __EMSCRIPTEN__
     WebTouchInput touch;
@@ -570,6 +578,7 @@ struct App::Impl {
     void readEvents(std::uint32_t request, std::string_view json, std::string_view format,
                     std::optional<double> scale, std::string project_key = {});
     void projectSettingsChanged();
+    std::string publicationUnitsNotice(const ProjectManifest &manifest) const;
     void projectMemberChanged(std::string_view key, std::string_view destination = {});
     void openProjectEvent(const ArchiveProjectFs &archive, const ProjectManifest &manifest);
     void eventInstalled();
@@ -652,6 +661,8 @@ struct App::Impl {
     void syncBrowserUrl() const;
     void addProjectPath(const std::filesystem::path &path);
     void addProjectBytes(const std::string &filename, std::span<const std::byte> bytes);
+    void includeCurrentEvent();
+    void bindEventAuthoring(ui::UiActions &actions, const ProjectManifest &manifest);
     void removeProjectKey(const std::string &key);
     void moveProjectKey(const std::string &from_key, const std::string &dest_dir_key);
     void openArchiveFromBytes(std::span<const std::byte> bytes);
@@ -691,6 +702,7 @@ struct App::Impl {
     void saveActiveArchiveTo(const std::filesystem::path &path);
     void enqueueModal(RetainedModal modal);
     void enqueueProjectDropModal(ProjectDropDecision decision, std::function<void()> on_confirm);
+    void promptEventDrop();
     void renderActiveModal();
     [[nodiscard]] std::string browserUrlStateQuery(bool include_view, bool include_camera) const;
     void tickUrlSync();
@@ -3213,25 +3225,6 @@ std::vector<std::byte> stringToBytes(std::string_view s) {
     std::memcpy(out.data(), s.data(), s.size());
     return out;
 }
-
-/// Case-insensitive check for the `.nhproj` project-archive extension.
-bool isNhprojName(std::string_view name) {
-    constexpr std::string_view ext = ".nhproj";
-    if (name.size() < ext.size()) {
-        return false;
-    }
-    const auto tail = name.substr(name.size() - ext.size());
-    for (std::size_t i = 0; i < ext.size(); ++i) {
-        char c = tail[i];
-        if (c >= 'A' && c <= 'Z') {
-            c = static_cast<char>(c - 'A' + 'a');
-        }
-        if (c != ext[i]) {
-            return false;
-        }
-    }
-    return true;
-}
 } // namespace
 
 void App::Impl::addProjectBytes(const std::string &filename, std::span<const std::byte> bytes) {
@@ -3244,7 +3237,7 @@ void App::Impl::addProjectBytes(const std::string &filename, std::span<const std
         return; // viewer mode is a locked presentation — no ingestion
     }
     // A dropped/picked `.nhproj` is a whole project, not a file to add: open it.
-    if (isNhprojName(filename)) {
+    if (isProjectArchive(filename)) {
         openArchiveFromBytes(bytes);
         return;
     }
@@ -3276,6 +3269,115 @@ void App::Impl::addProjectBytes(const std::string &filename, std::span<const std
     } else {
         enqueueProjectDropModal(std::move(decision), {});
     }
+}
+
+std::string App::Impl::publicationUnitsNotice(const ProjectManifest &manifest) const {
+    if (!cfg.published_world_scale || manifest.world_scale == cfg.published_world_scale) {
+        return {};
+    }
+    return std::format("\n\nThis site uses {:.6g} detector units per mm. The archive alone "
+                       "does not include this override. {}",
+                       *cfg.published_world_scale,
+                       viewer_locked_ ? "Open the copy in the application to set its units."
+                                      : "Use Project > Event settings to save these units.");
+}
+
+void App::Impl::includeCurrentEvent() {
+    const auto *archive = dynamic_cast<const ArchiveProjectFs *>(project_.get());
+    if (!archive || viewer_locked_ || pending_change_ || !events.current.source.valid()) {
+        return;
+    }
+    // Pin exactly the displayed event, independent of filters or later live
+    // samples. Do not retain the recording, connection or producer step.
+    const auto snapshot = events.current.source;
+    const auto manifest = archive->manifest();
+    RetainedModal modal;
+    modal.title = "Include current event in project";
+    modal.message = std::format(
+        "Include event {} as the opening event? The project will contain all collections, "
+        "hidden rows, associations and event metadata.",
+        snapshot.key());
+    if (!manifest.event_error.empty()) {
+        modal.message += "\n\nThe project has invalid event settings (" + manifest.event_error +
+                         "). Including this event replaces the opening event selection.";
+    }
+    if (events.source.detector && events.current.has_elements) {
+        modal.message += "\n\nThe ODD demo's sensor outlines rely on a temporary detector map. "
+                         "Only the event data and associations will be saved.";
+    }
+    if (!manifest.event_source.empty()) {
+        modal.message += "\n\nThe previous default file will stay in the project (" +
+                         manifest.event_source + ").";
+    }
+    if (cfg.event_world_scale_explicit && manifest.world_scale != events.current.world_scale) {
+        modal.message += "\n\nThe current detector units override applies to this session only. "
+                         "To save units, use Project > Event settings.";
+    } else {
+        modal.message += publicationUnitsNotice(manifest);
+    }
+    modal.confirm_label = "Include event";
+    modal.show_cancel = true;
+    modal.on_confirm = [this, snapshot, project_id = upload_target,
+                        generation = archive->generation()]() {
+        auto *target = dynamic_cast<ArchiveProjectFs *>(project_.get());
+        if (!target || viewer_locked_ || pending_change_ || project_id != upload_target ||
+            generation != target->generation()) {
+            notifications.warning("The project changed. Include the event again.");
+            return;
+        }
+        try {
+            auto example = nodehammer::detail::encodeEventExample(snapshot);
+            target->initializeManifest(build_controller_.rootConfigKey(),
+                                       build_controller_.rootGeometryKey());
+            const auto prior = target->manifest().event_source;
+            const auto key = target->includeEvent(std::move(example));
+            projectSettingsChanged();
+            notifications.info(key == prior ? "This event is already included in " + key
+                                            : "Project will open with " + key);
+        } catch (const std::exception &error) {
+            notifications.error(std::format("Could not include event: {}", error.what()));
+        }
+    };
+    enqueueModal(std::move(modal));
+}
+
+void App::Impl::bindEventAuthoring(ui::UiActions &actions, const ProjectManifest &manifest) {
+    auto *archive = dynamic_cast<ArchiveProjectFs *>(project_.get());
+    if (!archive || viewer_locked_ || pending_change_ ||
+        (manifest.config_key.empty() &&
+         !archive->canInitializeManifest(build_controller_.rootConfigKey(),
+                                         build_controller_.rootGeometryKey()))) {
+        return;
+    }
+    actions.include_event = [this]() { includeCurrentEvent(); };
+    actions.set_default_events = [this, archive](std::string_view key) {
+        try {
+            archive->initializeManifest(build_controller_.rootConfigKey(),
+                                        build_controller_.rootGeometryKey());
+            archive->setEventSource(key);
+            projectSettingsChanged();
+            notifications.info(key.empty() ? "Cleared the default event. The file is unchanged."
+                                           : "Project will open with " + std::string(key));
+        } catch (const std::exception &error) {
+            notifications.error(error.what());
+        }
+    };
+    actions.set_project_scale = [this, archive](std::optional<float> scale) {
+        try {
+            archive->initializeManifest(build_controller_.rootConfigKey(),
+                                        build_controller_.rootGeometryKey());
+            archive->setWorldScale(scale);
+            // An explicit project edit (including Auto) supersedes the
+            // publication's starting scale. A session override still wins.
+            cfg.published_world_scale.reset();
+            projectSettingsChanged();
+            if (cfg.event_world_scale_explicit && cfg.event_world_scale != scale) {
+                notifications.info("Project units updated. The session override is still active.");
+            }
+        } catch (const std::exception &error) {
+            notifications.error(error.what());
+        }
+    };
 }
 
 void App::Impl::removeProjectKey(const std::string &key) {
@@ -3413,8 +3515,9 @@ void App::Impl::requestProjectChange(ProjectChange action, std::unique_ptr<Proje
     if (prompt == SavePrompt::Download) {
         modal.message = "Download a copy before discarding this project. Check that the download "
                         "finished, then choose Discard to continue.";
-        modal.save_label = "Download archive...";
-        modal.on_save = [this]() {
+        modal.first_label = "Download archive...";
+        modal.keep_after_first = true;
+        modal.on_first = [this]() {
             try {
                 const auto &archive = static_cast<const ArchiveProjectFs &>(*project_);
                 platform_->downloadArchive("project.nhproj", archive.serialize());
@@ -3423,14 +3526,25 @@ void App::Impl::requestProjectChange(ProjectChange action, std::unique_ptr<Proje
             }
         };
     } else if (prompt == SavePrompt::Save) {
-        modal.save_label = "Save";
-        modal.on_save = [this]() {
+        modal.first_label = "Save";
+        modal.on_first = [this]() {
             const auto &archive = static_cast<const ArchiveProjectFs &>(*project_);
             saveActiveArchiveTo(archive.path());
         };
     } else {
-        modal.save_label = "Save archive as...";
-        modal.on_save = [this]() { platform_->saveArchivePicker(); };
+        modal.first_label = "Save archive as...";
+        modal.on_first = [this]() { platform_->saveArchivePicker(); };
+    }
+    if (const auto *archive = dynamic_cast<const ArchiveProjectFs *>(project_.get())) {
+        modal.event_files = archiveEventFiles(*archive);
+        modal.message += publicationUnitsNotice(archive->manifest());
+    } else {
+        // Loose bags are flat and save every member, including ordinary files.
+        for (const auto &file : project_->list()) {
+            if (!file.is_directory && mayContainEvents(file.key)) {
+                modal.event_files.push_back(file.key);
+            }
+        }
     }
     enqueueModal(std::move(modal));
 }
@@ -3466,6 +3580,7 @@ void App::Impl::finishProjectChange() {
 }
 
 void App::Impl::closeProject() {
+    event_drops.clear();
     archive_fetch_pending = false;
     scene_uploaded = false;
     cfg.published_world_scale.reset();
@@ -3480,6 +3595,7 @@ void App::Impl::closeProject() {
     // project doesn't get restored on the next reload.
     const bool clear_slot = webAppModeProject() && web_persistence_.writable();
     project_.reset(); // release any old recovery lock before opening a fresh slot
+    ++upload_target;
 #ifndef __EMSCRIPTEN__
     if (!recovery_slot_.empty()) {
         project_ = NativeBagProjectFs::openSession(recovery_slot_, /*restore=*/false);
@@ -3511,6 +3627,7 @@ void App::Impl::closeProject() {
 }
 
 void App::Impl::installProject(std::unique_ptr<ProjectFs> proj, bool locked) {
+    ++upload_target;
     project_ = std::move(proj);
     initial_generation_ = project_->generation();
     project_->setLogSink(&notifications);
@@ -3880,6 +3997,7 @@ void App::Impl::onProjectBlobLoaded(std::span<const std::byte> bytes, bool succe
                               e.what());
         return;
     }
+    ++upload_target;
     project_ = std::move(proj);
     project_->setLogSink(&notifications);
     build_controller_.setRootKeys({}, {});
@@ -4013,6 +4131,7 @@ void App::Impl::createArchiveFromScene() try {
     }
 #endif
     project_ = std::move(archive);
+    ++upload_target;
     project_->setLogSink(&notifications);
     projectSettingsChanged();
     active_modals.clear();
@@ -4125,9 +4244,45 @@ void App::Impl::enqueueModal(RetainedModal modal) {
     active_modals.push_back(std::move(modal));
 }
 
+void App::Impl::promptEventDrop() {
+    RetainedModal modal;
+    modal.title = "Open file";
+    modal.message =
+        std::format("{}\n\nOpen events privately for this session.", event_drops.name());
+    modal.show_cancel = true;
+    modal.on_cancel = [this]() { event_drops.cancel(); };
+    modal.confirm_label = "Open events";
+    modal.on_confirm = [this]() {
+        if (event_session.attached()) {
+            event_drops.cancel();
+            notifications.info("Stop the live event before opening a file.");
+            return;
+        }
+        undecided_json.clear();
+        requested_project_key.clear();
+        picker_format = "auto";
+        picker_energy_scale.reset();
+        event_drops.openPrivately();
+    };
+    if (!viewer_locked_ && project_->listingIsComplete()) {
+        modal.message += "\n\nAdding the file to the project copies the entire file, including "
+                         "all events, into saved and shared copies.";
+        modal.first_label = std::move(modal.confirm_label);
+        modal.on_first = std::move(modal.on_confirm);
+        modal.confirm_label = "Add file to project";
+        modal.on_confirm = [this, target = upload_target]() {
+            event_drops.addToProject(target, upload_target);
+        };
+    }
+    enqueueModal(std::move(modal));
+}
+
 void App::Impl::renderActiveModal() {
     if (active_modals.empty()) {
-        return;
+        if (event_drops.empty() || pending_change_ || !project_) {
+            return;
+        }
+        promptEventDrop();
     }
 
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
@@ -4144,45 +4299,54 @@ void App::Impl::renderActiveModal() {
     ImGui::SetNextWindowSizeConstraints({min_width, 0.f}, {max_width, viewport->Size.y * 0.85f});
     if (ImGui::BeginPopupModal(popup_id.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped("%s", modal.message.c_str());
+        if (!modal.event_files.empty()) {
+            ImGui::TextWrapped(
+                "The archive includes the following files in full. They may contain events.");
+            const auto rows = std::min<std::size_t>(modal.event_files.size(), 6);
+            if (ImGui::BeginChild("##saved-files",
+                                  {min_width, ImGui::GetTextLineHeightWithSpacing() *
+                                                  static_cast<float>(rows)})) {
+                for (const auto &key : modal.event_files) {
+                    ImGui::TextWrapped("%s", key.c_str());
+                }
+            }
+            ImGui::EndChild();
+        }
         ImGui::Separator();
 
-        if (modal.on_save) {
-            if (ImGui::Button(modal.save_label.c_str())) {
-                // A browser download may be cancelled. Leave the decision
-                // open until the user explicitly discards or cancels.
-                auto save = modal.on_save;
-                if constexpr (!platform::kIsWeb) {
-                    ImGui::CloseCurrentPopup();
-                    active_modals.pop_back();
-                }
-                save();
-                ImGui::EndPopup();
-                return;
+        // Some choices have three long labels. Use another row on narrow windows.
+        bool first = true;
+        auto button = [&](const std::string &label, const std::function<void()> &action,
+                          bool keep_open = false) {
+            const auto &style = ImGui::GetStyle();
+            const auto right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+            if (!first && ImGui::GetItemRectMax().x + style.ItemSpacing.x +
+                                  ImGui::CalcTextSize(label.c_str()).x +
+                                  2.f * style.FramePadding.x <=
+                              right) {
+                ImGui::SameLine();
             }
-            ImGui::SameLine();
-        }
-        if (ImGui::Button(modal.confirm_label.c_str())) {
-            auto on_confirm = std::move(modal.on_confirm);
-            ImGui::CloseCurrentPopup();
-            active_modals.pop_back();
-            if (on_confirm) {
-                on_confirm();
+            first = false;
+            if (!ImGui::Button(label.c_str())) {
+                return false;
             }
-            ImGui::EndPopup();
-            return;
-        }
-        if (modal.show_cancel) {
-            ImGui::SameLine();
-            if (ImGui::Button(modal.cancel_label.c_str())) {
-                auto on_cancel = std::move(modal.on_cancel);
+            // A browser download can be cancelled. Leave the decision open
+            // until the user explicitly discards or cancels.
+            auto run = action;
+            if (!keep_open) {
                 ImGui::CloseCurrentPopup();
                 active_modals.pop_back();
-                if (on_cancel) {
-                    on_cancel();
-                }
-                ImGui::EndPopup();
-                return;
             }
+            if (run) {
+                run();
+            }
+            return true;
+        };
+        // A callback can pop or replace the modal, so stop at the first click.
+        if (!(modal.on_first &&
+              button(modal.first_label, modal.on_first, modal.keep_after_first)) &&
+            !button(modal.confirm_label, modal.on_confirm) && modal.show_cancel) {
+            button(modal.cancel_label, modal.on_cancel);
         }
 
         ImGui::EndPopup();
@@ -4434,7 +4598,9 @@ void App::Impl::onFrame() {
     bool is_archive_mode = false;
     bool archive_dirty = false;
     bool archive_unbound = false;
+    ProjectManifest archive_manifest;
     if (auto *archive = dynamic_cast<ArchiveProjectFs *>(project_.get())) {
+        archive_manifest = archive->manifest();
         is_archive_mode = true;
         archive_dirty = archive->dirty();
         archive_unbound = !archive->isBound();
@@ -4503,6 +4669,8 @@ void App::Impl::onFrame() {
         .hdr_supported = hdrSupported(),
         .ibl_settings = &ibl_settings,
         .events = &events,
+        .archive_manifest = is_archive_mode ? &archive_manifest : nullptr,
+        .published_world_scale = cfg.published_world_scale,
         .outlines = &outlines,
         .pick_mode = &pick_mode,
         .event_step = event_session.step(),
@@ -4522,6 +4690,7 @@ void App::Impl::onFrame() {
     };
 
     ui::UiActions ui_actions;
+    bindEventAuthoring(ui_actions, archive_manifest);
     ui_actions.geometry_tree = [this]() { return geometryTree(); };
     ui_actions.geometry_action = [this](GeometryAction action, std::size_t index) {
         changeGeometry(action, index);
@@ -4688,13 +4857,12 @@ void App::Impl::onFrame() {
         if (archive == nullptr) {
             return;
         }
-        if (archive->isBound()) {
-#ifndef __EMSCRIPTEN__
-            if (archive->save()) {
-                notifications.info("Archive saved");
+        auto save = [this, archive, generation = archive->generation()] {
+            if (project_.get() != archive || archive->generation() != generation ||
+                pending_change_) {
+                notifications.warning("The project changed. Review the files and save again.");
+                return;
             }
-#endif
-        } else {
 #ifdef __EMSCRIPTEN__
             try {
                 platform_->downloadArchive("project.nhproj", archive->serialize());
@@ -4702,10 +4870,27 @@ void App::Impl::onFrame() {
                 notifications.error(std::format("Could not download archive: {}", error.what()));
             }
 #else
-            // Unbound: pick a path, then saveActiveArchiveTo binds + writes.
-            platform_->saveArchivePicker();
+            if (!archive->isBound()) {
+                platform_->saveArchivePicker();
+            } else if (archive->save()) {
+                notifications.info("Archive saved");
+            }
 #endif
+        };
+        RetainedModal modal;
+        modal.event_files = archiveEventFiles(*archive);
+        const auto units_notice = publicationUnitsNotice(archive->manifest());
+        if (modal.event_files.empty() && units_notice.empty()) {
+            save();
+            return;
         }
+        modal.title = platform::kIsWeb ? "Download archive?" : "Save archive?";
+        modal.message = "All project files travel with the archive. Private overlays stay local.";
+        modal.message += units_notice;
+        modal.confirm_label = platform::kIsWeb ? "Download" : "Save";
+        modal.show_cancel = true;
+        modal.on_confirm = std::move(save);
+        enqueueModal(std::move(modal));
     };
     ui_actions.publish_package = [this]() { publishPackage(); };
     if (webAppModeProject() && web_persistence_.canReplaceSavedCopy()) {
@@ -5059,9 +5244,50 @@ void App::setRootKeys(std::string config_key, std::string geometry_key) {
 
 ProjectFs *App::project() const noexcept { return impl_->project_.get(); }
 
-void App::addProjectPath(const std::filesystem::path &path) { impl_->addProjectPath(path); }
+void App::offerEventFile(std::string_view filename, std::function<void()> open_private,
+                         std::function<void(std::uint32_t)> add) {
+    impl_->event_drops.offer({std::string{filename}, std::move(open_private), std::move(add)});
+}
+
+void App::addProjectPath(const std::filesystem::path &path) {
+#ifndef __EMSCRIPTEN__
+    const auto filename = path.filename().string();
+    if (isProjectArchive(filename)) {
+        setProject(std::make_unique<ArchiveProjectFs>(path));
+        return;
+    }
+    if (possibleEventFile(filename)) {
+        offerEventFile(
+            filename, [this, path]() { onEventPath(path); },
+            [this, path](std::uint32_t) { impl_->addProjectPath(path); });
+        return;
+    }
+#endif
+    impl_->addProjectPath(path);
+}
+
+void App::addApprovedEventFile(std::uint32_t project_id, std::string_view filename,
+                               std::span<const std::byte> bytes) {
+    if (impl_->upload_target != project_id) {
+        impl_->notifications.warning("The project changed. Add the file again.");
+    } else if (bytes.empty()) {
+        impl_->notifications.error("Cannot read the event file into memory. Try Open events.");
+    } else {
+        impl_->addProjectBytes(std::string{filename}, bytes);
+    }
+}
 
 void App::addProjectBytes(const std::string &filename, std::span<const std::byte> bytes) {
+    // Fallback for hosts that provide upload bytes without a browser File.
+    if (possibleEventFile(filename)) {
+        auto copy = std::make_shared<std::vector<std::byte>>(bytes.begin(), bytes.end());
+        offerEventFile(
+            filename, [this, copy]() { onEventFile(beginBrowserEvents(false), *copy); },
+            [this, filename, copy](std::uint32_t target) {
+                addApprovedEventFile(target, filename, *copy);
+            });
+        return;
+    }
     impl_->addProjectBytes(filename, bytes);
 }
 

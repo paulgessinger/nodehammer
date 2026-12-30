@@ -2,6 +2,7 @@
 
 #include <detail/file_io.hpp>
 #include <viewer/archive_export.hpp>
+#include <viewer/project_recording.hpp>
 #include <viewer/zip_working_set.hpp>
 
 #include <algorithm>
@@ -249,7 +250,7 @@ void ArchiveProjectFs::addBytes(std::string_view filename, std::span<const std::
         // Confirming a file replacement does not opt the new data into
         // automatic playback or carry an ordinal from an unrelated file.
         try {
-            clearEventSource();
+            setEventSource({});
         } catch (const std::exception &error) {
             pushError(std::string{"Cannot clear the previous event selection: "} + error.what());
             return;
@@ -306,7 +307,7 @@ void ArchiveProjectFs::removeKey(std::string_view key) {
     }
     auto settings = manifest();
     if (settings.event_source == k) {
-        clearEventSource();
+        setEventSource({});
     }
     impl_->ws->removeEntry(k);
     impl_->invalidateListing();
@@ -357,7 +358,7 @@ void ArchiveProjectFs::moveKey(std::string_view from_key, std::string_view to_ke
         impl_->saveSettings(settings);
     } else if (settings.event_source == toK) {
         // Replacing a recording with an unrelated file invalidates its selector.
-        clearEventSource();
+        setEventSource({});
     }
     impl_->ws->writeEntry(toK, std::vector<std::byte>(sp.begin(), sp.end()));
     impl_->ws->removeEntry(fromK);
@@ -381,6 +382,26 @@ ProjectManifest ArchiveProjectFs::manifest() const {
     return impl_->manifest.value_or(ProjectManifest{});
 }
 
+bool ArchiveProjectFs::canInitializeManifest(std::string_view config,
+                                             std::string_view geometry) const {
+    return impl_->ws && !impl_->ws->contains(kProjectManifestKey) && !config.empty() &&
+           !geometry.empty() && impl_->ws->contains(config) && impl_->ws->contains(geometry);
+}
+
+void ArchiveProjectFs::initializeManifest(std::string_view config, std::string_view geometry) {
+    if (!manifest().config_key.empty()) {
+        return;
+    }
+    if (!canInitializeManifest(config, geometry)) {
+        throw std::runtime_error(
+            "Cannot write project roots. Check nodehammer.toml and the selected files.");
+    }
+    const auto text = serializeProjectManifest({std::string(config), std::string(geometry)});
+    const auto bytes = std::as_bytes(std::span{text});
+    impl_->ws->writeEntry(kProjectManifestKey, {bytes.begin(), bytes.end()});
+    impl_->invalidateListing(true);
+}
+
 ByteBuffer ArchiveProjectFs::eventMember(std::string_view key) const {
     if (impl_->ws && validEventMember(key)) {
         if (const auto bytes = impl_->ws->read(key)) {
@@ -390,11 +411,56 @@ ByteBuffer ArchiveProjectFs::eventMember(std::string_view key) const {
     throw std::runtime_error(std::format("Could not read project event recording: {}", key));
 }
 
-void ArchiveProjectFs::clearEventSource() {
+void ArchiveProjectFs::setWorldScale(std::optional<float> scale) {
     auto settings = manifest();
-    settings.event_source.clear();
-    settings.initial_index = 0;
+    settings.world_scale = scale;
+    impl_->saveSettings(settings, ProjectSetting::DetectorScale);
+}
+
+void ArchiveProjectFs::setEventSource(std::string_view key, std::size_t index) {
+    if (!key.empty()) {
+        const auto recording = projectRecording(eventMember(key));
+        if (index >= recording.index().size()) {
+            throw std::invalid_argument("No matching project event ordinal");
+        }
+    }
+    auto settings = manifest();
+    settings.event_source = key;
+    settings.initial_index = key.empty() ? 0 : index;
     impl_->saveSettings(settings);
+}
+
+std::string ArchiveProjectFs::includeEvent(std::vector<std::byte> nhe) {
+    if (!impl_->ws || manifest().config_key.empty()) {
+        throw std::runtime_error("Open a detector archive before including an event");
+    }
+    auto &ws = *impl_->ws;
+    // Repeated confirmation of the same snapshot should not grow the ZIP.
+    // Check the member size first so an unrelated large run stays compressed.
+    const auto current = manifest();
+    if (!current.event_source.empty() && current.initial_index == 0 &&
+        ws.entrySize(current.event_source) == nhe.size()) {
+        if (const auto old = ws.read(current.event_source);
+            old && std::ranges::equal(old->span(), nhe)) {
+            return current.event_source;
+        }
+    }
+    std::string key = "events/example.nhe";
+    for (std::size_t i = 2; ws.contains(key); ++i) {
+        key = std::format("events/example-{}.nhe", i);
+    }
+    const bool was_dirty = ws.dirty();
+    ws.writeEntry(key, std::move(nhe));
+    try {
+        setEventSource(key);
+    } catch (...) {
+        ws.removeEntry(key);
+        if (!was_dirty) {
+            ws.clearDirty();
+        }
+        throw;
+    }
+    return key;
 }
 
 std::vector<std::byte> ArchiveProjectFs::serialize() const {
@@ -462,5 +528,9 @@ bool ArchiveProjectFs::saveTo(const std::filesystem::path &path) {
 }
 
 #endif // __EMSCRIPTEN__
+
+std::vector<std::string> ArchiveProjectFs::fileKeys() const {
+    return impl_->ws ? impl_->ws->fileKeys() : std::vector<std::string>{};
+}
 
 } // namespace nodehammer::viewer
