@@ -275,7 +275,7 @@ not a scratchpad:
   the same origin. A publication waits for the first framed scene before saving
   or syncing its view. Dock layout and render quality remain shared.
 - **Publish package** in the web viewer downloads a ZIP containing the
-  viewer, sidecar and archive. The native CLI writes a directory. See
+  viewer, sidecar and archive. The native ImGui window and CLI write a directory. See
   [§6.6](#66-the-publish-package) for runtime contents and archive naming.
 
 ---
@@ -444,7 +444,7 @@ browser download path, or a deployable package — not the project's internal st
 - **Save archive as** binds a new native archive to a path. **Save archive**
   writes later changes to that path.
 - **Download archive** saves a copy of the web working set as `project.nhproj`.
-- **Publish package** downloads a ZIP of the static site in the web viewer (§6.6).
+- **Publish package** writes a site directory on native or downloads a ZIP on web (§6.6).
 
 There is **no** `saveAsFolder` (filesystem already *is* a folder) and **no
 fork-to-edit**; editing a viewer-mode publication is Save-as-archive → open in app
@@ -543,7 +543,8 @@ only by provenance/persistence/posture.
 
 ### 6.6 The publish package
 
-The web viewer's **Publish package** download contains these files.
+The [publishing window](project-event-workflow.md#publish-a-run) creates
+a static site with these files. The recording is optional.
 
 ```
 index.html                               # shell; fetches nh_manifest.json → viewer mode
@@ -552,8 +553,9 @@ compute_worker.js                        # worker for tessellation and boolean c
 nodehammer-gles3.js  / .wasm             # WebGL2 runtime
 nodehammer-wgpu.js   / .wasm             # WebGPU runtime
 nodehammer-compute.js/ .wasm             # compute module
-nh_manifest.json                         # sidecar: { "archive": "project.<hash>.nhproj", "lock": true }
+nh_manifest.json                         # deployment settings
 project.<hash>.nhproj                    # serialized working set
+events-<hash>.nhe                        # optional recording, or a JSON map
 ```
 
 Serve the folder over HTTP or HTTPS. The `index.html` shell fetches
@@ -565,12 +567,15 @@ Serve the folder over HTTP or HTTPS. The `index.html` shell fetches
   [required runtime files](../src/web/runtime_locator.hpp) from the viewer's
   own directory. If a file is missing or the runtime stamp is incompatible,
   it reports the file and cancels the download.
+- **Native application** — **File > Publish package** takes a snapshot of
+  the working project. A background job validates the recording and writes
+  the site to a new or empty directory.
 - **Native CLI** — `nodehammer project publish scene.nhproj -o site/` writes
   the site with the [same runtime files](../src/web/runtime_locator.hpp). It keeps the input
   archive's filename or uses `project.nhproj` when packing from `-c` and
   `-i`. For a matching web runtime, use
   [`just bundle`](../README.md#building) or pass `--web-assets DIR` to point
-  at an existing runtime. The native viewer has no Publish menu item.
+  at an existing runtime.
 - **Deferred** — a thin package could reference a hosted, versioned runtime
   instead of bundling it.
 

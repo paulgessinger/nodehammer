@@ -204,6 +204,9 @@ void renderCompactControls(const ViewerUiContext &ctx, const UiActions &actions)
     if (!ctx.viewer_locked && actions.open_archive && button("Open archive...", -1.f)) {
         actions.open_archive();
     }
+    if (actions.begin_publish && button("Publish package...", -1.f)) {
+        actions.begin_publish();
+    }
 }
 
 } // namespace nodehammer::viewer::ui

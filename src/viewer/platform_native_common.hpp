@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -19,6 +21,7 @@ class NativePickerState {
     void openFolderPicker();
     void openArchivePicker();
     void saveArchivePicker();
+    void pickPublishPath(bool folder, std::function<void(std::filesystem::path)> callback);
     void drainPickers(App &app);
 
   private:
@@ -27,6 +30,7 @@ class NativePickerState {
     bool pending_folder_picker_{false};
     bool pending_archive_picker_{false};
     bool pending_save_archive_picker_{false};
+    std::function<void()> pending_publish_picker_;
 
     static void runFilePickerModal(App &app);
     static void runEventPickerModal(App &app);

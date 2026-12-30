@@ -62,7 +62,7 @@ detector" to "just the Pixel barrel" without touching code.
   correct on non-manifold swept primitives, cooperative with UI progress.
 - **Projects** support opening and saving `.nhproj` archives, automatic browser
   persistence in IndexedDB and sharing views by URL. Publish a static site
-  with `nodehammer project publish` or **File > Publish package** in the web viewer.
+  with `nodehammer project publish` or **File > Publish package** on native and web.
   The [staging script](scripts/stage_wasm_viewer.sh) lists the runtime files
   to serve alongside the project archive and manifest.
 - **[Event display](docs/event-viewer.md)** supports local files, indexed replay,

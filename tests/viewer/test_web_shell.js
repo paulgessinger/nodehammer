@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(__dirname, '../../web/index.html'), 'utf8
 const script = new vm.Script(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
 
 async function shell(query, { defaults = {}, origin = 'https://example.org/app/', framed = false,
-                              archive, events, compact = false, gpu, storage, start, optionsOnly = false } = {}) {
+                              archive, lock, title, events, compact = false, gpu, storage, start, optionsOnly = false } = {}) {
     let options, loader;
     const elements = {}, listeners = {};
     const page = {
@@ -19,7 +19,7 @@ async function shell(query, { defaults = {}, origin = 'https://example.org/app/'
         matchMedia: () => ({ matches: compact }),
         addEventListener(name, fn) { listeners[name] = fn; },
         setInterval() { return 1; }, clearInterval() {},
-        fetch: async () => ({ ok: true, json: async () => ({ defaults, events, archive }) }),
+        fetch: async () => ({ ok: true, json: async () => ({ defaults, events, archive, lock, title }) }),
         Response, TransformStream, WebAssembly,
         document: {
             getElementById(id) {
@@ -243,16 +243,18 @@ for (const variant of ['gles3', 'wgpu', 'compute']) {
     runtime['nodehammer-' + variant + '.wasm'] = Buffer.from('0061736d01000000', 'hex');
 }
 
-async function publishRuntime(overrides = {}, timers = { setTimeout, clearTimeout }) {
+async function publishRuntime(overrides = {}, timers = { setTimeout, clearTimeout }, recording = {}) {
     const staged = {};
     const finishes = [];
     const heap = new Uint8Array(128);
     await publish.runInNewContext({
         window: { location: new URL('https://example.org/viewer/index.html?embed=1') },
         files: JSON.stringify(Object.keys(runtime)), UTF8ToString: value => value,
-        schema: 4, TextDecoder, AbortController, Response, TransformStream, ...timers,
+        schema: 4, URL, TextDecoder, AbortController, Response, TransformStream, ...timers,
+        include_recording: recording.include, reuse_published: recording.reuse,
         fetch: async (url, options) => {
             assert.equal(options.cache, 'no-store');
+            if (url instanceof URL) { url = url.pathname; }
             assert.ok(url.startsWith('/viewer/'));
             const name = url.slice('/viewer/'.length);
             if (overrides[name] instanceof Error) { throw overrides[name]; }
@@ -260,6 +262,7 @@ async function publishRuntime(overrides = {}, timers = { setTimeout, clearTimeou
             return overrides[name] || { status: 200, arrayBuffer: async () => Buffer.from(runtime[name]) };
         },
         Module: {
+            __nhPublishFile: recording.file, publicationEvents: recording.events,
             HEAPU8: heap, _malloc: () => 1, _free: () => heap.fill(0),
             ccall(name, result, types, [key, ptr, length]) {
                 if (name === 'nh_viewer_publish_finalize') {
@@ -283,6 +286,70 @@ test('Publish package passes every runtime file intact before finishing successf
     assert.deepEqual(Object.keys(staged), Object.keys(runtime));
     for (const [name, content] of Object.entries(runtime)) {
         assert.deepEqual(staged[name], Buffer.from(content), name);
+    }
+});
+
+test('Publish chooses a file or the original sidecar without following deep links', async () => {
+    const events = { source: 'run.nhe', initialIndex: 3, worldScale: 0.1 };
+    const { page } = await shell('?eventIndex=42', { events, optionsOnly: true });
+    assert.equal(page.Module.publicationEvents.initialIndex, 3);
+    const other = await shell('?archive=different.nhproj', { events, optionsOnly: true });
+    assert.equal(other.page.Module.publicationEvents, undefined);
+
+    const file = new Blob(['chosen']);
+    const recording = { include: true, events, file };
+    const remote = { 'run.nhe': new Response('deployed') };
+    const local = await publishRuntime(remote, undefined, recording);
+    assert.deepEqual(local.finishes, [0]);
+    assert.equal(local.staged[''].toString(), 'chosen');
+    const site = await publishRuntime(remote, undefined, { ...recording, reuse: true });
+    assert.deepEqual(site.finishes, [0]);
+    assert.equal(site.staged[''].toString(), 'deployed');
+    const omitted = await publishRuntime(remote, undefined, { ...recording, include: false });
+    assert.deepEqual(omitted.finishes, [0]);
+    assert.equal(omitted.staged[''], undefined);
+});
+
+test('Closing or cancelling a publish picker cannot replace another draft or read a file', () => {
+    const choose = new vm.Script(platform.match(
+        /EM_JS\(void, nh_viewer_choose_publish_file,[^{]+\{([\s\S]*?)\n\}\);/)[1]);
+    const previous = new Blob(['previous']);
+    const Module = {
+        __nhPublishFile: previous,
+        ccall(name, type, args, [request]) {
+            assert.equal(name, 'nh_viewer_publish_file');
+            return request === 3;
+        },
+    };
+    const input = { files: [{ name: 'run.nhe', size: 1 }], click() {}, remove() {},
+                    addEventListener(name, cb) { this[name] = cb; } };
+    const document = { createElement: () => input, body: { appendChild() {} } };
+    choose.runInNewContext({ Module, document, request: 1 });
+    input.cancel();
+    assert.equal(Module.__nhPublishFile, previous);
+    choose.runInNewContext({ Module, document, request: 2 });
+    input.change();
+    assert.equal(Module.__nhPublishFile, previous);
+    choose.runInNewContext({ Module, document, request: 3 });
+    input.change();
+    assert.equal(Module.__nhPublishFile, input.files[0]);
+});
+
+test('Publish bounds external recording reads and never silently omits a failed source', async () => {
+    const large = 64 * 1024 * 1024 + 1;
+    const events = { source: 'run.nhe' };
+    const file = { size: large, arrayBuffer() { throw Error('unexpected read'); } };
+    for (const [recording, response, message] of [
+        [{ file }, null, /64 MiB/],
+        [{ reuse: true, events }, new Response('body', { headers: { 'Content-Length': large } }), /64 MiB/],
+        [{ reuse: true, events }, new Response(null, { status: 404 }), /HTTP 404/],
+        [{ reuse: true, events: { source: 'https:\/\/other.test/run.nhe' } }, null, /local copy/],
+    ]) {
+        const { staged, finishes } = await publishRuntime({ 'run.nhe': response }, undefined,
+                                                          { ...recording, include: true });
+        assert.deepEqual(staged, {});
+        assert.equal(finishes.length, 1);
+        assert.match(finishes[0], message);
     }
 });
 
@@ -556,16 +623,18 @@ test('published event options reach the viewer in embed mode', async () => {
     });
 });
 
-test('recording and detector scale follow the chosen archive', async () => {
+test('recording, detector scale and republishing follow the chosen archive', async () => {
     const events = { source: 'events.nhe', initialIndex: 2, worldScale: 0.1 };
     const manifest = { archive: 'odd.nhproj', events, optionsOnly: true };
     const same = await shell('?archive=https://example.org/app/odd.nhproj', manifest);
     assert.equal(same.options.publishedEvents, true);
     assert.equal(same.options.eventWorldScale, 0.1);
+    assert.equal(same.page.Module.publicationEvents, events);
     const other = await shell('?archive=other.nhproj&eventIndex=2', manifest);
     assert.equal(other.options.archive, 'https://example.org/app/other.nhproj');
     assert.equal(other.options.publishedEvents, undefined);
     assert.equal(other.options.eventWorldScale, undefined);
+    assert.equal(other.page.Module.publicationEvents, undefined);
     const scaleOnly = await shell('?archive=other.nhproj', {
         ...manifest, events: { worldScale: 0.1 },
     });
@@ -1663,4 +1732,25 @@ test('picker and drop decisions defer reading event files and keep private NHE i
     assert.deepEqual(calls, [['full read'], ['nh_viewer_add_event_file', 7, 'private.nhe', 8, 3]]);
     assert.deepEqual([...heap.slice(8, 11)], [1, 2, 3]);
     assert.equal(Module.__nhPendingFiles.size, 0);
+});
+
+test('Republish preserves only original presentation settings and excludes session state', async () => {
+    const site = {
+        archive: 'detector.nhproj', lock: false, title: 'Detector display',
+        defaults: { cameraYaw: 12, pbr: true, cull: 'force-on', background: 'abcdef',
+                    eventIndex: 1, liveEvents: true, event: 'private-key', session: 'secret',
+                    cameraPitch: '/local/file', cameraProjection: 'https://host/secret' },
+        optionsOnly: true,
+    };
+    const { page } = await shell('?lock=1&cameraYaw=99&background=sky', site);
+    const view = JSON.parse(JSON.stringify(page.Module.publicationView));
+    assert.deepEqual(view, {
+        lock: false, title: 'Detector display', omitted: true,
+        defaults: { cameraYaw: 12, pbr: true, cull: 'force-on', background: 'abcdef' },
+    });
+    const replaced = await shell('?archive=other.nhproj', site);
+    assert.equal(replaced.page.Module.publicationView, undefined);
+    const sensitive = await shell('', { ...site, title: 'https://host/app?secret=local' });
+    assert.equal(sensitive.page.Module.publicationView.title, undefined);
+    assert.equal(sensitive.page.Module.publicationView.omitted, true);
 });

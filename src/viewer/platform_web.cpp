@@ -10,6 +10,7 @@
 #include <viewer/platform.hpp>
 #include <viewer/project_fs.hpp>
 #include <viewer/zip_working_set.hpp>
+#include <web/publication.hpp>
 #include <web/runtime_locator.hpp>
 
 #include <emscripten/emscripten.h>
@@ -209,14 +210,68 @@ EM_JS(void, nh_viewer_idb_write,
 // now; a named multi-document switcher would key per name — §12 R6).
 static constexpr const char *kProjectBlobKey = "project/default";
 
-// "Publish package": fetch the app's own same-origin runtime siblings and push each
-// back to C++ (App::addPackageFile), then finalize. The archive + sidecar were
-// already written into the pending package working set by App::publishPackage.
+// The startup sidecar belongs to the site, independent of URL overrides or
+// subsequent event selections. Only show the basename, never a URL or query.
 // clang-format off
-EM_JS(void, nh_viewer_publish_fetch_runtime, (const char *files, int schema), {
+EM_JS(char *, nh_viewer_publication_settings, (), {
+    var events = Module['publicationEvents'] || {};
+    var source = events['source'];
+    var name = "";
+    if (source) {
+        try {
+            name = new URL(source, window.location.href).pathname.split('/').pop();
+        } catch (e) {
+            name = "Unavailable recording";
+        }
+    }
+    var settings = JSON.stringify({
+        'view': Module['publicationView'],
+        'source': name, 'worldScale': events['worldScale'],
+        'initialEvent': events['initialEvent'], 'initialIndex': events['initialIndex'],
+        'format': events['format'], 'energyScale': events['energyScale']
+    });
+    var size = lengthBytesUTF8(settings) + 1;
+    var ptr = _malloc(size);
+    if (ptr) { stringToUTF8(settings, ptr, size); }
+    return ptr;
+});
+
+EM_JS(void, nh_viewer_choose_publish_file, (uint32_t request), {
+    var input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.nhe,.json';
+    input.hidden = true;
+    input.addEventListener('cancel', function() { input.remove(); });
+    input.addEventListener('change', function() {
+        var file = input.files[0];
+        input.remove();
+        if (!file) { return; }
+        var error = "";
+        var name = file.name.toLowerCase();
+        if (!name.endsWith('.nhe') && !name.endsWith('.json')) {
+            error = 'Choose an indexed .nhe recording or a .json event map.';
+        } else if (file.size > 64 * 1024 * 1024) {
+            error = 'For files over 64 MiB use Publish on desktop or nodehammer project publish.';
+        }
+        if (Module['ccall']('nh_viewer_publish_file', 'number', ['number','string','string'],
+                            [request, file.name, error])) {
+            Module['__nhPublishFile'] = error ? null : file;
+        }
+    });
+    document.body.appendChild(input);
+    input.click();
+});
+
+EM_JS(void, nh_viewer_clear_publish_file, (), { Module['__nhPublishFile'] = null; });
+
+// Compose one batch from the viewer runtime and, only on explicit request,
+// an external recording. An empty key asks C++ to validate and name that file.
+EM_JS(void, nh_viewer_publish_fetch_runtime,
+      (const char *files, int schema, int include_recording, int reuse_published), {
     var path = window.location.pathname;
     var base = path.slice(0, path.lastIndexOf('/') + 1);
     var names = JSON.parse(UTF8ToString(files));
+    if (include_recording) { names.push(""); }
     var batch = new AbortController(), timer, stalled = false;
     // Browsers can queue requests behind a large Wasm download. Give the
     // entire batch one minute without progress before offering a retry.
@@ -233,12 +288,38 @@ EM_JS(void, nh_viewer_publish_fetch_runtime, (const char *files, int schema), {
     // outstanding requests by the time the user starts another publication.
     Promise.all(names.map(async function(name) {
         try {
-            var response = await fetch(base + name, { cache: 'no-store', signal: batch.signal });
+            var limit = 64 * 1024 * 1024;
+            var tooLarge = 'For files over 64 MiB use Publish on desktop or nodehammer project publish.';
+            var target = base + name;
+            if (!name) {
+                if (!reuse_published) {
+                    var file = Module['__nhPublishFile'];
+                    if (!file) { throw new Error('Choose a recording first'); }
+                    if (file.size > limit) { throw new Error(tooLarge); }
+                    return new Uint8Array(await file.arrayBuffer());
+                }
+                target = new URL(Module['publicationEvents']['source'], window.location.href);
+                if (target.origin !== window.location.origin) {
+                    throw new Error('Choose a local copy of the external recording');
+                }
+            }
+            var response = await fetch(target, { cache: 'no-store', signal: batch.signal });
             if (response.status !== 200) { throw new Error('HTTP ' + response.status); }
             progress();
+            if (!name) {
+                if (Number(response.headers.get('Content-Length')) > limit) {
+                    throw new Error(tooLarge);
+                }
+                if (!response.body || typeof TransformStream === 'undefined') {
+                    throw new Error('Browser cannot stream the recording. Choose a local copy.');
+                }
+            }
             if (response.body && typeof TransformStream !== 'undefined') {
+                var total = 0;
                 response = new Response(response.body.pipeThrough(new TransformStream({
                     transform: function(chunk, sink) {
+                        total += chunk.byteLength;
+                        if (!name && total > limit) { throw new Error(tooLarge); }
                         if (chunk.byteLength) { progress(); }
                         sink.enqueue(chunk);
                     }
@@ -265,7 +346,7 @@ EM_JS(void, nh_viewer_publish_fetch_runtime, (const char *files, int schema), {
             return bytes;
         } catch (error) {
             if (stalled) { throw new Error('package download stalled'); }
-            throw new Error(name + ': ' + (error instanceof Error ? error.message : String(error)));
+            throw new Error((name || 'Recording') + ': ' + (error instanceof Error ? error.message : String(error)));
         }
     })).then(function(results) {
         results.forEach(function(bytes, i) {
@@ -787,9 +868,50 @@ void Platform::saveProjectBlob(std::span<const std::byte> bytes, std::uint32_t r
 
 void Platform::loadProjectBlob() { nh_viewer_idb_get(kProjectBlobKey); }
 
-void Platform::fetchRuntimeForPublish() {
+PublishedSite Platform::publishedSite() const {
+    std::unique_ptr<char, decltype(&std::free)> raw(nh_viewer_publication_settings(), &std::free);
+    PublishedSite site;
+    if (!raw) {
+        throw std::runtime_error("Could not read the published settings");
+    }
+    const auto settings = nlohmann::json::parse(raw.get());
+    if (settings.contains("view")) {
+        const auto &view = settings.at("view");
+        site.title = view.value("title", std::string{});
+        site.lock = view.value("lock", true);
+        site.omitted_settings = view.value("omitted", false);
+        if (!view.at("defaults").empty()) {
+            site.view_defaults = view.at("defaults").dump();
+        }
+    }
+    auto &result = site.events;
+    result.source = settings.at("source").get<std::string>();
+    if (settings.contains("worldScale")) {
+        result.event_world_scale = settings.at("worldScale").get<double>();
+    }
+    if (settings.contains("initialIndex")) {
+        const auto &index = settings.at("initialIndex");
+        if (!index.is_number_unsigned() || index.get<std::uint64_t>() > SIZE_MAX) {
+            throw std::runtime_error("Invalid starting event in publication");
+        }
+        result.event_index = index.get<std::size_t>();
+    }
+    result.initialEvent = settings.value("initialEvent", std::string{});
+    result.event_format = settings.value("format", std::string{"auto"});
+    if (settings.contains("energyScale")) {
+        result.event_energy_scale = settings.at("energyScale").get<double>();
+    }
+    return site;
+}
+
+void Platform::choosePublishFile(std::uint32_t request) { nh_viewer_choose_publish_file(request); }
+
+void Platform::clearPublishFile() { nh_viewer_clear_publish_file(); }
+
+void Platform::fetchRuntimeForPublish(bool include_recording, bool reuse_published) {
     const auto files = nlohmann::json(web::kRuntimeFiles).dump();
-    nh_viewer_publish_fetch_runtime(files.c_str(), web::compiledSchema());
+    nh_viewer_publish_fetch_runtime(files.c_str(), web::compiledSchema(), include_recording,
+                                    reuse_published);
 }
 
 void Platform::openFilePicker() { nh_viewer_open_file_picker(); }
@@ -998,6 +1120,12 @@ void nh_viewer_open_archive(const std::uint8_t *data, std::size_t size) {
         return;
     }
     app->openArchiveFromBytes(std::as_bytes(std::span{data, size}));
+}
+
+EMSCRIPTEN_KEEPALIVE
+int nh_viewer_publish_file(std::uint32_t request, const char *name, const char *error) {
+    auto *app = nodehammer::viewer::App::instance();
+    return app && name && error && app->onPublishFile(request, name, error);
 }
 
 EMSCRIPTEN_KEEPALIVE

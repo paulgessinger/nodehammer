@@ -46,13 +46,12 @@ void renderMenuBar(UiState &state, const ViewerUiContext &ctx, const UiActions &
                 actions.save_archive();
             }
         }
-        // Publish a self-contained web package (index.html + runtime + sidecar +
-        // archive). Web only for now; enabled once there's a project to publish.
+        if (ImGui::MenuItem("Publish package...", nullptr, false,
+                            static_cast<bool>(actions.begin_publish)) &&
+            actions.begin_publish) {
+            actions.begin_publish();
+        }
         if constexpr (platform::kIsWeb) {
-            if (ImGui::MenuItem("Publish package...", nullptr, false, ctx.is_archive_mode) &&
-                actions.publish_package) {
-                actions.publish_package();
-            }
             if (actions.replace_saved_copy && ImGui::MenuItem("Replace saved copy...")) {
                 actions.replace_saved_copy();
             }

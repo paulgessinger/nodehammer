@@ -625,15 +625,14 @@ void Platform::downloadArchive(const std::string &, std::span<const std::byte>) 
 void Platform::loadProjectBlob() {}
 void Platform::saveProjectBlob(std::span<const std::byte>, std::uint32_t) {}
 
-// Publish-package assembles the web runtime; native publish (copying a staged
-// runtime) is not wired yet (§6.6), so this is a no-op.
-void Platform::fetchRuntimeForPublish() {}
-
 void Platform::openFilePicker() { impl_->pickers.openFilePicker(); }
 void Platform::openEventPicker() { impl_->pickers.openEventPicker(); }
 void Platform::openFolderPicker() { impl_->pickers.openFolderPicker(); }
 void Platform::openArchivePicker() { impl_->pickers.openArchivePicker(); }
 void Platform::saveArchivePicker() { impl_->pickers.saveArchivePicker(); }
+void Platform::pickPublishPath(bool folder, std::function<void(std::filesystem::path)> callback) {
+    impl_->pickers.pickPublishPath(folder, std::move(callback));
+}
 void Platform::drainPickers() { impl_->pickers.drainPickers(impl_->app); }
 
 } // namespace nodehammer::viewer::platform

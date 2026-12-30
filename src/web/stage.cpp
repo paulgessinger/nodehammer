@@ -1,20 +1,19 @@
 #include "web/stage.hpp"
 
 #include "diagnostic_codes.hpp"
-#include "diagnostics.hpp"
-#include "event/event_crc.hpp"
-#include "event/event_json.hpp"
 #include "project/pack.hpp"
+#include "viewer/archive_project_fs.hpp"
+#include "web/publication.hpp"
+#include "web/runtime_locator.hpp"
 
 #include <nlohmann/json.hpp>
 #include <nodehammer/diagnostics.hpp>
 #include <nodehammer/event_recording.hpp>
 
 #include <algorithm>
-#include <cmath>
+#include <cctype>
 #include <format>
 #include <fstream>
-#include <limits>
 #include <random>
 #include <vector>
 
@@ -45,79 +44,19 @@ void writeBytes(const std::filesystem::path &target, std::span<const std::byte> 
     }
 }
 
-// Use the same selection semantics for indexed recordings and JSON maps.
-template <typename Entries, typename Key>
-std::size_t initialOrdinal(const StageOptions &options, const Entries &entries, Key key) {
-    if (entries.empty()) {
-        throw Error{codes::kFatalWebStage, "Cannot publish an empty recording"};
-    }
-    if (!options.initialEvent.empty()) {
-        const auto it = std::ranges::find(entries, options.initialEvent, key);
-        if (it == entries.end()) {
-            throw Error{codes::kFatalWebStage, "Event key not found", options.initialEvent};
-        }
-        if (std::ranges::find(it + 1, entries.end(), options.initialEvent, key) != entries.end()) {
-            throw Error{codes::kFatalWebStage, "Ambiguous event key, select an ordinal",
-                        options.initialEvent};
-        }
-        return static_cast<std::size_t>(it - entries.begin());
-    }
-    const auto index = options.event_index.value_or(0);
-    if (index >= entries.size()) {
-        throw Error{codes::kFatalWebStage, "Event index out of range"};
-    }
-    return index;
-}
-
-std::string checkRecording(const StageOptions &options, const fs::path &path, std::uintmax_t size) {
-    const EventRecording recording(path);
-    const auto first = initialOrdinal(options, recording.index(), &EventIndexEntry::key);
-    // Validate the event the browser will open. Other records are still lazy.
-    (void)recording.read(first);
-    // The checked index includes a checksum for each record, so a new run gets
-    // a distinct URL without reading the whole recording into memory.
-    const auto &last = recording.index().back();
-    const auto offset = last.offset + last.length;
-    if (offset > size || size - offset > maxEventIndexSize + eventFooterSize) {
-        throw Error{codes::kFatalWebStage, "Event source changed while staging"};
-    }
-    std::ifstream input(path, std::ios::binary);
-    input.seekg(static_cast<std::streamoff>(offset));
-    std::vector<std::byte> tail(static_cast<std::size_t>(size - offset));
-    if (!input.read(reinterpret_cast<char *>(tail.data()),
-                    static_cast<std::streamsize>(tail.size()))) {
-        throw Error{codes::kFatalWebStage, "Cannot read event index"};
-    }
-    return std::format("events-{:08x}.nhe", detail::eventCrc32(tail));
-}
-
-void checkJson(const StageOptions &options, const fs::path &path, std::uintmax_t size) {
-    std::ifstream input(path, std::ios::binary);
-    std::string text(static_cast<std::size_t>(size), '\0');
-    if (!input.read(text.data(), static_cast<std::streamsize>(text.size()))) {
-        throw Error{codes::kFatalWebStage, "Cannot read JSON event source"};
-    }
-    std::vector<EventScene> scenes;
-    DiagnosticList diags;
-    event_json::readEventFile(text, options.event_format, options.event_energy_scale, scenes, diags,
-                              event_json::EventCount::Map);
-    diagnostics::throwIfErrors(diags, "stage JSON events");
-    initialOrdinal(options, scenes, &EventScene::key);
-}
-
 // Validate the copy, so a producer changing the input cannot replace a checked
 // index with different bytes between validation and publication.
-std::string stageEventFile(const StageOptions &options, const std::string &archive) {
+std::string stageRecordingAndManifest(const StageOptions &options, const std::string &archive,
+                                      PublicationEvents events) {
     const auto source = requireExisting(options.events, "event source");
-    const bool nhe = source.extension() == ".nhe";
+    auto ext = source.extension().string();
+    std::ranges::transform(ext, ext.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool nhe = ext == ".nhe";
     const auto size = fs::file_size(source);
-    if (!nhe && (source.extension() != ".json" || size > (64u << 20))) {
+    if (!nhe && (ext != ".json" || size > (64u << 20))) {
         throw Error{codes::kFatalWebStage,
                     "Expected an indexed .nhe recording or JSON up to 64 MiB"};
-    }
-    if (nhe && (options.event_energy_scale ||
-                (options.event_format != "auto" && options.event_format != "nhe"))) {
-        throw Error{codes::kFatalWebStage, "NHE recordings require auto or nhe format and use GeV"};
     }
     const auto directory =
         options.target / (".nh-events-" + std::to_string(std::random_device{}()));
@@ -136,57 +75,28 @@ std::string stageEventFile(const StageOptions &options, const std::string &archi
     if (fs::file_size(snapshot) != size) {
         throw Error{codes::kFatalWebStage, "Event source changed while staging"};
     }
-    std::string file = "events.json";
-    if (nhe) {
-        file = checkRecording(options, snapshot, size);
-    } else {
-        checkJson(options, snapshot, size);
-    }
+    std::ifstream input(snapshot, std::ios::binary);
+    const auto file = publicationFileName(
+        size,
+        [&input](std::uint64_t offset, std::size_t length) {
+            std::vector<std::byte> bytes(length);
+            input.seekg(static_cast<std::streamoff>(offset));
+            if (!input.read(reinterpret_cast<char *>(bytes.data()),
+                            static_cast<std::streamsize>(length))) {
+                throw Error{codes::kFatalWebStage, "Cannot read event source"};
+            }
+            return bytes;
+        },
+        nhe, events);
+    input.close();
     if (file == archive) {
         throw Error{codes::kFatalWebStage, "Event source name conflicts with the archive"};
     }
+    // Validate all sidecar settings before exposing even the new recording.
+    events.source = file;
+    const auto manifest = publicationManifest(archive, options.lock, events, options.title);
     fs::rename(snapshot, options.target / file);
-    return file;
-}
-
-nlohmann::json stageEvents(const StageOptions &options, const std::string &archive) {
-    nlohmann::json events = nlohmann::json::object();
-    if (options.event_index && !options.initialEvent.empty()) {
-        throw Error{codes::kFatalWebStage, "Choose either an event key or an event index"};
-    }
-    if (options.event_index) {
-        events["initialIndex"] = *options.event_index;
-    }
-    if (!options.initialEvent.empty()) {
-        events["initialEvent"] = options.initialEvent;
-    }
-    if (options.event_format != "auto") {
-        events["format"] = options.event_format;
-    }
-    if (options.event_energy_scale) {
-        const double scale = *options.event_energy_scale;
-        if (!std::isfinite(scale) || scale <= 0.) {
-            throw Error{codes::kFatalWebStage, "Event energy scale must be finite and positive"};
-        }
-        events["energyScale"] = scale;
-    }
-    if (options.events.empty() && !events.empty()) {
-        throw Error{codes::kFatalWebStage,
-                    "Event selection and format options require an event file"};
-    }
-    // A live display can specify a detector scale before it has any events.
-    if (options.event_world_scale) {
-        const double scale = *options.event_world_scale;
-        if (!std::isfinite(scale) || scale < std::numeric_limits<float>::min() ||
-            scale > std::numeric_limits<float>::max()) {
-            throw Error{codes::kFatalWebStage, "Event world scale must be a positive finite float"};
-        }
-        events["worldScale"] = scale;
-    }
-    if (!options.events.empty()) {
-        events["source"] = stageEventFile(options, archive);
-    }
-    return events;
+    return manifest;
 }
 
 } // namespace
@@ -211,7 +121,8 @@ StagedRoot stageRoot(const StageOptions &options) try {
     // rebuild, an unmounted share), and a dangling symlink serves a 404 that
     // names the wrong problem.
     for (const auto &entry : std::filesystem::directory_iterator(options.runtime)) {
-        if (!entry.is_regular_file()) {
+        if (!entry.is_regular_file() ||
+            !std::ranges::contains(kRuntimeFiles, entry.path().filename().string())) {
             continue;
         }
         std::filesystem::copy_file(entry.path(), options.target / entry.path().filename(),
@@ -226,7 +137,19 @@ StagedRoot stageRoot(const StageOptions &options) try {
 
     StagedRoot staged{options.target, Posture::Application, {}};
 
-    if (!options.project.empty()) {
+    PublicationEvents events{.initialEvent = options.initialEvent,
+                             .event_index = options.event_index,
+                             .event_world_scale = options.event_world_scale,
+                             .event_energy_scale = options.event_energy_scale,
+                             .event_format = options.event_format};
+    if (!options.archive_bytes.empty()) {
+        staged.archive = options.archive_name;
+        if (!staged.archive.ends_with(".nhproj") ||
+            std::filesystem::path(staged.archive).filename() != staged.archive) {
+            throw Error{codes::kFatalWebStage, "Invalid project name"};
+        }
+        writeBytes(options.target / staged.archive, options.archive_bytes);
+    } else if (!options.project.empty()) {
         const std::filesystem::path archive = requireExisting(options.project, "project archive");
         staged.archive = archive.filename().string();
         std::filesystem::copy_file(archive, options.target / staged.archive,
@@ -236,7 +159,10 @@ StagedRoot stageRoot(const StageOptions &options) try {
                         std::format("cannot stage the archive: {}", ec.message()),
                         archive.string()};
         }
-        staged.posture = Posture::Viewer;
+        if (!events.event_world_scale) {
+            const viewer::ArchiveProjectFs project(options.target / staged.archive);
+            events.event_world_scale = project.manifest().world_scale;
+        }
     } else if (!options.config.empty() || !options.geometry.empty()) {
         if (options.config.empty() || options.geometry.empty()) {
             throw Error{codes::kFatalWebStage,
@@ -251,31 +177,20 @@ StagedRoot stageRoot(const StageOptions &options) try {
                                                           .geometry = options.geometry});
         staged.archive = "project.nhproj";
         writeBytes(options.target / staged.archive, packed.bytes);
-        staged.posture = Posture::Viewer;
+        if (!events.event_world_scale) {
+            events.event_world_scale = packed.world_scale;
+        }
     }
 
-    nlohmann::json manifest = nlohmann::json::object();
-    if (auto events = stageEvents(options, staged.archive); !events.empty()) {
-        manifest["events"] = std::move(events);
-        staged.posture = Posture::Viewer;
-    }
-
-    // The sidecar is the posture. Written last, so a root that fails halfway
-    // through never claims to be a publication it does not contain.
+    const auto manifest =
+        options.events.empty()
+            ? publicationManifest(staged.archive, options.lock, events, options.title)
+            : stageRecordingAndManifest(options, staged.archive, events);
     const std::filesystem::path sidecar = options.target / kSidecar;
-    if (staged.posture == Posture::Viewer) {
-        std::string title = options.title;
-        if (title.empty()) {
-            title = std::format("nodehammer — {}", staged.archive);
-        }
-        manifest["title"] =
-            staged.archive.empty() && options.title.empty() ? "nodehammer events" : title;
-        if (!staged.archive.empty()) {
-            manifest["archive"] = staged.archive;
-            manifest["lock"] = true;
-        }
+    if (!manifest.empty()) {
+        staged.posture = Posture::Viewer;
         std::ofstream out(sidecar, std::ios::trunc);
-        out << manifest.dump(2) << '\n';
+        out << manifest;
         out.close();
         if (!out) {
             throw Error{codes::kFatalWebStage, "cannot write the sidecar", sidecar.string()};
