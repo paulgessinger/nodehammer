@@ -2,6 +2,7 @@
 
 #include <detail/file_io.hpp>
 #include <detail/overloaded.hpp>
+#include <detail/utf8.hpp>
 #include <diagnostic_codes.hpp>
 #include <ir/id_order.hpp>
 
@@ -14,18 +15,17 @@
 #include <clocale>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <format>
 #include <limits>
 #include <map>
 #include <memory>
-#include <memory_resource>
 #include <queue>
 #include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -46,7 +46,14 @@ template <typename T> T checkedSize(auto size) {
     return static_cast<T>(size);
 }
 
-tg3_str view(std::string_view text) { return {text.data(), checkedSize<uint32_t>(text.size())}; }
+tg3_str view(std::string_view text) {
+    // TinyGLTF 3 copies arbitrary bytes into JSON, even when the source
+    // (e.g. a Lua string) is not valid UTF-8.
+    if (!detail::validUtf8(text)) {
+        throw std::runtime_error("invalid UTF-8 in glTF string");
+    }
+    return {text.data(), checkedSize<uint32_t>(text.size())};
+}
 
 // TinyGLTF 3 borrows every array and string until serialization. Keep the
 // top-level vectors in the exporter and give nested arrays stable addresses.
@@ -54,21 +61,16 @@ tg3_str view(std::string_view text) { return {text.data(), checkedSize<uint32_t>
 class Storage {
   public:
     template <typename T> std::span<T> array(std::size_t size) {
-        static_assert(std::is_trivially_destructible_v<T>);
         if (size == 0) {
             return {};
         }
-        auto *data =
-            std::pmr::polymorphic_allocator<T>{&memory_}.allocate(checkedSize<uint32_t>(size));
-        std::uninitialized_value_construct_n(data, size);
-        return {data, size};
+        auto data = std::make_shared<T[]>(checkedSize<uint32_t>(size));
+        std::span<T> result{data.get(), size};
+        arrays_.push_back(std::move(data));
+        return result;
     }
 
-    tg3_str copy(std::string_view text) {
-        auto chars = array<char>(text.size());
-        std::ranges::copy(text, chars.begin());
-        return {chars.data(), checkedSize<uint32_t>(chars.size())};
-    }
+    tg3_str copy(std::string_view text) { return view(strings_.emplace_back(text)); }
 
     const tg3_value *extras(const Value &source) {
         if (source.empty()) {
@@ -122,7 +124,10 @@ class Storage {
     }
 
   private:
-    std::pmr::monotonic_buffer_resource memory_;
+    // Type-erased owners keep each array's deleter. std::pmr would require
+    // libc++ symbols unavailable on the macOS 13 wheel deployment target.
+    std::vector<std::shared_ptr<void>> arrays_;
+    std::deque<std::string> strings_;
 };
 
 tg3_material makeMaterial(const render::Material &mat, Storage &storage,

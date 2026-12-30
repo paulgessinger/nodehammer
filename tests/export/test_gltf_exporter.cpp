@@ -205,6 +205,46 @@ TEST_CASE("GltfExporter: a transform-only scene has no empty buffer", "[export][
     std::filesystem::remove(out);
 }
 
+TEST_CASE("GltfExporter: invalid UTF-8 fails before writing either file", "[export][gltf]") {
+    auto scene = buildBoxRenderScene();
+    auto &root = scene.nodes.at(scene.rootId);
+    SECTION("node name") { root.name = "caf\xe9"; }
+    SECTION("material name") { scene.materials.begin()->second.name = "\xed\xa0\x80"; }
+    SECTION("extras value") { root.extras.set("note", "\xb5m"); }
+    SECTION("extras key") { root.extras.set("\xc0\x80", "value"); }
+
+    const auto out = tmpPath("invalid_utf8.gltf");
+    nodehammer::ir::ExportConfig cfg;
+    cfg.format = nodehammer::ir::ExportConfig::Format::GLTF;
+    try {
+        nodehammer::ir::GltfExporter{}.write(scene, out, cfg);
+        FAIL("Accepted malformed UTF-8");
+    } catch (const nodehammer::Error &error) {
+        CHECK(error.code() == "NH0600");
+        CHECK(std::string_view{error.what()}.contains("UTF-8"));
+    }
+    CHECK_FALSE(std::filesystem::exists(out));
+    CHECK_FALSE(std::filesystem::exists(tmpPath("invalid_utf8.bin")));
+}
+
+TEST_CASE("GltfExporter: UTF-8 and embedded NUL survive JSON serialization", "[export][gltf]") {
+    auto scene = buildBoxRenderScene();
+    auto &root = scene.nodes.at(scene.rootId);
+    root.name = "caf\xc3\xa9";
+    const std::string note{"\xc2\xb5m\0x", 5};
+    root.extras.set("note", note);
+    const auto out = tmpPath("valid_utf8.gltf");
+    nodehammer::ir::ExportConfig cfg;
+    cfg.format = nodehammer::ir::ExportConfig::Format::GLTF;
+    nodehammer::ir::GltfExporter{}.write(scene, out, cfg);
+    const auto json = nlohmann::json::parse(std::ifstream{out});
+    const auto &node = json.at("nodes").at(0);
+    CHECK(node.at("name") == root.name);
+    CHECK(node.at("extras").at("note") == note);
+    std::filesystem::remove(tmpPath("valid_utf8.bin"));
+    std::filesystem::remove(out);
+}
+
 TEST_CASE("GltfExporter: separate scenes share a mesh and retain world transforms and extras",
           "[export][gltf]") {
     auto scene = buildBoxRenderScene();
