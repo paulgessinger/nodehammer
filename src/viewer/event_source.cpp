@@ -1,5 +1,6 @@
 #include <viewer/event_outlines.hpp>
 #include <viewer/event_source.hpp>
+#include <viewer/project_recording.hpp>
 
 #include "detail/file_io.hpp"
 #include "event/event_input.hpp"
@@ -173,17 +174,8 @@ EventSource loadEvents(std::string_view json, std::string_view format,
         if (!indexed) {
             source.events.push_back(decodeEventRecord(bytes));
         } else {
-            // An archive member already lives in memory. Keep an immutable
-            // copy because ProjectFs may replace its backing storage.
-            auto buffer = std::make_shared<std::vector<std::byte>>(bytes.begin(), bytes.end());
-            source.recording = std::make_shared<EventRecording>(
-                buffer->size(), [buffer](std::uint64_t offset, std::size_t n) {
-                    if (offset > buffer->size() || n > buffer->size() - offset) {
-                        throw Error(codes::kFatalEventRecording, "Invalid NHE slice");
-                    }
-                    auto slice = std::span{*buffer}.subspan(static_cast<std::size_t>(offset), n);
-                    return std::vector<std::byte>(slice.begin(), slice.end());
-                });
+            auto owned = ByteBuffer{std::vector<std::byte>{bytes.begin(), bytes.end()}};
+            source.recording = std::make_shared<EventRecording>(projectRecording(std::move(owned)));
         }
         return source;
     }

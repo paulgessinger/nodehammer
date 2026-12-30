@@ -7,9 +7,9 @@ including which capabilities exist today, which need additions to (or
 simplifications of) the base interface, and which are best expressed as new
 concrete backends or decorators.
 
-The [event workflow proposal](project-event-workflow.md) applies these modes
-to private recordings, bundled examples and published runs. It proposes an
-explicit native action for opening a publication in Viewer mode.
+The [event workflow](project-event-workflow.md) applies these modes
+to private recordings, bundled examples and published runs. A native action for
+opening a publication in Viewer mode remains future work.
 
 ---
 
@@ -38,7 +38,7 @@ readers who never open this document — keep the two in sync when a term change
 |---|---|
 | **Working set** | the live editable `ZipWorkingSet` that *is* the project (web always; native archive mode). |
 | **Archive** | a serialized **`.nhproj`** (ZIP container; PK magic intact) of a working set — the portable, publishable content unit. No `.zip` projects, no legacy formats. |
-| **Project manifest** | root `nodehammer.toml` *inside* the archive: `[project]` (entry config/geometry keys) + `[view]` (initial steer). Makes an archive self-describing on every platform. |
+| **Project manifest** | root `nodehammer.toml` *inside* the archive: `[project]` (entry keys and units), `[events]` (optional example) and `[view]` (initial steer). Makes an archive self-describing on every platform. |
 | **Sidecar** | the `nh_manifest.json` next to `index.html` (already fetched by convention on load; 404 → app mode). Points at archive(s) + carries deployment presentation (lock, steer overrides). |
 | **Steer** (view-state) | camera / angle-cut / rotation / toggles / selected-archive — the ephemeral per-link layer that lives in the URL query. |
 | **Provenance** | `Empty \| Local(name) \| Remote(url)` — where the working set came from; drives persistence + posture. |

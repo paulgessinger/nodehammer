@@ -381,8 +381,18 @@
             setBoolOpt(viewerOpts, 'embed', 'embed');
             setBoolOpt(viewerOpts, 'compact', 'compact');
             if (live && !embed) viewerOpts.liveEvents = true;
-            const published = !live && manifest.events && typeof manifest.events.source === 'string';
-            if (manifest.events?.worldScale !== undefined) viewerOpts.eventWorldScale = manifest.events.worldScale;
+            // A recording belongs to the detector named by this sidecar.
+            // Compare resolved URLs so a shared absolute link still matches.
+            let samePublication = !archiveRef && !manifest.archive;
+            if (viewerOpts.archive && manifest.archive) {
+                try {
+                    samePublication = viewerOpts.archive === new URL(manifest.archive, window.location.href).href;
+                } catch {
+                    // A valid archive override can still open independently.
+                }
+            }
+            const published = samePublication && !live && manifest.events && typeof manifest.events.source === 'string';
+            if (samePublication && manifest.events?.worldScale !== undefined) viewerOpts.eventWorldScale = manifest.events.worldScale;
             if (published) {
                 viewerOpts.publishedEvents = true;
                 viewerOpts.eventFormat = manifest.events.format;
@@ -452,7 +462,7 @@
                         const ordinal = override ? params.get('eventIndex') || '' : String(manifest.events.initialIndex ?? '');
                         const key = (override ? params.get('event') : manifest.events.initialEvent) || '';
                         Module.openEventFile(new URL(manifest.events.source,window.location.href),
-                            Module.ccall('nh_events_begin', 'number', [], []), key, ordinal);
+                            Module.ccall('nh_events_begin', 'number', ['number'], [1]), key, ordinal);
                     }
                 },
             };

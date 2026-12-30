@@ -502,7 +502,7 @@ EM_JS(void, nh_viewer_open_event_picker, (), {
         if (!file) {
             return;
         }
-        var request_id = Module['ccall']('nh_events_begin', 'number', [], []);
+        var request_id = Module['ccall']('nh_events_begin', 'number', ['number'], [0]);
         if (file.name.toLowerCase().endsWith('.nhe') && Module['openEventFile']) {
             Module['openEventFile'](file,request_id);
             return;
@@ -820,9 +820,9 @@ void nh_viewer_end_upload_batch(void * /*handle*/) {
 }
 
 EMSCRIPTEN_KEEPALIVE
-std::uint32_t nh_events_begin() {
+std::uint32_t nh_events_begin(bool published) {
     auto *app = nodehammer::viewer::App::instance();
-    return app ? app->beginPublishedEvents() : 0;
+    return app ? app->beginBrowserEvents(published) : 0;
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -857,6 +857,7 @@ void nh_events_receive(std::uint32_t request, std::uint32_t token, double total,
                 throw std::invalid_argument("Unsupported event recording size");
             }
             auto recording = std::make_shared<viewer::BrowserRecording>();
+            recording->published = published;
             auto keep =
                 std::shared_ptr<void>(nullptr, [token](void *) { nh_release_events(token); });
             recording->fetch = [token, keep, window](std::uint32_t id,

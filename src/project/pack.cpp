@@ -216,13 +216,16 @@ PackResult pack(const PackOptions &options) {
 
     // One manifest write for both kinds of input, from the same serializer the
     // walk would have used, so the two paths cannot drift into two shapes.
+    bool omitted = false;
+    const auto scale =
+        embed ? viewer::folderDetectorScale(fs, *configKey, geometryKey, &omitted) : std::nullopt;
     const auto toml =
-        viewer::serializeProjectManifest(viewer::ProjectManifest{*configKey, geometryKey});
+        viewer::serializeProjectManifest(viewer::ProjectManifest{*configKey, geometryKey, scale});
     const auto *first = reinterpret_cast<const std::byte *>(toml.data());
     ws.writeEntry(std::string{viewer::kProjectManifestKey},
                   std::vector<std::byte>(first, first + toml.size()));
 
-    return PackResult{ws.serialize(), mount, *configKey, geometryKey, !embed};
+    return PackResult{ws.serialize(), mount, *configKey, geometryKey, !embed, scale, omitted};
 }
 
 } // namespace nodehammer::project

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <viewer/byte_buffer.hpp>
 #include <viewer/event_source.hpp>
 #include <viewer/native_job.hpp>
 
@@ -17,12 +18,13 @@ namespace nodehammer::viewer {
 /// The worker never borrows storage from the viewer or its project filesystem.
 struct EventLoadRequest {
     std::uint32_t request{};
-    std::variant<std::filesystem::path, std::string, EventSource> input;
+    std::variant<std::filesystem::path, std::string, ByteBuffer, EventSource> input;
     EventDisplayOptions options{};
     std::optional<std::size_t> index{};
     std::string format{"auto"};
     std::optional<double> energy_scale{};
     std::string key{};
+    std::string project_key{};
     /// Reuse a decoded scene when display options changed during preparation.
     EventScene decoded{};
 };

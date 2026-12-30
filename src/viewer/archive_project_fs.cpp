@@ -4,11 +4,14 @@
 #include <viewer/archive_export.hpp>
 #include <viewer/zip_working_set.hpp>
 
+#include <algorithm>
 #include <cstring>
 #include <exception>
+#include <format>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -58,18 +61,39 @@ struct ArchiveProjectFs::Impl {
     std::vector<std::string> warning_msgs;
 
     std::uint64_t generation{0};
+    std::uint64_t last_content_change{1};
+    std::optional<ProjectManifest> manifest;
 
     /// Per-directory listing cache, keyed by normalised dir key (empty = root).
     /// Cleared en masse on any generation bump.
     mutable std::unordered_map<std::string, std::vector<DirNode>> dir_cache;
     mutable std::mutex dir_cache_mu;
 
-    void invalidateListing() {
+    void invalidateListing(bool event_edit = false) {
         {
             std::lock_guard<std::mutex> lk(dir_cache_mu);
             dir_cache.clear();
         }
         ++generation;
+        manifest.reset();
+        if (!event_edit) {
+            last_content_change = generation;
+        }
+    }
+
+    void saveSettings(const ProjectManifest &settings,
+                      ProjectSetting field = ProjectSetting::EventSource) {
+        if (!ws || settings.config_key.empty() || settings.geometry_key.empty()) {
+            throw std::runtime_error("Select a detector project before saving event settings");
+        }
+        const auto file = ws->read(kProjectManifestKey);
+        if (!file) {
+            throw std::runtime_error("Cannot read nodehammer.toml");
+        }
+        const auto text = editProjectManifest(file->span(), settings, field);
+        const auto bytes = std::as_bytes(std::span{text});
+        ws->writeEntry(kProjectManifestKey, std::vector<std::byte>{bytes.begin(), bytes.end()});
+        invalidateListing(true);
     }
 };
 
@@ -148,6 +172,14 @@ ResolveResult ArchiveProjectFs::resolve(std::string_view key) const {
 
 std::uint64_t ArchiveProjectFs::generation() const { return impl_->generation; }
 
+bool ArchiveProjectFs::inputsChangedSince(std::uint64_t previous,
+                                          std::span<const std::string> keys) const {
+    // Saving event settings still advances persistence and the project tree.
+    // No geometry inputs were replaced unless they include the manifest itself.
+    return previous < impl_->last_content_change || previous > generation() ||
+           std::ranges::find(keys, kProjectManifestKey) != keys.end();
+}
+
 std::span<const DirNode> ArchiveProjectFs::list(std::string_view dir) const {
     if (!impl_->ws) {
         return {};
@@ -213,6 +245,16 @@ void ArchiveProjectFs::addBytes(std::string_view filename, std::span<const std::
     const bool replacing = impl_->ws->contains(key);
 
     std::vector<std::byte> copy(bytes.begin(), bytes.end());
+    if (replacing && manifest().event_source == key) {
+        // Confirming a file replacement does not opt the new data into
+        // automatic playback or carry an ordinal from an unrelated file.
+        try {
+            clearEventSource();
+        } catch (const std::exception &error) {
+            pushError(std::string{"Cannot clear the previous event selection: "} + error.what());
+            return;
+        }
+    }
     impl_->ws->writeEntry(key, std::move(copy));
 
     if (replacing) {
@@ -262,6 +304,10 @@ void ArchiveProjectFs::removeKey(std::string_view key) {
     if (!impl_->ws->contains(k)) {
         return;
     }
+    auto settings = manifest();
+    if (settings.event_source == k) {
+        clearEventSource();
+    }
     impl_->ws->removeEntry(k);
     impl_->invalidateListing();
 }
@@ -305,6 +351,14 @@ void ArchiveProjectFs::moveKey(std::string_view from_key, std::string_view to_ke
         return; // source vanished between plan and commit
     }
     const auto sp = bytes->span();
+    auto settings = manifest();
+    if (settings.event_source == fromK) {
+        settings.event_source = toK;
+        impl_->saveSettings(settings);
+    } else if (settings.event_source == toK) {
+        // Replacing a recording with an unrelated file invalidates its selector.
+        clearEventSource();
+    }
     impl_->ws->writeEntry(toK, std::vector<std::byte>(sp.begin(), sp.end()));
     impl_->ws->removeEntry(fromK);
     impl_->invalidateListing();
@@ -317,6 +371,31 @@ const std::filesystem::path &ArchiveProjectFs::path() const { return impl_->arch
 bool ArchiveProjectFs::isBound() const { return !impl_->archive_path.empty(); }
 
 bool ArchiveProjectFs::dirty() const { return impl_->ws && impl_->ws->dirty(); }
+
+ProjectManifest ArchiveProjectFs::manifest() const {
+    if (!impl_->manifest && impl_->ws) {
+        const auto file = impl_->ws->read(kProjectManifestKey);
+        impl_->manifest = file ? parseProjectManifest(file->span()).value_or(ProjectManifest{})
+                               : ProjectManifest{};
+    }
+    return impl_->manifest.value_or(ProjectManifest{});
+}
+
+ByteBuffer ArchiveProjectFs::eventMember(std::string_view key) const {
+    if (impl_->ws && validEventMember(key)) {
+        if (const auto bytes = impl_->ws->read(key)) {
+            return *bytes;
+        }
+    }
+    throw std::runtime_error(std::format("Could not read project event recording: {}", key));
+}
+
+void ArchiveProjectFs::clearEventSource() {
+    auto settings = manifest();
+    settings.event_source.clear();
+    settings.initial_index = 0;
+    impl_->saveSettings(settings);
+}
 
 std::vector<std::byte> ArchiveProjectFs::serialize() const {
     if (!impl_->ws) {

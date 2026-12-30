@@ -103,6 +103,28 @@ TEST_CASE("a packed archive names its own entry points", "[project][pack]") {
     CHECK(entryText(ws, "odd.nhb.zst") == "NHB-not-really");
 }
 
+TEST_CASE("packing a folder inherits only the matching detector's units", "[project][pack]") {
+    TempDir src;
+    const auto config = src.write("scene.toml", "[project]\n");
+    const auto blob = fakeBlob(src, "odd.nhb.zst");
+    src.write("nodehammer.toml", "[project]\nconfig='scene.toml'\ngeometry='odd.nhb.zst'\n"
+                                 "world_scale=0.1\n[events]\nsource='private.nhe'\n");
+    src.write("private.nhe", "private");
+    const auto packed = project::pack({.config = config, .geometry = blob});
+    CHECK(packed.events_omitted);
+    auto ws = openPacked(packed);
+    const auto manifest = viewer::parseProjectManifest(ws.read("nodehammer.toml")->span());
+    REQUIRE(manifest);
+    CHECK(manifest->world_scale == 0.1f);
+    CHECK(manifest->event_source.empty());
+    CHECK_FALSE(ws.contains("private.nhe"));
+
+    const auto other = fakeBlob(src, "other.nhb");
+    const auto unrelated = project::pack({.config = config, .geometry = other});
+    CHECK_FALSE(unrelated.world_scale);
+    CHECK_FALSE(unrelated.events_omitted);
+}
+
 TEST_CASE("the include chain comes along, with its keys intact", "[project][pack]") {
     // The keys are the point. `scene.toml` says `include = "common/base.toml"`,
     // so the archive has to hold that exact key for the include to resolve

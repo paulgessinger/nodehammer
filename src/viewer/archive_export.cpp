@@ -5,13 +5,10 @@
 #include <viewer/project_fs.hpp>
 #include <viewer/project_manifest.hpp>
 
-#include <toml++/toml.hpp>
-
 #include <algorithm>
 #include <deque>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -164,80 +161,14 @@ void collectClosure(const ProjectFs &fs, ZipWorkingSet &ws, std::string_view con
     }
 }
 
-void stampRoots(ZipWorkingSet &ws, std::string_view config_key, std::string_view geometry_key) {
+void stampRoots(ZipWorkingSet &ws, std::string_view config_key, std::string_view geometry_key,
+                std::optional<float> scale = {}) {
     if (!config_key.empty() && !geometry_key.empty()) {
         const auto toml = serializeProjectManifest(
-            ProjectManifest{std::string{config_key}, std::string{geometry_key}});
+            ProjectManifest{std::string{config_key}, std::string{geometry_key}, scale});
         const auto *bytes = reinterpret_cast<const std::byte *>(toml.data());
         ws.writeEntry(kProjectManifestKey, std::vector<std::byte>(bytes, bytes + toml.size()));
     }
-}
-
-// toml++ counts Unicode code points, starting after any UTF-8 byte order mark.
-std::size_t manifestOffset(std::string_view text, toml::source_position target) {
-    toml::source_position pos{1, 1};
-    std::size_t offset = text.starts_with("\xEF\xBB\xBF") ? 3 : 0;
-    while (offset < text.size() && pos != target) {
-        if (text[offset] == '\n') {
-            ++pos.line;
-            pos.column = 1;
-        } else {
-            ++pos.column;
-        }
-        do {
-            ++offset;
-        } while (offset < text.size() && (static_cast<unsigned char>(text[offset]) & 0xC0) == 0x80);
-    }
-    if (pos != target) {
-        throw std::runtime_error("Invalid project manifest source position");
-    }
-    return offset;
-}
-
-// Locate each key in the current text so either edit can add a missing value.
-// Keep the original comments, view and unrecognised keys byte for byte.
-bool setLooseRoot(std::string &text, std::string_view key, std::string_view path) {
-    const auto table = toml::parse(text);
-    const auto *project = table["project"].as_table();
-    if (!project && (table.contains("project") || !table["view"].is_table())) {
-        return false;
-    }
-    const auto value = table["project"][key];
-    std::ostringstream quoted;
-    quoted << toml::value{std::string{path}};
-    if (value) {
-        if (!value.is_string()) {
-            return false;
-        }
-        if (value.as_string()->get() != path) {
-            const auto &source = value.node()->source();
-            const auto start = manifestOffset(text, source.begin);
-            text.replace(start, manifestOffset(text, source.end) - start, quoted.str());
-        }
-        return true;
-    }
-
-    const std::string line = std::string{key} + " = " + quoted.str();
-    const std::string newline = text.contains("\r\n") ? "\r\n" : "\n";
-    if (!project) {
-        text += newline + "[project]" + newline + line + newline;
-    } else {
-        const auto start = manifestOffset(text, project->source().begin);
-        if (project->is_inline()) {
-            text.insert(start + 1, line + (project->empty() ? "" : ", "));
-        } else if (text.at(start) == '[') {
-            const auto next = text.find('\n', start);
-            if (next == std::string::npos) {
-                text += newline + line + newline;
-            } else {
-                text.insert(next + 1, line + newline);
-            }
-        } else {
-            // A dotted key such as project.config implicitly creates the table.
-            text.insert(start, "project." + line + newline);
-        }
-    }
-    return true;
 }
 
 bool refreshLooseRoots(ZipWorkingSet &ws, std::string_view config_key,
@@ -255,12 +186,7 @@ bool refreshLooseRoots(ZipWorkingSet &ws, std::string_view config_key,
     }
     const auto bytes = file->span();
     std::string text{reinterpret_cast<const char *>(bytes.data()), bytes.size()};
-    try {
-        if (!setLooseRoot(text, "config", config_key) ||
-            !setLooseRoot(text, "geometry", geometry_key)) {
-            return false;
-        }
-    } catch (const toml::parse_error &) {
+    if (!editProjectRoots(text, config_key, geometry_key)) {
         return false;
     }
     const auto updated = std::as_bytes(std::span{text});
@@ -289,14 +215,38 @@ ZipWorkingSet buildLooseArchive(const ProjectFs &bag, std::string_view config_ke
     return ws;
 }
 
+std::optional<float> folderDetectorScale(const ProjectFs &fs, std::string_view config_key,
+                                         std::string_view geometry_key, bool *events_omitted) {
+    const auto file = fs.resolve(kProjectManifestKey);
+    if (file.status == ResolveStatus::Ready) {
+        const auto manifest = parseProjectManifest(file.file.bytes.span());
+        if (manifest && manifest->config_key == config_key &&
+            manifest->geometry_key == geometry_key) {
+            if (events_omitted) {
+                *events_omitted = !manifest->event_source.empty();
+            }
+            return manifest->world_scale;
+        }
+    }
+    return std::nullopt;
+}
+
 ZipWorkingSet buildArchiveWorkingSet(const ProjectFs &fs, std::string_view config_key,
                                      std::string_view geometry_key,
-                                     std::vector<std::string> *skipped) {
+                                     std::vector<std::string> *skipped, bool *events_omitted) {
     ZipWorkingSet ws = ZipWorkingSet::create();
+    if (events_omitted) {
+        *events_omitted = false;
+    }
     if (fs.listingIsComplete()) {
         collectListing(fs, ws, skipped);
     } else {
         collectClosure(fs, ws, config_key, geometry_key, skipped);
+        if (!config_key.empty() && !geometry_key.empty()) {
+            stampRoots(ws, config_key, geometry_key,
+                       folderDetectorScale(fs, config_key, geometry_key, events_omitted));
+            return ws;
+        }
     }
 
     // Stamp the roots into the archive so it is self-describing, the way
@@ -305,9 +255,11 @@ ZipWorkingSet buildArchiveWorkingSet(const ProjectFs &fs, std::string_view confi
     // for someone to pick a config out of the tree — it knows what it contains,
     // just not what to build.
     //
-    // Written last so that on a complete backend it supersedes any manifest the
-    // listing walk copied in: the roots being exported are the current ones.
-    stampRoots(ws, config_key, geometry_key);
+    // On a complete backend update only the roots, preserving a bundled
+    // example, detector scale and the original view.
+    if (!refreshLooseRoots(ws, config_key, geometry_key)) {
+        stampRoots(ws, config_key, geometry_key);
+    }
     return ws;
 }
 

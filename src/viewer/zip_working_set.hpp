@@ -59,6 +59,7 @@ class ZipWorkingSet {
     /// True if `key` currently resolves to bytes (override present, or an
     /// original that hasn't been removed).
     bool contains(std::string_view key) const;
+    std::optional<std::uint64_t> entrySize(std::string_view key) const;
 
     /// Bytes for `key`: the override if one was written, else the original
     /// (decompressed and cached on first hit). nullopt if the key was removed
@@ -72,6 +73,9 @@ class ZipWorkingSet {
     /// Remove an entry from the effective view (tombstones an original, or
     /// drops a pending override). Sets dirty.
     void removeEntry(std::string_view key);
+
+    /// All effective files, including entries outside the normalized tree.
+    std::vector<std::string> fileKeys() const;
 
     /// Immediate children of `prefix` ("" or "/" for the root), synthesizing
     /// virtual directories from key prefixes. Sorted by name.

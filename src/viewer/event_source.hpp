@@ -26,6 +26,7 @@ struct EventDetector;
 struct BrowserRecording {
     EventIndex index;
     std::function<void(std::uint32_t, std::span<const EventIndexEntry>)> fetch;
+    bool published{};
 };
 
 struct EventSource {
@@ -35,7 +36,9 @@ struct EventSource {
     std::shared_ptr<const EventRecording> recording{};
     std::shared_ptr<const BrowserRecording> browser{};
     std::size_t ordinal{};
-    bool published{}; ///< Only a manifest resource can be reopened from a shared URL.
+    bool published{};          ///< Only a manifest resource can be reopened from a shared URL.
+    std::string project_key{}; ///< Nonempty only for an archive or project file.
+    bool live{};               ///< Keep provenance after a producer disconnects.
 
     [[nodiscard]] std::size_t size() const;
     [[nodiscard]] std::string key(std::size_t i) const;

@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(__dirname, '../../web/index.html'), 'utf8
 const script = new vm.Script(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
 
 async function shell(query, { defaults = {}, origin = 'https://example.org/app/', framed = false,
-                              events, compact = false, gpu, storage, start, optionsOnly = false } = {}) {
+                              archive, events, compact = false, gpu, storage, start, optionsOnly = false } = {}) {
     let options, loader;
     const elements = {}, listeners = {};
     const page = {
@@ -19,7 +19,7 @@ async function shell(query, { defaults = {}, origin = 'https://example.org/app/'
         matchMedia: () => ({ matches: compact }),
         addEventListener(name, fn) { listeners[name] = fn; },
         setInterval() { return 1; }, clearInterval() {},
-        fetch: async () => ({ ok: true, json: async () => ({ defaults, events }) }),
+        fetch: async () => ({ ok: true, json: async () => ({ defaults, events, archive }) }),
         Response, TransformStream, WebAssembly,
         document: {
             getElementById(id) {
@@ -554,6 +554,22 @@ test('published event options reach the viewer in embed mode', async () => {
         embed: true, publishedEvents: true, eventWorldScale: 0.1,
         eventFormat: 'phoenix', eventEnergyScale: 0.001,
     });
+});
+
+test('recording and detector scale follow the chosen archive', async () => {
+    const events = { source: 'events.nhe', initialIndex: 2, worldScale: 0.1 };
+    const manifest = { archive: 'odd.nhproj', events, optionsOnly: true };
+    const same = await shell('?archive=https://example.org/app/odd.nhproj', manifest);
+    assert.equal(same.options.publishedEvents, true);
+    assert.equal(same.options.eventWorldScale, 0.1);
+    const other = await shell('?archive=other.nhproj&eventIndex=2', manifest);
+    assert.equal(other.options.archive, 'https://example.org/app/other.nhproj');
+    assert.equal(other.options.publishedEvents, undefined);
+    assert.equal(other.options.eventWorldScale, undefined);
+    const scaleOnly = await shell('?archive=other.nhproj', {
+        ...manifest, events: { worldScale: 0.1 },
+    });
+    assert.equal(scaleOnly.options.eventWorldScale, undefined);
 });
 
 test('a rejected monitor sample retains a usable Stop while waiting for the next sample', async () => {

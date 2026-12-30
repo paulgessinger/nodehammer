@@ -121,6 +121,10 @@ void registerCmdProject(CLI::App &app, const CliOptions &options, ir::ImporterRe
             say("root      {}", packed.root.string());
             say("config    {}", packed.configKey);
             say("geometry  {}{}", packed.geometryKey, packed.imported ? " (imported)" : "");
+            if (packed.events_omitted) {
+                say("The folder's default recording was excluded. Pack includes detector inputs "
+                    "only.");
+            }
             // The path alone on stdout, so `$(nodehammer project pack ...)` is
             // the archive and not a report about it. Not narration and not
             // silenced by `-q`: it is what the command was asked for.
@@ -221,6 +225,16 @@ void registerCmdProject(CLI::App &app, const CliOptions &options, ir::ImporterRe
                 if (const auto manifest = viewer::parseProjectManifest(toml->span())) {
                     std::println("config    {}", manifest->config_key);
                     std::println("geometry  {}", manifest->geometry_key);
+                    if (manifest->world_scale) {
+                        std::println("scale     {} detector units per mm", *manifest->world_scale);
+                    }
+                    if (!manifest->event_source.empty()) {
+                        std::println("events    {} (index {})", manifest->event_source,
+                                     manifest->initial_index);
+                    }
+                    if (!manifest->event_error.empty()) {
+                        std::println("warning   {}", manifest->event_error);
+                    }
                 } else {
                     std::println("manifest  present but names no entry keys");
                 }

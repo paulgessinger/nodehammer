@@ -1,4 +1,5 @@
 #include <viewer/event_load_job.hpp>
+#include <viewer/project_recording.hpp>
 
 #include <utility>
 
@@ -16,8 +17,14 @@ EventLoadResult load(EventLoadRequest job) {
         } else if (const auto *bytes = std::get_if<std::string>(&job.input)) {
             result.source =
                 loadEvents(*bytes, job.format, job.energy_scale, &result.undecided_json);
+        } else if (auto *member = std::get_if<ByteBuffer>(&job.input)) {
+            result.source.recording =
+                std::make_shared<EventRecording>(projectRecording(std::move(*member)));
         } else {
             result.source = std::get<EventSource>(std::move(job.input));
+        }
+        if (!job.project_key.empty()) {
+            result.source.project_key = std::move(job.project_key);
         }
         result.index = result.source.find(job.key, job.index);
         const auto scene =

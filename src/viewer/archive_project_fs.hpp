@@ -1,6 +1,7 @@
 #pragma once
 
 #include <viewer/project_fs.hpp>
+#include <viewer/project_manifest.hpp>
 #include <viewer/zip_working_set.hpp>
 
 #include <cstddef>
@@ -75,6 +76,8 @@ class ArchiveProjectFs final : public ProjectFs {
     std::span<const std::string> warnings() const override;
     ResolveResult resolve(std::string_view key) const override;
     std::uint64_t generation() const override;
+    bool inputsChangedSince(std::uint64_t previous,
+                            std::span<const std::string> keys) const override;
     std::span<const DirNode> list(std::string_view dir = {}) const override;
     void rescan() override;
 
@@ -102,6 +105,12 @@ class ArchiveProjectFs final : public ProjectFs {
     /// True if there are unsaved working-set edits.
     bool dirty() const;
 
+    /// Event metadata is cached until the next archive mutation. No manifest
+    /// means an empty result, e.g. for a new browser working set.
+    ProjectManifest manifest() const;
+    /// Always resolve by exact member key (including in a restored scratch set).
+    ByteBuffer eventMember(std::string_view key) const;
+
     /// The current effective state serialized to a fresh ZIP blob (originals −
     /// removals + overrides). Feeds the web "Download archive" path.
     std::vector<std::byte> serialize() const;
@@ -120,6 +129,7 @@ class ArchiveProjectFs final : public ProjectFs {
 #endif
 
   private:
+    void clearEventSource();
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

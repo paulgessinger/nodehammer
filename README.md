@@ -125,8 +125,8 @@ natively, in the browser, and behind a published link.
 |---|---|
 | **Working set** | the live, editable in-memory project (`ZipWorkingSet`) — what the viewer edits |
 | **Archive** | a serialized `.nhproj` of a working set — the portable, publishable unit |
-| **Project manifest** | root `nodehammer.toml` *inside* the archive: `[project]` entry keys + `[view]` initial steer |
-| **Sidecar** | `nh_manifest.json` next to `index.html` — points at archive(s), carries deployment presentation (lock, steer overrides) |
+| **Project manifest** | root `nodehammer.toml` *inside* the archive: `[project]` roots and units, `[events]` example and `[view]` initial steer |
+| **Sidecar** | `nh_manifest.json` next to `index.html` — names the archive and optional external recording, with lock and view settings |
 | **Steer** | view-state (camera, angle cut, rotation, toggles) — the ephemeral per-link layer, committed to the URL query |
 | **Provenance** | `Empty \| Local(name) \| Remote(url)` — where the working set came from; drives persistence and posture |
 | **Package** | the self-contained static folder emitted by **Publish** — drop it on any static host, zero server code |

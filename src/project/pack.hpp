@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 namespace nodehammer::ir {
 class ImporterRegistry;
 }
@@ -58,6 +59,8 @@ struct PackResult {
     std::string geometryKey;
     /// True when `geometry` was imported rather than embedded verbatim.
     bool imported{false};
+    std::optional<float> world_scale{};
+    bool events_omitted{false};
 };
 
 /// Pack `options` into `.nhproj` bytes. Throws `Error` for anything that would

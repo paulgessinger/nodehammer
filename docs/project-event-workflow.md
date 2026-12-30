@@ -12,8 +12,8 @@ unchanged.
   through the **Project** panel or a regular drop can put their bytes in the
   project. A project event file can be opened from its context menu.
 - The [archive manifest](../src/viewer/project_manifest.hpp) names the detector
-  config and geometry. The viewer also reads `[view]`. There is no default
-  event source in the archive.
+  config and geometry. The viewer also reads `[view]`, detector units and
+  an optional opening event from the project.
 - [CLI staging](../src/web/stage.cpp) can put an indexed NHE recording or
   a JSON map up to 64 MiB beside the archive and identify it in
   `nh_manifest.json`. [Browser publishing](../src/viewer/app.cpp) packages
@@ -69,67 +69,41 @@ can download the archive can read every member, including a bundled example
 hidden by another source. Downloading only the archive leaves a separate
 recording behind. Offer the whole publication for offline replay.
 
-## Proposed storage and selection rules
+## Project and publication settings
 
-Keep the existing `.nhproj` container. Add an optional detector scale to
-`[project]` and an optional `[events]` table for one offline example.
-This `nodehammer.toml` syntax is illustrative.
+The root `nodehammer.toml` inside the project names the detector files.
+The detector scale and event table are optional. A bundled example is an
+indexed NHE member, even for a single event.
 
 ```toml
 [project]
 config = "detector.toml"
 geometry = "detector.nhb"
-world_scale = 0.1  # detector units per mm, here cm
+world_scale = 0.1  # detector units per mm
 
 [events]
 source = "events/example.nhe"
 initial_index = 0
 ```
 
-Resolve the source as an archive member through [ProjectFs](../src/viewer/project_fs.hpp).
-Use an [indexed NHE recording](event-recording.md) even for one event.
-Save the complete event with its associations, independently of visible
-cuts or animation progress.
+When packing a folder, `nodehammer project pack` keeps the detector scale
+if the config and geometry blob match the entries in the root manifest.
+The folder's recording stays private. Use `--event-file` to publish a separate run.
 
-Apply the detector scale to private, live, published and bundled events.
-An explicit session override wins, followed by the configured detector
-scale, then an exact catalog match for the event, then 1. Show the unit
-choice. Publish a configured scale as `events.worldScale` even without a
-recording. Leave this field absent when no scale is configured so that a
-fallback for one event cannot mask a catalog match for another.
+Use `nodehammer project info detector.nhproj` to check the saved settings
+and files. The native viewer accepts `--event-index` or a unique
+`--event-key` to select a different event in a bundled recording.
 
-Archive members materialize in memory. Keep large recordings outside the
-archive, with the existing sidecar's `events.source` relative to the site.
-Both publishing paths should write the same sidecar. Use immutable filenames,
-HTTP range reads on web and indexed file reads on native.
-[Pack JiveXML or JSON](events-cli.md) once for replay.
+The separate `nh_manifest.json` next to the web runtime names the published
+archive and any external recording. Its `events.source` is relative to the
+site. The recording takes precedence over a bundled example. An explicitly
+opened private source or live connection takes precedence over either.
+Event selections apply only to their own source. A missing or ambiguous
+event produces a diagnostic and leaves the detector available for inspection.
 
-1. Pick one source. Explicit local file or live input takes precedence,
-   followed by the publication source, then the bundled example. Stop a live
-   session before switching to a file.
-2. Select within that source. An explicit ordinal or unique key overrides
-   its own default, then fall back to index zero. A shared `?eventIndex=1`
-   applies only to the publication's chosen recording. Never carry a selector
-   across sources. Report missing records and ambiguous keys. Keep the
-   detector usable if its event fails to load.
-3. Keep [detector revision and scale checks](event-catalog.md#matching-a-detector).
-   Suppress incompatible sensor outlines. Seeking or replaying an animation
-   must neither rebuild the detector nor advance a waiting producer.
-
-Keep local paths, live endpoints, credentials and producer session IDs out
-of saved defaults and links. Require explicit export to turn a live step
-into an offline example. A published project never starts a listener.
-
-## Suggested first release
-
-Start with one explicitly included example. Keep full runs external until
-we have measured browser memory for larger archives. Open a native publication
-through an explicit **Open publication** action so that opening a watched
-project directory keeps its current behavior.
-
-Use the same acceptance check on both platforms. Open a detector, attach
-a private recording and save. A clean reopen should contain only the detector.
-Include one event and reopen offline to check the event key, detector scale,
-associations and camera. Publish the full run separately and open a link to
-the second event. Verify that downloading the archive alone contains only
-the explicitly included example and no local paths or live connection details.
+In the [web application](viewer-project-strategy.md), local edits are
+recoverable via IndexedDB. A published URL reloads the deployment and
+leaves that recovery copy alone. Download the archive and open it in the
+application for persistent editing. The native application opens archives
+and watched folders. A separate native **Open publication** action remains
+future work.
