@@ -32,7 +32,7 @@ struct IblSettings {
     int irradiance_samples{1024}; ///< cosine-hemisphere samples per irradiance pixel
     int prefilter_samples{512};   ///< GGX importance samples per prefilter pixel
 
-    SkyModel sky_model{RenderQualitySettings{}.sky_model};
+    SkyModel sky_model = RenderQualitySettings{}.sky_model;
 
     // Gradient model parameters. Unused under Nishita.
     glm::vec3 zenith_color{0.55f, 0.65f, 0.85f};
