@@ -569,7 +569,7 @@ jobs:
       # no bundles is the failure this package exists to make impossible, and it
       # is invisible in a build log -- `include-package-data` defaulting on would
       # produce exactly that, since the runtime is gitignored.
-      - name: The installed wheel holds the runtime, and nothing else
+      - name: Check the installed web runtime and license notices
         shell: bash
         run: |
           set -euo pipefail
@@ -589,16 +589,16 @@ jobs:
           from nodehammer_web import __version__, runtime_dir
 
           runtime = runtime_dir()
-          missing = [n for n in RUNTIME_FILES if not (runtime / n).is_file()]
+          # The wheel ships notices even though the viewer can run without them.
+          expected = (*RUNTIME_FILES, "THIRD-PARTY-NOTICES.txt")
+          missing = [n for n in expected if not (runtime / n).is_file()]
           if missing:
               sys.exit(f"::error::installed wheel is missing {', '.join(missing)}")
-          # Nothing *but* the runtime, which is the half a "missing" check cannot
-          # see: the staging used to glob, and a stale bundle from an old
-          # experiment rode along into the payload for 900 KB of nothing.
-          extra = sorted(p.name for p in runtime.iterdir() if p.name not in RUNTIME_FILES)
+          # Reject stray files such as stale bundles from an earlier build.
+          extra = sorted(p.name for p in runtime.iterdir() if p.name not in expected)
           if extra:
               sys.exit(f"::error::unexpected files in the runtime: {', '.join(extra)}")
-          print(f"nodehammer-web {__version__}: {len(RUNTIME_FILES)} files in {runtime}")
+          print(f"nodehammer-web {__version__}: {len(expected)} files in {runtime}")
           EOF
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
