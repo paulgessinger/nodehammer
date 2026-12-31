@@ -442,7 +442,7 @@ struct App::Impl {
     // swapchain pass that hosts the UI draw, so it runs at the top of onFrame).
     IblSettings ibl_settings{};
     IblBaker ibl_baker_;
-    SkyModel installed_sky_model{SkyModel::Nishita};
+    SkyModel installed_sky_model{ibl_settings.sky_model};
 
     // CPU-side build orchestration: the BuildSession (walk → parse → import),
     // the off-loop SceneBuildJob (validate → select → dedup → wedge →

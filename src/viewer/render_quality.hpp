@@ -261,7 +261,7 @@ struct RenderQualitySettings {
     float contrast{1.9f};
     float saturation{1.0f};
 
-    SkyModel sky_model{SkyModel::Nishita};
+    SkyModel sky_model{SkyModel::Studio};
     /// Studio controls rotate and scale the baked light at lookup time.
     float studio_rotation_deg{0.f};
     float studio_tilt_deg{0.f};

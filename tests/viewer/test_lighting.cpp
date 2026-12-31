@@ -90,10 +90,9 @@ TEST_CASE("Only active lights request a shadow map", "[viewer][lighting]") {
     Config cfg;
     RenderQualitySettings quality;
     const auto defaults = sceneLighting(cfg, quality, false);
-    CHECK_FALSE(defaults.studio_shadow);
+    CHECK(defaults.studio_shadow);
     CHECK_FALSE(defaults.wedge_shadow);
 
-    quality.sky_model = SkyModel::Studio;
     quality.wedge_light = true;
     const auto closed = sceneLighting(cfg, quality, false);
     REQUIRE(closed.studio_shadow);
