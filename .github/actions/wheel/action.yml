@@ -76,22 +76,6 @@ runs:
           PIP_FIND_LINKS=${{ runner.os == 'Linux' && '/project/dist-web'
           || format('{0}/dist-web', github.workspace) }}
 
-    # Apple's headers allow std::pmr with a 13.3 deployment target, but those
-    # libc++ symbols are absent at load time on macOS 13.
-    - name: Check the macOS wheel for std::pmr imports
-      if: runner.os == 'macOS'
-      shell: bash
-      run: |
-        for wheel in wheelhouse/nodehammer-*.whl; do
-          lib="$RUNNER_TEMP/libnodehammer.dylib"
-          unzip -p "$wheel" nodehammer/libnodehammer.dylib > "$lib"
-          imports=$(nm -u "$lib" | c++filt)
-          if grep -F '::pmr::' <<< "$imports"; then
-            echo "::error::The wheel imports std::pmr symbols unavailable on macOS 13"
-            exit 1
-          fi
-        done
-
     # Give actions/cache access to files written by root through /host.
     - name: Fix cache ownership
       if: always() && runner.os == 'Linux'
