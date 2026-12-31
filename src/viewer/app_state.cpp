@@ -518,6 +518,12 @@ std::optional<ViewerConfigState> viewerConfigStateFromToml(std::string_view byte
     return state;
 }
 
+RenderQualitySettings mobileRenderQualityDefaults() {
+    RenderQualitySettings quality;
+    quality.wedge_light = true;
+    return quality;
+}
+
 RenderQualitySettings mobileRenderQualityDefaults(RenderQualitySettings previous) {
     // Older viewers automatically saved even untouched defaults. Upgrade that
     // pair once, keeping custom lighting combinations and all other settings.

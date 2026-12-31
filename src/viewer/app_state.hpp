@@ -77,8 +77,8 @@ parseManifestViewSteer(std::string_view toml_bytes);
 [[nodiscard]] std::optional<ViewerConfigState> viewerConfigStateFromToml(std::string_view bytes);
 
 /// Seed a new mobile profile, optionally from the previous shared profile.
-[[nodiscard]] RenderQualitySettings
-mobileRenderQualityDefaults(RenderQualitySettings previous = {});
+[[nodiscard]] RenderQualitySettings mobileRenderQualityDefaults();
+[[nodiscard]] RenderQualitySettings mobileRenderQualityDefaults(RenderQualitySettings previous);
 
 [[nodiscard]] std::string renderQualityStateToToml(const RenderQualitySettings &quality);
 [[nodiscard]] std::optional<RenderQualitySettings>

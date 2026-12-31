@@ -296,7 +296,7 @@ TEST_CASE("render quality state round-trips through TOML") {
     quality.tonemap_mode = TonemapMode::Reinhard;
     quality.contrast = 1.3f;
     quality.saturation = 0.8f;
-    quality.sky_model = SkyModel::Studio;
+    quality.sky_model = SkyModel::Nishita;
     quality.studio_rotation_deg = -135.f;
     quality.studio_tilt_deg = 30.f;
     quality.studio_intensity = 1.4f;
@@ -449,6 +449,7 @@ TEST_CASE("Mobile lighting starts in Studio and lights the wedge only when open"
 
 TEST_CASE("Mobile profiles upgrade only the old default lighting pair", "[viewer][lighting]") {
     RenderQualitySettings previous;
+    previous.sky_model = SkyModel::Nishita;
     previous.studio_rotation_deg = 25.f;
     previous.cast_shadows = false;
     const auto mobile = mobileRenderQualityDefaults(previous);
@@ -464,10 +465,10 @@ TEST_CASE("Mobile profiles upgrade only the old default lighting pair", "[viewer
     CHECK(mobileRenderQualityDefaults(previous).sky_model == SkyModel::Nishita);
 }
 
-TEST_CASE("saved lighting settings keep legacy defaults and respect slider limits") {
+TEST_CASE("Missing or invalid sky models use Studio and lighting sliders respect limits") {
     const auto legacy = renderQualityStateFromToml("[render]\nenable_background = false");
     REQUIRE(legacy);
-    CHECK(legacy->sky_model == SkyModel::Nishita);
+    CHECK(legacy->sky_model == SkyModel::Studio);
     CHECK_FALSE(legacy->wedge_light);
 
     const auto bounded = renderQualityStateFromToml(R"(
@@ -480,7 +481,7 @@ wedge_light_intensity = -2
 wedge_light_tilt_deg = 85
 )");
     REQUIRE(bounded);
-    CHECK(bounded->sky_model == SkyModel::Nishita);
+    CHECK(bounded->sky_model == SkyModel::Studio);
     CHECK(bounded->studio_rotation_deg == 180.f);
     CHECK(bounded->studio_tilt_deg == -90.f);
     CHECK(bounded->studio_intensity == 4.f);

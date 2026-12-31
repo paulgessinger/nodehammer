@@ -424,10 +424,11 @@ bypass progressive AA. PNG exports use their own antialiasing settings.
 
 ### Lighting a cutaway
 
-Enable **PBR / IBL** and choose **View > Lighting > sky model > Studio**.
+The viewer starts with **Studio** lighting and remembers your settings.
+To switch back to Studio, enable **PBR / IBL** and choose
+**View > Lighting > sky model > Studio**.
 Rotate the lights around the beam axis, tilt them toward an endcap and adjust
 their intensity. The reflections move while the dark backdrop stays fixed.
-The viewer saves these controls and keeps Nishita as the initial sky.
 
 With an angle or boolean cut active, enable **wedge light** to shine through
 the middle of the opening. It follows the cut with any sky. Use its **tilt**
