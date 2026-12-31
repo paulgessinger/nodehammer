@@ -13,7 +13,9 @@ along each sensitive placement path. The readout descriptor encodes them as
 a 64-bit volume ID. Pixel or strip channel coordinates belong on the event.
 The inspector can decode the contiguous unsigned prefix of the descriptor.
 A missing readout, absent IDs or unknown field leaves the placement unbound
-and produces NH0109 unless the callback handles it.
+and produces NH0109 unless the callback handles it. If multiple placements
+share a native key, the importer warns and omits all occurrences of that
+key while keeping unique bindings in the same readout.
 
 The bundled ODD already contains 92,344 bindings across 12 readouts. For
 example, the first barrel sensor in the demo is `{"PixelBarrelReadout", 6}`.
@@ -21,7 +23,7 @@ Use the revision of the published NHB and the same readout and ID in events.
 
 Both native adapters accept a synchronous callback. Return `ctx.useDefault()`
 to keep the backend choice, `ctx.skip()` to omit the placement or
-`ctx.bind(readout, id)` to supply its single key. Duplicate keys fail validation.
+`ctx.bind(readout, id)` to supply its single key. Duplicate explicit keys fail validation.
 Throw an exception to fail the import. Native objects and path spans are
 borrowed only for the callback. Paths contain zero-based daughter indices
 from the root. The importer assigns source ordinals.

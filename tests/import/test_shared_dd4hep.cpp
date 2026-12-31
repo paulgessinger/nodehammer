@@ -262,3 +262,28 @@ TEST_CASE("Missing DD4hep descriptors permit experiment bindings", "[import][dd4
     CHECK(custom.scene.detector->readouts.at("custom").front().ordinal == 2);
     CHECK(hasCode(custom.diags, nodehammer::codes::kWarnImportMissingIdentifier));
 }
+
+TEST_CASE("DD4hep keeps unique sensors when native IDs collide", "[import][dd4hep][shared]") {
+    Fixture fixture;
+    dd4hep::Readout readout{std::string{"Pixels"}};
+    readout.setIDDescriptor(dd4hep::IDDescriptor{"Pixels", "module:8,sensor:4"});
+    dd4hep::SensitiveDetector sd = fixture.sensor.volume().sensitiveDetector();
+    sd.setReadout(readout);
+    fixture.sensor.addPhysVolID("sensor", 1);
+    auto ambiguous = semantic::importDD4hep(*fixture.detector);
+    CHECK_FALSE(ambiguous.scene.detector);
+    CHECK(hasCode(ambiguous.diags, nodehammer::codes::kWarnImportMissingIdentifier));
+
+    auto third = fixture.detector->worldVolume().placeVolume(fixture.module);
+    third.addPhysVolID("module", 3);
+    const auto partial = semantic::importDD4hep(*fixture.detector);
+    REQUIRE(partial.scene.detector);
+    const auto &rows = partial.scene.detector->readouts.at("Pixels");
+    REQUIRE(rows.size() == 1);
+    CHECK(rows.front().id == 259);
+    CHECK(rows.front().ordinal == 8);
+    CHECK_FALSE(partial.diags.hasErrors());
+    const nodehammer::DD4hepOptions options{
+        .identifyElement = [](const auto &ctx) { return ctx.bind("custom", 7); }};
+    CHECK_THROWS_AS(semantic::importDD4hep(*fixture.detector, {}, options), std::invalid_argument);
+}

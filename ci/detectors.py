@@ -13,6 +13,15 @@ import examples
 import fccee
 
 
+def run_worker(work):
+    # Binding exceptions carry native Diagnostic objects that cannot cross
+    # a process boundary. Preserve the message before the pool pickles it.
+    try:
+        return work()
+    except Exception as error:
+        raise RuntimeError(str(error)) from None
+
+
 def steer(tasks, outputs, jobs):
     """Only the coordinator writes summaries; workers own disjoint geometry folders."""
     reports = {suite: {} for suite in outputs}
@@ -21,7 +30,7 @@ def steer(tasks, outputs, jobs):
         (output / 'summary.json').write_text('{}\n')
     with ProcessPoolExecutor(max_workers=jobs, mp_context=multiprocessing.get_context('spawn'),
                              max_tasks_per_child=1) as pool:
-        pending = {pool.submit(work): (suite, label, metadata)
+        pending = {pool.submit(run_worker, work): (suite, label, metadata)
                    for suite, label, metadata, work in tasks}
         for future in as_completed(pending):
             suite, label, metadata = pending[future]

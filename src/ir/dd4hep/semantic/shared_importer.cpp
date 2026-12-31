@@ -206,11 +206,48 @@ std::optional<DetectorElementKey> defaultKey(const dd4hep::SensitiveDetector &se
     return DetectorElementKey{readout.name(), descriptor.encode(ids)};
 }
 
+// A volume ID can describe a group of sensitive placements. None of those
+// placements is a safe target for a sensor outline. Retain the unique keys
+// and keep explicit experiment bindings subject to normal validation.
+void addNativeBindings(DetectorAnnotations::Readouts &native, DetectorAnnotations &catalog,
+                       DiagnosticList &diags) {
+    for (auto &[name, entries] : native) {
+        std::ranges::sort(entries, {}, &DetectorAnnotations::Entry::id);
+        auto out = entries.begin();
+        for (auto first = entries.begin(); first != entries.end();) {
+            auto next = first + 1;
+            while (next != entries.end() && next->id == first->id) {
+                ++next;
+            }
+            if (next == first + 1) {
+                *out++ = *first;
+            }
+            first = next;
+        }
+        if (out != entries.end()) {
+            diags.warn(
+                codes::kWarnImportMissingIdentifier,
+                std::format("Skipped {} placements with ambiguous volume IDs in readout '{}'",
+                            entries.end() - out, name),
+                "dd4hep/shared");
+            entries.erase(out, entries.end());
+        }
+        if (entries.empty()) {
+            catalog.idSpecs.erase(name);
+        } else if (auto it = catalog.readouts.find(name); it != catalog.readouts.end()) {
+            it->second.insert(it->second.end(), entries.begin(), entries.end());
+        } else {
+            catalog.readouts.emplace(name, std::move(entries));
+        }
+    }
+}
+
 // Traverse placements, including sensors without a DetElement. A reused TGeo
 // node inherits different ID fields and has a distinct ordinal on each visit.
 void identifySensors(TGeoNode *root, const std::map<OccurrenceId, dd4hep::DetElement> &elements,
                      const DD4hepOptions &options, ir::ImportResult &result) {
     nodehammer::detail::ElementResolver resolver;
+    DetectorAnnotations::Readouts native;
     resolver.catalog.worldUnitsPerMillimeter = dd4hep::mm;
     VolumeIds ids;
     OccurrenceId path;
@@ -237,14 +274,19 @@ void identifySensors(TGeoNode *root, const std::map<OccurrenceId, dd4hep::DetEle
             if (nodehammer::detail::ElementResolver::usesDefault(decision)) {
                 if (!key) {
                     ++missing;
-                } else if (!resolver.catalog.readouts.contains(key->readout)) {
-                    auto layout = displayLayout(sensitive.readout().idSpec());
-                    if (!layout.empty()) {
-                        resolver.catalog.idSpecs.emplace(key->readout, std::move(layout));
+                } else {
+                    auto &entries = native[key->readout];
+                    if (entries.empty()) {
+                        auto layout = displayLayout(sensitive.readout().idSpec());
+                        if (!layout.empty()) {
+                            resolver.catalog.idSpecs.emplace(key->readout, std::move(layout));
+                        }
                     }
+                    entries.push_back({key->id, current});
                 }
+            } else {
+                resolver.add(current, std::move(decision));
             }
-            resolver.add(current, std::move(decision), std::move(key));
         }
         path.push_back(0);
         for (int i = 0; i < node->GetNdaughters(); ++i) {
@@ -264,6 +306,7 @@ void identifySensors(TGeoNode *root, const std::map<OccurrenceId, dd4hep::DetEle
             std::format("{} sensitive placement(s) without an encodable readout ID", missing),
             "dd4hep/shared");
     }
+    addNativeBindings(native, resolver.catalog, result.diags);
     resolver.finish(result.scene);
 }
 
