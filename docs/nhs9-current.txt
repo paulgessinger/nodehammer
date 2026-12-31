@@ -112,5 +112,13 @@ IDEA inputs.
 Repository fixtures
 -------------------
 odd-nhs8.nhb.zst preserves the original 507,965-byte NHS8 fixture unchanged.
-odd.nhb.zst is its 427,089-byte NHS9 upgrade, retaining all 325,232 occurrences.
-Regenerate it with nodehammer upgrade -i odd-nhs8.nhb.zst -o odd.nhb.zst.
+odd.nhb.zst is a direct DD4hep export with all 325,232 occurrences and 92,344
+bindings across 12 readouts (354,487 compressed bytes). Build the factory from
+OpenDataDetector commit d70556f33b1c36abdf101a07ad8cf57eb56fbdf1 and activate its
+DD4hep plugin environment. Run from that checkout's xml directory, since the
+source file name is part of the revision:
+
+    nodehammer convert -i OpenDataDetector.xml -o /path/to/nodehammer/odd.nhb.zst
+
+Check detectorRevision against sensorExample in src/viewer/event_source.cpp
+and rerun the viewer outline tests. Upgrading NHS8 cannot recover readout IDs.

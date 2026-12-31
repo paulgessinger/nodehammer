@@ -232,10 +232,10 @@ outlines and cannot be combined with `--event-xray`. The X-ray control shows
 row to highlight a sensor. To pick the sensor itself,
 show **Detector** and choose **Sensitive** in [Geometry](#inspect-and-hide-detector-parts).
 
-The readout IDs are synthetic and live in memory. The example checks the
-compressed fixture bytes and the unit scale. A different file, even a
-recompressed copy, disables the outlines. Independently positioned objects
-still draw. External JSON events do not carry this demo mapping.
+The synthetic hits use real DD4hep pixel IDs from the bundled ODD catalog.
+Outlines require the matching detector revision and scale. Recompressing
+the same NHB preserves the revision. Independently positioned objects
+still draw if the detector differs.
 
 ## Load JiveXML
 

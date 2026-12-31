@@ -1,9 +1,12 @@
 #include <diagnostic_codes.hpp>
 #include <ir/dd4hep/semantic/shared_importer.hpp>
+#include <ir/semantic/element_resolver.hpp>
 #include <ir/tgeo/semantic/shared_importer.hpp>
 
+#include <DD4hep/DD4hepUnits.h>
 #include <DD4hep/DetElement.h>
 #include <DD4hep/Detector.h>
+#include <DD4hep/Readout.h>
 #include <DD4hep/Volumes.h>
 
 #include <TGeoManager.h>
@@ -18,6 +21,24 @@
 namespace nodehammer::ir::semantic {
 namespace {
 using semantic::LogVolId;
+
+// NHB display layouts describe a contiguous unsigned prefix. Keep the complete
+// encoded key even when later segmentation fields use gaps or signed widths.
+std::string displayLayout(const dd4hep::IDDescriptor &descriptor) {
+    std::string layout;
+    unsigned offset = 0;
+    for (const auto &[name, field] : descriptor.fields()) {
+        if (field->isSigned() || field->offset() != offset) {
+            break;
+        }
+        if (!layout.empty()) {
+            layout += ',';
+        }
+        layout += std::format("{}:{}", name, field->width());
+        offset += field->width();
+    }
+    return layout;
+}
 
 struct Route {
     unsigned count{}; // Capped at two: zero, unique, ambiguous.
@@ -162,9 +183,94 @@ class TagInterner {
     std::map<OccurrenceTags, uint64_t> ids_;
 };
 
+using VolumeIds = std::vector<std::pair<std::string, int>>;
+
+std::optional<DetectorElementKey> defaultKey(const dd4hep::SensitiveDetector &sensitive,
+                                             const VolumeIds &ids) {
+    if (!sensitive.isValid() || ids.empty()) {
+        return std::nullopt;
+    }
+    const auto readout = sensitive.readout();
+    if (!readout.isValid() || !readout.idSpec().isValid()) {
+        return std::nullopt;
+    }
+    // Some plugins add tags absent from the descriptor. Leave those placements
+    // available for an experiment override instead of encoding a partial ID.
+    const auto descriptor = readout.idSpec();
+    for (const auto &[name, value] : ids) {
+        if (std::ranges::none_of(descriptor.fields(),
+                                 [&](const auto &field) { return field.first == name; })) {
+            return std::nullopt;
+        }
+    }
+    return DetectorElementKey{readout.name(), descriptor.encode(ids)};
+}
+
+// Traverse placements, including sensors without a DetElement. A reused TGeo
+// node inherits different ID fields and has a distinct ordinal on each visit.
+void identifySensors(TGeoNode *root, const std::map<OccurrenceId, dd4hep::DetElement> &elements,
+                     const DD4hepOptions &options, ir::ImportResult &result) {
+    nodehammer::detail::ElementResolver resolver;
+    resolver.catalog.worldUnitsPerMillimeter = dd4hep::mm;
+    VolumeIds ids;
+    OccurrenceId path;
+    std::uint64_t ordinal = 0;
+    std::size_t missing = 0;
+    auto visit = [&](auto &&self, TGeoNode *node) -> void {
+        const auto current = ordinal++;
+        const auto inherited = ids.size();
+        const dd4hep::PlacedVolume placement{node};
+        if (placement.data()) {
+            const auto &local = placement.volIDs();
+            ids.insert(ids.end(), local.begin(), local.end());
+        }
+        const auto volume = placement.volume();
+        if (volume.isSensitive()) {
+            const dd4hep::SensitiveDetector sensitive = volume.sensitiveDetector();
+            auto key = defaultKey(sensitive, ids);
+            auto decision = ElementIdentification::useDefault();
+            if (options.identifyElement) {
+                const auto it = elements.find(path);
+                decision = options.identifyElement(
+                    {{}, it == elements.end() ? nullptr : &it->second, placement, path, key});
+            }
+            if (nodehammer::detail::ElementResolver::usesDefault(decision)) {
+                if (!key) {
+                    ++missing;
+                } else if (!resolver.catalog.readouts.contains(key->readout)) {
+                    auto layout = displayLayout(sensitive.readout().idSpec());
+                    if (!layout.empty()) {
+                        resolver.catalog.idSpecs.emplace(key->readout, std::move(layout));
+                    }
+                }
+            }
+            resolver.add(current, std::move(decision), std::move(key));
+        }
+        path.push_back(0);
+        for (int i = 0; i < node->GetNdaughters(); ++i) {
+            auto *child = node->GetDaughter(i);
+            if (child && child->GetVolume()) {
+                self(self, child);
+                ++path.back();
+            }
+        }
+        path.pop_back();
+        ids.resize(inherited);
+    };
+    visit(visit, root);
+    if (missing != 0) {
+        result.diags.warn(
+            codes::kWarnImportMissingIdentifier,
+            std::format("{} sensitive placement(s) without an encodable readout ID", missing),
+            "dd4hep/shared");
+    }
+    resolver.finish(result.scene);
+}
+
 } // namespace
 
-ir::ImportResult importDD4hep(dd4hep::Detector &detector, std::string sourceFile) {
+ir::ImportResult importDD4hep(dd4hep::Detector &detector, std::string sourceFile,
+                              const DD4hepOptions &options) {
     auto source = detail::extractTGeoSource(&detector.manager(), std::move(sourceFile));
     auto &geometry = source.result.scene;
     auto &metadata = geometry.metadata;
@@ -177,6 +283,7 @@ ir::ImportResult importDD4hep(dd4hep::Detector &detector, std::string sourceFile
         }
     }
 
+    std::map<OccurrenceId, dd4hep::DetElement> elements;
     Routes routes{geometry};
     struct Frame {
         dd4hep::DetElement element;
@@ -207,6 +314,9 @@ ir::ImportResult importDD4hep(dd4hep::Detector &detector, std::string sourceFile
                             element.path());
             } else {
                 next.id.insert(next.id.end(), resolved.relative.begin(), resolved.relative.end());
+                if (options.identifyElement) {
+                    elements.try_emplace(next.id, element);
+                }
                 next.node = placement.ptr();
                 next.volume = source.volumes.at(placement->GetVolume());
                 OccurrenceTags defaults;
@@ -248,6 +358,9 @@ ir::ImportResult importDD4hep(dd4hep::Detector &detector, std::string sourceFile
         for (auto it = element.children().rbegin(); it != element.children().rend(); ++it) {
             pending.push_back({it->second, next});
         }
+    }
+    if (!metadata.volumeTags.empty()) {
+        identifySensors(detector.manager().GetTopNode(), elements, options, source.result);
     }
     const auto occurrences = geometry.validate();
     diags.debug(codes::kDebugImportStats,

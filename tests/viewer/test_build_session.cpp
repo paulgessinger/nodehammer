@@ -167,7 +167,7 @@ TEST_CASE("BuildSession geometry_hash depends only on the raw detector file",
     };
 
     const auto original = hashes("odd.nhb.zst", odd, "# original\n");
-    CHECK(original.first == 0x1dc9407b4584e87aULL);
+    CHECK(original.first == 0x8b743769bc8eb724ULL);
     const auto renamed = hashes("copy.nhb.zst", odd, "deduplicate_shapes = true\n");
     CHECK(renamed.first == original.first);
     CHECK(renamed.second != original.second);

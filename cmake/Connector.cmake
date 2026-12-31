@@ -10,6 +10,7 @@ set(NH_CONNECTOR_HEADERS
     include/nodehammer/diagnostics.hpp
     include/nodehammer/edm4hep_json.hpp
     include/nodehammer/event_io.hpp
+    include/nodehammer/element_identification.hpp
     include/nodehammer/event_builder.hpp
     include/nodehammer/event_scene.hpp
     include/nodehammer/event_record.hpp

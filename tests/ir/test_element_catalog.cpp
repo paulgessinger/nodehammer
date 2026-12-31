@@ -94,9 +94,16 @@ TEST_CASE("ElementCatalog resolves barrel and endcap sensors in the uncut ODD so
     const auto path = std::filesystem::path{NODEHAMMER_FIXTURES_DIR}.parent_path() / "odd.nhb.zst";
     const auto scene = std::make_shared<Scene>(readFlatbuffer(path));
     const auto tree = scene->makeTree();
-    const ElementCatalog catalog{scene, {{{"demo.pixel", 42}, 5255}, {{"demo.endcap", 7}, 8}}};
-    const auto barrel = catalog.resolve({"demo.pixel", 42});
-    const auto endcap = catalog.resolve({"demo.endcap", 7});
+    REQUIRE(scene->detector);
+    std::size_t count = 0;
+    for (const auto &[readout, entries] : scene->detector->readouts) {
+        count += entries.size();
+        CHECK(scene->detector->idSpecs.contains(readout));
+    }
+    CHECK(count == 92344);
+    const ElementCatalog catalog{scene};
+    const auto barrel = catalog.resolve({"PixelBarrelReadout", 6});
+    const auto endcap = catalog.resolve({"PixelEndcapReadout", 7});
     REQUIRE(barrel);
     REQUIRE(endcap);
     CHECK(barrel->world == tree->materialize({0, 0, 1, 0, 0, 0, 0})->worldTransform);

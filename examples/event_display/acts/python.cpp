@@ -8,6 +8,14 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 
+#ifdef NH_ACTS_DD4HEP
+#include <Acts/Surfaces/Surface.hpp>
+#include <ActsPlugins/DD4hep/DD4hepDetectorElement.hpp>
+#include <DD4hep/Readout.h>
+#include <DD4hep/Volumes.h>
+#include <set>
+#endif
+
 #include <stdexcept>
 #include <utility>
 
@@ -36,6 +44,46 @@ DetectorMapping bindSensors(const std::filesystem::path &bare,
     nodehammer::writeNhb(scene, destination);
     return mapping;
 }
+
+#ifdef NH_ACTS_DD4HEP
+// Resolve once while ACTS owns the live DD4hep geometry. Only the lookup
+// table and the exact published detector revision survive event processing.
+DetectorMapping bindDD4hep(const Acts::TrackingGeometry &geometry, const py::bytes &source) {
+    const std::string_view buffer = source;
+    const auto bytes = std::as_bytes(std::span{buffer});
+    DetectorMapping mapping;
+    mapping.revision = nodehammer::detectorRevision(bytes);
+    const auto catalog = nodehammer::detectorCatalog(nodehammer::fromNhb(bytes).scene);
+    std::set<std::pair<std::string, std::uint64_t>> available;
+    for (const auto &entry : catalog.elements) {
+        available.emplace(entry.readout, entry.id);
+    }
+    geometry.visitSurfaces([&](const Acts::Surface *surface) {
+        const auto *element =
+            dynamic_cast<const ActsPlugins::DD4hepDetectorElement *>(surface->surfacePlacement());
+        if (!element) {
+            throw std::runtime_error("Expected a DD4hep-backed sensitive surface");
+        }
+        const auto &native = element->sourceElement();
+        const dd4hep::SensitiveDetector sensitive = native.volume().sensitiveDetector();
+        if (!sensitive.isValid() || !sensitive.readout().isValid()) {
+            throw std::runtime_error("Missing DD4hep readout for " + native.path());
+        }
+        nodehammer::DetectorElementKey key{sensitive.readout().name(), native.volumeID()};
+        if (!available.contains({key.readout, key.id})) {
+            throw std::runtime_error("Sensor missing from NHB: " + key.readout + " " +
+                                     std::to_string(key.id));
+        }
+        if (!mapping.elements.emplace(surface->geometryId().value(), std::move(key)).second) {
+            throw std::runtime_error("Duplicate ACTS geometry ID");
+        }
+    });
+    if (mapping.elements.empty()) {
+        throw std::runtime_error("No sensitive DD4hep surfaces");
+    }
+    return mapping;
+}
+#endif
 } // namespace
 
 PYBIND11_MODULE(nodehammer_acts, module) {
@@ -50,6 +98,9 @@ PYBIND11_MODULE(nodehammer_acts, module) {
             // Sequencer::run skips finalize() if another algorithm throws.
             writer.closeViewer();
         });
+#ifdef NH_ACTS_DD4HEP
+    module.def("bindDD4hep", &bindDD4hep);
+#endif
     module.def("_writeSensors", &writeSensors);
     module.def("_bindSensors", &bindSensors);
     module.def(

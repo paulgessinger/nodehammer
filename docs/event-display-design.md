@@ -32,7 +32,7 @@ Its NHF2 FlatBuffers payload stores integer ID deltas in source order.
 The native viewer accepts `--event-file` with `open`, `shot` and `bench`.
 The default is `--event-format auto`. With the full UI on either platform,
 open a local file or right-click a project event file. Events work without a
-detector. The ODD sensor demo uses synthetic in-memory associations.
+detector. The ODD sensor demo uses the bundled DD4hep catalog.
 External events can bind to a [detector catalog](event-catalog.md) stored
 in the annotated NHB.
 

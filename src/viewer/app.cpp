@@ -592,7 +592,7 @@ struct App::Impl {
     void selectEvent(std::size_t index, float scale);
     void frameEvent();
     void resetOutlines();
-    float effectiveEventScale(const EventScene &event, const EventSource &source) const;
+    float effectiveEventScale(const EventScene &event) const;
     void prepareEventGeometry();
     void outlineError(const std::string &message);
     void clearEvents(bool detach = true);
@@ -1167,11 +1167,10 @@ void App::Impl::outlineError(const std::string &message) {
     }
 }
 
-float App::Impl::effectiveEventScale(const EventScene &event, const EventSource &source) const {
+float App::Impl::effectiveEventScale(const EventScene &event) const {
     // The catalog match is local to this event, even within a recording.
     const auto &sceneSource = build_controller_.sourceScene();
-    if (scene_uploaded && sceneSource && !source.detector && !cfg.event_world_scale_explicit &&
-        !project_world_scale) {
+    if (scene_uploaded && sceneSource && !cfg.event_world_scale_explicit && !project_world_scale) {
         return eventDetectorScale(event, *sceneSource).value_or(cfg.event_world_scale);
     }
     return configuredEventScale();
@@ -1180,9 +1179,8 @@ float App::Impl::effectiveEventScale(const EventScene &event, const EventSource 
 void App::Impl::prepareEventGeometry() {
     events.visible_outlines = 0;
     events.outline_note.clear();
-    const auto &detector = events.source.detector;
     const auto &sceneSource = build_controller_.sourceScene();
-    const float scale = effectiveEventScale(events.current.source, events.source);
+    const float scale = effectiveEventScale(events.current.source);
     const auto options = eventOptions(scale);
     if (cfg.connection) {
         cfg.connection->setEventOptions(options);
@@ -1212,8 +1210,7 @@ void App::Impl::prepareEventGeometry() {
     try {
         std::string mismatch;
         if (!scene_uploaded || !sceneSource ||
-            !matchEventDetector(events.current.source, *sceneSource, detector.get(),
-                                build_controller_.geometryHash(), events.current.world_scale,
+            !matchEventDetector(events.current.source, *sceneSource, events.current.world_scale,
                                 mismatch)) {
             resetOutlines();
             events.outline_note = mismatch.empty()
@@ -1223,7 +1220,7 @@ void App::Impl::prepareEventGeometry() {
         }
         if (!outlines || !outlines->matchesSource(*sceneSource)) {
             resetOutlines();
-            outlines.emplace(eventCatalog(sceneSource, detector.get()));
+            outlines.emplace(ir::semantic::ElementCatalog{sceneSource});
         }
         const auto previous = outlines->meshes().size();
         outlines->prepare(events.current);
@@ -1374,7 +1371,7 @@ void App::Impl::pollEventLoad() {
         return;
     }
     last_activity_time = stm_now();
-    const auto options = eventOptions(effectiveEventScale(result->data.source, result->source));
+    const auto options = eventOptions(effectiveEventScale(result->data.source));
     if (!result->error && result->options != options) {
         // Detector projection, units or track display may have changed. Reuse
         // the immutable rows, keeping the replacement CPU work off this frame.
@@ -1424,11 +1421,6 @@ void App::Impl::eventInstalled() {
         detector_view_before_events = viewerConfigStateFrom(cfg, camera);
     }
     scene_click_armed = false;
-    // The demo supplies synthetic bindings. Annotated sources can reuse
-    // the same detector occurrence index and sensor meshes across steps.
-    if (events.source.detector) {
-        resetOutlines();
-    }
     prepareEventGeometry();
     // A previous detector's saved camera can be far outside the first event.
     // Preserve explicit launch and host poses, and the camera on later steps.
@@ -3303,10 +3295,6 @@ void App::Impl::includeCurrentEvent() {
     if (!manifest.event_error.empty()) {
         modal.message += "\n\nThe project has invalid event settings (" + manifest.event_error +
                          "). Including this event replaces the opening event selection.";
-    }
-    if (events.source.detector && events.current.has_elements) {
-        modal.message += "\n\nThe ODD demo's sensor outlines rely on a temporary detector map. "
-                         "Only the event data and associations will be saved.";
     }
     if (!manifest.event_source.empty()) {
         modal.message += "\n\nThe previous default file will stay in the project (" +

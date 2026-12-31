@@ -1,13 +1,27 @@
 #pragma once
+#include <functional>
+#include <nodehammer/element_identification.hpp>
 #include <nodehammer/semantic_scene.hpp>
+#include <optional>
+#include <span>
 
 class GeoVPhysVol;
 
 namespace nodehammer {
+/// Borrowed during the callback. Path contains zero-based daughter indices from the root.
+struct GeoModelElementContext : ElementContext {
+    const GeoVPhysVol &volume;
+    const GeoVPhysVol *parent;
+    std::optional<int> placementId;
+    std::span<const std::size_t> path;
+};
+
 struct GeoModelOptions {
     /// Retain GeoUnidentifiedShape payloads with a warning instead of an error.
     /// The resulting opaque shapes cannot be rendered.
     bool allowOpaqueShapes = false;
+    /// Called once per occurrence, including the root. No automatic GeoModel bindings.
+    std::function<ElementIdentification(const GeoModelElementContext &)> identifyElement{};
 };
 
 /// Snapshot the nominal geometry under a caller-owned volume. Keep a GeoModel

@@ -1,4 +1,3 @@
-#include <viewer/event_outlines.hpp>
 #include <viewer/event_source.hpp>
 #include <viewer/project_recording.hpp>
 
@@ -288,26 +287,27 @@ EventScene collision(const std::string &number, std::span<const DemoTrack> seeds
     return event.finish();
 }
 
-// Synthetic readout IDs for the checked-in ODD fixture. The positions are
+// Synthetic measurements using DD4hep IDs from the checked-in ODD fixture. The positions are
 // in mm. The two barrel measurements share a sensor, not a channel.
 EventScene sensorExample() {
     EventBuilder event{"demo/sensors", {.runNumber = "1", .eventNumber = "3"}};
+    event.setDetectorRevision("nhb-fnv1a64:30669f803959854f:13816544");
     const auto barrel = event.hits("Barrel pixels");
     const auto endcap = event.hits("Endcap pixels");
     const Vec3 first{32.51222, -2.69750, -482.25};
     const Vec3 last{76., 0., -615.6};
     const auto hit = barrel.add({.position = first,
-                                 .element = DetectorElementKey{"demo.pixel", 42},
+                                 .element = DetectorElementKey{"PixelBarrelReadout", 6},
                                  .channelId = "9007199254740993"});
     barrel.add({.position = Vec3{31.97352, 1.77014, -460.75},
-                .element = DetectorElementKey{"demo.pixel", 42},
+                .element = DetectorElementKey{"PixelBarrelReadout", 6},
                 .channelId = "9007199254740994"});
-    barrel.add({.element = DetectorElementKey{"demo.pixel", 43}});
+    barrel.add({.element = DetectorElementKey{"PixelBarrelReadout", 65542}});
     const auto disk =
-        endcap.add({.position = last, .element = DetectorElementKey{"demo.endcap", 7}});
+        endcap.add({.position = last, .element = DetectorElementKey{"PixelEndcapReadout", 7}});
     endcap.add({.position = Vec3{73.41036, 19.67025, -616.8},
-                .element = DetectorElementKey{"demo.endcap", 8}});
-    endcap.add({.element = DetectorElementKey{"demo.endcap", 6}});
+                .element = DetectorElementKey{"PixelEndcapReadout", 1031}});
+    endcap.add({.element = DetectorElementKey{"PixelEndcapReadout", 23559}});
     const auto track = event.tracks("Linked track").add();
     track.addState({.parameters = TrackParameters{.position = first},
                     .flags = {.measurement = true},
@@ -331,18 +331,7 @@ EventSource demoEvents() {
         {0.84, 0.36, 1850., 21.},   {1.02, -0.41, -1020., 0.}, {1.36, 0.61, 770., 13.},
         {3.86, -0.52, -1900., 19.}, {4.10, 0.25, 1100., 0.},   {4.35, -0.21, 840., 15.},
     };
-    // Fingerprint the exact compressed fixture. No external event file or
-    // detector name can opt into these synthetic source ordinals.
-    auto detector = std::make_shared<EventDetector>(EventDetector{0x1dc9407b4584e87aULL,
-                                                                  0.1f,
-                                                                  {{{"demo.pixel", 42}, 5255},
-                                                                   {{"demo.pixel", 43}, 5259},
-                                                                   {{"demo.endcap", 6}, 100},
-                                                                   {{"demo.endcap", 7}, 8},
-                                                                   {{"demo.endcap", 8}, 12}}});
-    return {{collision("1", first, 0.34), collision("2", second, 1.04), sensorExample()},
-            {},
-            std::move(detector)};
+    return {{collision("1", first, 0.34), collision("2", second, 1.04), sensorExample()}, {}};
 }
 
 } // namespace nodehammer::viewer

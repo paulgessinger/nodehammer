@@ -1,6 +1,7 @@
 #pragma once
 
 #include <nodehammer/diagnostics.hpp>
+#include <nodehammer/element_identification.hpp>
 #include <nodehammer/event_scene.hpp>
 
 #include <array>
@@ -35,11 +36,6 @@ struct EventHeader {
     std::optional<std::string> runNumber{}, eventNumber{};
     std::optional<std::uint64_t> timeStamp{}; ///< Raw source timestamp, no assumed epoch.
     EventAttributes attributes{};
-};
-
-struct DetectorElementKey {
-    std::string readout;
-    std::uint64_t id{};
 };
 
 /// A source cell or channel ID. Ordinary IDs stay numeric. Keep the original

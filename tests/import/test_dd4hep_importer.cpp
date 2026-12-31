@@ -77,6 +77,8 @@ TEST_CASE("DD4hepImporter: simple_box.xml -> subdetector tag propagated", "[impo
 TEST_CASE("DD4hepImporter: sensitive_detector.xml -> sensitive tag set", "[import][dd4hep]") {
     nodehammer::ir::DD4hepImporter imp;
     auto resultImport = imp.import(kSensitiveDet);
+    REQUIRE(resultImport.scene.detector);
+    CHECK(resultImport.scene.detector->readouts.at("TrackerHits").size() == 1);
     nodehammer::ir::expanded::ImportResult result{
         nodehammer::ir::semantic::expand(resultImport.scene), std::move(resultImport.diags)};
 

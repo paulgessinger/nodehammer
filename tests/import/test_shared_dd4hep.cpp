@@ -8,6 +8,7 @@
 
 #include <DD4hep/DetElement.h>
 #include <DD4hep/Detector.h>
+#include <DD4hep/Readout.h>
 #include <DD4hep/Shapes.h>
 #include <DD4hep/Volumes.h>
 
@@ -210,4 +211,54 @@ TEST_CASE("shared TGeo import matches eager root-origin policy without expanded 
     REQUIRE(sharedRoot->sourceSystem == "tgeo");
     REQUIRE(tree->materialize({fixture.rightIndex, 0})->worldTransform[3][0] == Catch::Approx(101));
     REQUIRE_THROWS_AS(semantic::importTGeo(nullptr), nodehammer::Error);
+}
+
+TEST_CASE("DD4hep readout IDs follow the complete placement path", "[import][dd4hep][shared]") {
+    Fixture fixture;
+    dd4hep::Readout readout{std::string{"Pixels"}};
+    readout.setIDDescriptor(dd4hep::IDDescriptor{"Pixels", "module:8,sensor:4,x:16:-8"});
+    dd4hep::SensitiveDetector sd = fixture.sensor.volume().sensitiveDetector();
+    sd.setReadout(readout);
+    fixture.left.addPhysVolID("module", 2);
+    fixture.right.addPhysVolID("module", 3);
+    fixture.sensor.addPhysVolID("sensor", 1);
+    const auto native = semantic::importDD4hep(*fixture.detector);
+    REQUIRE(native.scene.detector);
+    const auto &catalog = *native.scene.detector;
+    CHECK(catalog.idSpecs.at("Pixels") == "module:8,sensor:4");
+    const auto &rows = catalog.readouts.at("Pixels");
+    REQUIRE(rows.size() == 2);
+    CHECK(rows.front().id == 258);
+    CHECK(rows.front().ordinal == 2);
+    CHECK(rows.back().id == 259);
+    CHECK(rows.back().ordinal == 5);
+
+    fixture.addAnchoredElements();
+    const auto custom =
+        semantic::importDD4hep(*fixture.detector, {}, {.identifyElement = [&](const auto &ctx) {
+            CHECK(ctx.element != nullptr);
+            CHECK(ctx.placement.ptr() == fixture.sensor.ptr());
+            CHECK(ctx.defaultKey.has_value());
+            return ctx.path.front() == fixture.leftIndex ? ctx.bind("custom", 123) : ctx.skip();
+        }});
+    REQUIRE(custom.scene.detector);
+    CHECK(custom.scene.detector->readouts.size() == 1);
+    CHECK(custom.scene.detector->readouts.at("custom").front().id == 123);
+    CHECK(custom.scene.detector->idSpecs.empty());
+}
+
+TEST_CASE("Missing DD4hep descriptors permit experiment bindings", "[import][dd4hep][shared]") {
+    Fixture fixture;
+    const auto native = semantic::importDD4hep(*fixture.detector);
+    CHECK_FALSE(native.scene.detector);
+    CHECK(hasCode(native.diags, nodehammer::codes::kWarnImportMissingIdentifier));
+    const auto custom =
+        semantic::importDD4hep(*fixture.detector, {}, {.identifyElement = [&](const auto &ctx) {
+            CHECK_FALSE(ctx.defaultKey);
+            CHECK_FALSE(ctx.element);
+            return ctx.path.front() == fixture.leftIndex ? ctx.bind("custom", 0) : ctx.useDefault();
+        }});
+    REQUIRE(custom.scene.detector);
+    CHECK(custom.scene.detector->readouts.at("custom").front().ordinal == 2);
+    CHECK(hasCode(custom.diags, nodehammer::codes::kWarnImportMissingIdentifier));
 }

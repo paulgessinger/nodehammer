@@ -19,8 +19,6 @@
 
 namespace nodehammer::viewer {
 
-struct EventDetector;
-
 /// Browser sources retain only their checked index and the current event.
 /// Callback lifetime pins the matching File or immutable HTTP resource.
 struct BrowserRecording {
@@ -32,7 +30,6 @@ struct BrowserRecording {
 struct EventSource {
     std::vector<EventScene> events;
     DiagnosticList diags;
-    std::shared_ptr<const EventDetector> detector{};
     std::shared_ptr<const EventRecording> recording{};
     std::shared_ptr<const BrowserRecording> browser{};
     std::size_t ordinal{};

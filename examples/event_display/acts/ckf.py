@@ -34,7 +34,11 @@ def run(args):
     else:
         detector = ex.GenericDetector()
     geometry = detector.trackingGeometry()
-    mapping = export_detector(detector, args.detector, args.cli) if args.detector else None
+    mapping = None
+    if args.detector_source:
+        mapping = nh.bindDD4hep(detector.trackingGeometry(), args.detector_source.read_bytes())
+    elif args.detector:
+        mapping = export_detector(detector, args.detector, args.cli)
     field = acts.ConstantBField(acts.Vector3(0, 0, 2 * u.T))
     config = args.acts / "Examples" / "Configs"
     sequence = ex.Sequencer(events=args.events, numThreads=1, logLevel=acts.logging.INFO)
@@ -110,13 +114,22 @@ if __name__ == "__main__":
     parser.add_argument("--events", type=int, default=3)
     parser.add_argument("--recording", type=Path, default=Path("ckf.nhe"))
     parser.add_argument("--port", type=int, default=0, help="Local live viewer port")
-    parser.add_argument("--detector", type=Path, help="Also write a matching sensor NHB")
+    geometry = parser.add_mutually_exclusive_group()
+    geometry.add_argument(
+        "--detector-source", type=Path, help="Match ODD surfaces to an existing DD4hep NHB"
+    )
+    geometry.add_argument("--detector", type=Path, help="Also write a matching sensor NHB")
     parser.add_argument("--cli", default="nodehammer", help="CLI for --detector export")
     options = parser.parse_args()
     if not 0 <= options.port <= 65535:
         parser.error("--port must be in 0..65535")
     if options.events < 1:
         parser.error("--events must be positive")
+    if options.detector_source:
+        if options.geometry != "odd" or not hasattr(nh, "bindDD4hep"):
+            parser.error("--detector-source requires --geometry odd and the ACTS DD4hep plugin")
+        if options.detector_source.resolve() == options.recording.resolve():
+            parser.error("Choose different paths for --detector-source and --recording")
     if options.detector and options.detector.resolve() == options.recording.resolve():
         parser.error("Choose different paths for --detector and --recording")
     run(options)

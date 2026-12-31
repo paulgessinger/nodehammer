@@ -74,6 +74,23 @@ directories are on the library search path and `DD4HEP_LIBRARY_PATH`. On
 macOS both directories must also be on the Python process's
 `DYLD_LIBRARY_PATH` for plugin loading.
 
+To reuse the full bundled ODD instead of exporting a separate plane detector,
+supply the exact annotated file as input from the nodehammer repository root.
+
+```bash
+python3 "$demo/ckf.py" --acts "$acts" --geometry odd \
+  --detector-source odd.nhb.zst --recording "$out/odd.nhe"
+"$nh/nodehammer" viewer -i odd.nhb.zst -c fixtures/configs/odd.toml open \
+  --event-file "$out/odd.nhe"
+```
+
+The adapter resolves each sensitive ACTS surface through its backing DD4hep
+element once, checks the readout and volume ID against the NHB, then writes
+those keys and the file's revision. The ACTS geometry ID remains an attribute.
+Use the same detector and alignment for both inputs. Key membership alone
+cannot verify alignment. The input option excludes `--detector`, which writes
+a new sensor-only geometry.
+
 ## Step through a live job
 
 After the first offline run, start a viewer with its detector.

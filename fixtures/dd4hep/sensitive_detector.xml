@@ -27,7 +27,7 @@
 
   <readouts>
     <readout name="TrackerHits">
-      <id>system:8,layer:4,module:14,sensor:8</id>
+      <id>system:8,barrel:1,layer:4,module:14,sensor:8</id>
     </readout>
   </readouts>
 
