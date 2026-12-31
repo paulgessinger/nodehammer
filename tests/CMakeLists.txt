@@ -361,11 +361,11 @@ target_compile_definitions(nodehammer_tests PRIVATE
 target_link_libraries(nodehammer_tests PRIVATE
     nodehammer_lib
     Catch2::Catch2WithMain
-    # export/test_gltf_exporter.cpp includes <tiny_gltf.h> directly, to read back
+    # export/test_gltf_exporter.cpp includes <tiny_gltf_v3.h> directly, to read back
     # what the exporter produced. tinygltf is PRIVATE to the core (nothing in an
     # internal header names it), so the test declares it rather than inheriting
     # it by accident.
-    TinyGLTF::TinyGLTF
+    tinygltf::tinygltf
 )
 
 if(NODEHAMMER_WITH_TGEO OR NODEHAMMER_WITH_DD4HEP)

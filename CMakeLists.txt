@@ -384,7 +384,7 @@ set(NH_CORE_DEPS
     # executable would fail to find the header. Header-only, so this adds no
     # link dependency to the shared library and nothing to its package config.
     CLI11::CLI11
-    # src/config/config_ast.hpp, src/ir/render.hpp — `using ExtrasMap = nlohmann::json`
+    # src/ir/render_json.hpp, src/ir/semantic_json.hpp
     nlohmann_json::nlohmann_json
     # src/detail/glm_json.hpp, src/viewer/camera.hpp
     glm::glm
@@ -397,18 +397,12 @@ set(NH_CORE_DEPS
 )
 
 # Used only from .cpp files in the core, so nothing outside it needs them.
-#
-# tinygltf being PRIVATE is what makes nlohmann's PUBLIC entry above meaningful:
-# tinygltf lists nlohmann_json in its own INTERFACE_LINK_LIBRARIES, so while it
-# was PUBLIC every in-tree target got nlohmann regardless of what this file said
-# (#41's "nlohmann can finally go PRIVATE" row — the answer turned out to be that
-# nlohmann is correctly PUBLIC and tinygltf was the over-declared one).
 set(NH_CORE_PRIVATE_DEPS
     pugixml::pugixml
     tomlplusplus::tomlplusplus
-    # tests/export/test_gltf_exporter.cpp includes <tiny_gltf.h> directly and
+    # tests/export/test_gltf_exporter.cpp includes <tiny_gltf_v3.h> directly and
     # declares this itself — see tests/CMakeLists.txt.
-    TinyGLTF::TinyGLTF
+    tinygltf::tinygltf
 )
 
 set(NH_CORE_DEFINES "")

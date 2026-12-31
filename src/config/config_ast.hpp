@@ -126,7 +126,7 @@ struct SelectionRule {
 };
 
 /// Free-form extras for export metadata (e.g. glTF extras).
-/// A recursive value type that maps directly onto tinygltf::Value and toml::node.
+/// A recursive value type that maps directly onto tg3_value and toml::node.
 using ExtrasMap = detail::JsonValue;
 
 /// Unified rule: optional material, tessellation, and/or extras on matched nodes.

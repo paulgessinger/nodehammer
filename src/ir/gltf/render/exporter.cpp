@@ -1,72 +1,350 @@
-// tinygltf implementation — defined in exactly this one TU.
-// TINYGLTF_NO_STB_IMAGE / NO_STB_IMAGE_WRITE: we only write geometry, no embedded textures.
-#define TINYGLTF_IMPLEMENTATION
-#define TINYGLTF_NO_STB_IMAGE
-#define TINYGLTF_NO_STB_IMAGE_WRITE
-
-// tinygltf and its bundled nlohmann/json produce warnings in strict mode.
-// Suppress them at the include site since they are not our code to fix.
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wsign-conversion"
-#endif
-#ifdef __clang__
-#pragma GCC diagnostic ignored "-Wdeprecated-literal-operator"
-#endif
-#include <tiny_gltf.h>
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
-
 #include <ir/gltf/render/exporter.hpp>
 
+#include <detail/file_io.hpp>
 #include <detail/overloaded.hpp>
+#include <detail/utf8.hpp>
 #include <diagnostic_codes.hpp>
 #include <ir/id_order.hpp>
-#include <set>
 
-#include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <tiny_gltf_v3.h>
 
+#include <algorithm>
+#include <cfloat>
+#include <clocale>
 #include <cstddef>
+#include <cstdint>
+#include <deque>
 #include <format>
 #include <limits>
 #include <map>
+#include <memory>
 #include <queue>
+#include <set>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
+#include <vector>
+
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
 
 namespace nodehammer::ir {
-
 namespace {
 
-/// Recursively convert an ExtrasMap value to a tinygltf::Value.
-///
-/// Integer and double stay distinct here — tinygltf spells them as separate
-/// constructors, and collapsing them would change the emitted glTF.
-tinygltf::Value extrasToValue(const render::ExtrasMap &v) {
-    return std::visit(detail::overloaded{
-                          [](std::monostate) { return tinygltf::Value{}; },
-                          [](bool b) { return tinygltf::Value(b); },
-                          [](std::int64_t i) { return tinygltf::Value(static_cast<int>(i)); },
-                          [](double d) { return tinygltf::Value(d); },
-                          [](const std::string &str) { return tinygltf::Value(str); },
-                          [](const render::ExtrasMap::Array &elems) {
-                              tinygltf::Value::Array arr;
-                              arr.reserve(elems.size());
-                              for (const auto &elem : elems) {
-                                  arr.push_back(extrasToValue(elem));
-                              }
-                              return tinygltf::Value(std::move(arr));
-                          },
-                          [](const render::ExtrasMap::Object &members) {
-                              tinygltf::Value::Object obj;
-                              for (const auto &[key, val] : members) {
-                                  obj[key] = extrasToValue(val);
-                              }
-                              return tinygltf::Value(std::move(obj));
-                          },
-                      },
-                      v.value());
+using Value = detail::JsonValue;
+
+template <typename T> T checkedSize(auto size) {
+    if (!std::in_range<T>(size)) {
+        throw std::overflow_error("glTF array or string exceeds TinyGLTF's size limit");
+    }
+    return static_cast<T>(size);
+}
+
+tg3_str view(std::string_view text) {
+    // TinyGLTF 3 copies arbitrary bytes into JSON, even when the source
+    // (e.g. a Lua string) is not valid UTF-8.
+    if (!detail::validUtf8(text)) {
+        throw std::runtime_error("invalid UTF-8 in glTF string");
+    }
+    return {text.data(), checkedSize<uint32_t>(text.size())};
+}
+
+// TinyGLTF 3 borrows every array and string until serialization. Keep the
+// top-level vectors in the exporter and give nested arrays stable addresses.
+// Metadata can be temporary, so copy its strings too.
+class Storage {
+  public:
+    template <typename T> std::span<T> array(std::size_t size) {
+        if (size == 0) {
+            return {};
+        }
+        auto data = std::make_shared<T[]>(checkedSize<uint32_t>(size));
+        std::span<T> result{data.get(), size};
+        arrays_.push_back(std::move(data));
+        return result;
+    }
+
+    tg3_str copy(std::string_view text) { return view(strings_.emplace_back(text)); }
+
+    const tg3_value *extras(const Value &source) {
+        if (source.empty()) {
+            return nullptr;
+        }
+        auto &result = array<tg3_value>(1).front();
+        result = value(source);
+        return &result;
+    }
+
+    tg3_value value(const Value &source) {
+        tg3_value result{};
+        std::visit(detail::overloaded{
+                       [](std::monostate) {},
+                       [&](bool b) {
+                           result.type = TG3_VALUE_BOOL;
+                           result.bool_val = b;
+                       },
+                       [&](int64_t i) {
+                           result.type = TG3_VALUE_INT;
+                           result.int_val = i;
+                       },
+                       [&](double d) {
+                           result.type = TG3_VALUE_REAL;
+                           result.real_val = d;
+                       },
+                       [&](const std::string &str) {
+                           result.type = TG3_VALUE_STRING;
+                           result.string_val = copy(str);
+                       },
+                       [&](const Value::Array &items) {
+                           auto elements = array<tg3_value>(items.size());
+                           std::ranges::transform(items, elements.begin(),
+                                                  [&](const Value &item) { return value(item); });
+                           result.type = TG3_VALUE_ARRAY;
+                           result.array_data = elements.data();
+                           result.array_count = checkedSize<uint32_t>(elements.size());
+                       },
+                       [&](const Value::Object &members) {
+                           auto pairs = array<tg3_kv_pair>(members.size());
+                           std::ranges::transform(members, pairs.begin(), [&](const auto &member) {
+                               return tg3_kv_pair{copy(member.first), value(member.second)};
+                           });
+                           result.type = TG3_VALUE_OBJECT;
+                           result.object_data = pairs.data();
+                           result.object_count = checkedSize<uint32_t>(pairs.size());
+                       },
+                   },
+                   source.value());
+        return result;
+    }
+
+  private:
+    // Type-erased owners keep each array's deleter. std::pmr would require
+    // libc++ symbols unavailable on the macOS 13 wheel deployment target.
+    std::vector<std::shared_ptr<void>> arrays_;
+    std::deque<std::string> strings_;
+};
+
+tg3_material makeMaterial(const render::Material &mat, Storage &storage,
+                          std::set<std::string_view> &used) {
+    tg3_material result{};
+    result.name = view(mat.name);
+    result.alpha_mode = view(mat.alphaMode);
+    result.alpha_cutoff = mat.alphaCutoff;
+    result.double_sided = mat.doubleSided;
+    std::copy_n(glm::value_ptr(mat.emissiveFactor), 3, result.emissive_factor);
+    auto &pbr = result.pbr_metallic_roughness;
+    std::copy_n(glm::value_ptr(mat.baseColorFactor), 4, pbr.base_color_factor);
+    pbr.metallic_factor = mat.metallicFactor;
+    pbr.roughness_factor = mat.roughnessFactor;
+    // In the C API zero is a valid index, including for optional textures.
+    pbr.base_color_texture.index = -1;
+    pbr.metallic_roughness_texture.index = -1;
+    result.normal_texture.index = -1;
+    result.occlusion_texture.index = -1;
+    result.emissive_texture.index = -1;
+
+    std::vector<tg3_extension> extensions;
+    auto add = [&](std::string_view name, Value::Object fields) {
+        used.insert(name);
+        extensions.push_back({view(name), storage.value(Value::makeObject(std::move(fields)))});
+    };
+    if (mat.ior) {
+        add("KHR_materials_ior", {{"ior", *mat.ior}});
+    }
+    if (mat.transmissionFactor) {
+        add("KHR_materials_transmission", {{"transmissionFactor", *mat.transmissionFactor}});
+    }
+    if (mat.clearcoatFactor) {
+        Value::Object fields{{"clearcoatFactor", *mat.clearcoatFactor}};
+        if (mat.clearcoatRoughnessFactor) {
+            fields.emplace_back("clearcoatRoughnessFactor", *mat.clearcoatRoughnessFactor);
+        }
+        add("KHR_materials_clearcoat", std::move(fields));
+    }
+    if (mat.anisotropyStrength) {
+        Value::Object fields{{"anisotropyStrength", *mat.anisotropyStrength}};
+        if (mat.anisotropyRotation) {
+            fields.emplace_back("anisotropyRotation", *mat.anisotropyRotation);
+        }
+        add("KHR_materials_anisotropy", std::move(fields));
+    }
+    if (mat.specularFactor || mat.specularColorFactor) {
+        Value::Object fields;
+        if (mat.specularFactor) {
+            fields.emplace_back("specularFactor", *mat.specularFactor);
+        }
+        if (mat.specularColorFactor) {
+            const auto &c = *mat.specularColorFactor;
+            fields.emplace_back("specularColorFactor", Value::makeArray({c.r, c.g, c.b}));
+        }
+        add("KHR_materials_specular", std::move(fields));
+    }
+
+    auto data = storage.array<tg3_extension>(extensions.size());
+    std::ranges::copy(extensions, data.begin());
+    result.ext.extensions = data.data();
+    result.ext.extensions_count = checkedSize<uint32_t>(data.size());
+    return result;
+}
+
+const tg3_value *nodeExtras(const render::Node &node, Storage &storage) {
+    if (!node.wireLod || !(node.extras.isNull() || node.extras.isObject())) {
+        return storage.extras(node.extras);
+    }
+    const auto &wire = *node.wireLod;
+    const auto numbers = [](const auto &values) {
+        return Value::makeArray(Value::Array(values.begin(), values.end()));
+    };
+    auto extras = node.extras;
+    auto lod = Value::makeObject({
+        {"radius", wire.radius},
+        {"half_length", wire.halfLength},
+        {"min_pixels", wire.minPixels},
+        {"max_distance", wire.maxDistance},
+        {"distance_factors", numbers(wire.distanceFactors)},
+        {"fractions", numbers(wire.fractions)},
+        {"hint_pixels", wire.hintPixels},
+    });
+    extras.set("nodehammer_wire_lod", std::move(lod));
+    return storage.extras(extras);
+}
+
+tg3_node makeNode(const render::Node &node, int32_t mesh, const ExportConfig &config,
+                  bool standalone) {
+    tg3_node result{};
+    result.name = view(node.name);
+    result.camera = result.skin = result.light = result.emitter = -1;
+    result.mesh = mesh;
+    // GLM and glTF both store column-major matrices.
+    glm::mat4 transform = standalone ? node.worldTransform : node.localTransform;
+    if (config.bakeUnitScale) {
+        transform[3] = glm::vec4(glm::vec3(transform[3]) * static_cast<float>(config.unitScale),
+                                 transform[3].w);
+    } else if (standalone || !node.parentId) {
+        transform = glm::mat4(glm::scale(glm::dmat4(transform), glm::dvec3(config.unitScale)));
+    }
+    std::copy_n(glm::value_ptr(transform), 16, result.matrix);
+    result.has_matrix = 1;
+    return result;
+}
+
+// TinyGLTF 3.1 uses snprintf for JSON numbers on MSVC and platforms where
+// long double has double precision. The host (e.g. Python) may use a decimal
+// comma. Restrict the C locale to this thread for the duration of the write.
+#if defined(_MSC_VER) || LDBL_MANT_DIG <= 53
+class NumericLocale {
+  public:
+    NumericLocale(const NumericLocale &) = delete;
+    NumericLocale &operator=(const NumericLocale &) = delete;
+#ifdef _WIN32
+    NumericLocale() {
+        if (mode_ == -1) {
+            throw std::runtime_error("cannot enable a thread-local locale");
+        }
+        if (!std::setlocale(LC_NUMERIC, "C")) {
+            _configthreadlocale(mode_);
+            throw std::runtime_error("cannot set the numeric locale for glTF");
+        }
+    }
+    ~NumericLocale() {
+        std::setlocale(LC_NUMERIC, previous_.c_str());
+        _configthreadlocale(mode_);
+    }
+
+  private:
+    std::string previous_{std::setlocale(LC_NUMERIC, nullptr)};
+    int mode_{_configthreadlocale(_ENABLE_PER_THREAD_LOCALE)};
+#else
+    NumericLocale() {
+        if (!previous_) {
+            if (locale_) {
+                freelocale(locale_);
+            }
+            throw std::runtime_error("cannot set the numeric locale for glTF");
+        }
+    }
+    ~NumericLocale() {
+        uselocale(previous_);
+        freelocale(locale_);
+    }
+
+  private:
+    locale_t locale_{newlocale(LC_NUMERIC_MASK, "C", nullptr)};
+    locale_t previous_{locale_ ? uselocale(locale_) : nullptr};
+#endif
+};
+#endif
+
+// A glTF buffer URI is relative to the JSON file. Encode the UTF-8 filename
+// as a single path segment so a literal '#' or '%' survives URI resolution.
+std::string bufferUri(const std::filesystem::path &path) {
+    std::string uri;
+    for (const auto ch : path.filename().u8string()) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+            ch == '-' || ch == '.' || ch == '_' || ch == '~') {
+            uri += static_cast<char>(ch);
+        } else {
+            uri += std::format("%{:02X}", static_cast<unsigned>(ch));
+        }
+    }
+    return uri;
+}
+
+// Both the Conan and source builds leave TinyGLTF's optional filesystem layer
+// disabled. Use the same checked file writes as the other exporters.
+void writeModel(tg3_model model, std::span<const std::byte> bytes,
+                const std::filesystem::path &path, bool binary) {
+    std::filesystem::path binPath;
+    std::string uri;
+    tg3_buffer buffer{};
+    if (!bytes.empty()) {
+        buffer.byte_length = bytes.size();
+        if (binary) {
+            buffer.data = {reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()};
+        } else {
+            binPath = path;
+            binPath.replace_extension(".bin");
+            if (binPath == path) {
+                binPath += ".bin";
+            }
+            uri = bufferUri(binPath);
+            buffer.uri = view(uri);
+        }
+        model.buffers = &buffer;
+        model.buffers_count = 1;
+    }
+
+    tinygltf3::ErrorStack errors;
+    tg3_write_options options;
+    tg3_write_options_init(&options);
+    options.pretty_print = 0;
+    options.write_binary = binary;
+    uint8_t *data = nullptr;
+    uint64_t size = 0;
+    const auto status = [&] {
+#if defined(_MSC_VER) || LDBL_MANT_DIG <= 53
+        NumericLocale locale;
+#endif
+        return tg3_write_to_memory(&model, errors.get(), &data, &size, &options);
+    }();
+    auto release = [&](uint8_t *ptr) { tg3_write_free(ptr, &options); };
+    const std::unique_ptr<uint8_t, decltype(release)> output{data, release};
+    if (status != TG3_OK) {
+        const auto *error = errors.entry(0);
+        throw std::runtime_error(error && error->message ? error->message
+                                                         : "TinyGLTF serialization failed");
+    }
+    if (!binary && !bytes.empty()) {
+        detail::file_io::writeFile(binPath, bytes);
+    }
+    detail::file_io::writeFile(
+        path, std::as_bytes(std::span{output.get(), checkedSize<std::size_t>(size)}));
 }
 
 } // namespace
@@ -76,519 +354,245 @@ std::string_view GltfExporter::formatName() const noexcept { return "gltf"; }
 std::vector<std::string> GltfExporter::supportedExtensions() const { return {".glb", ".gltf"}; }
 
 void GltfExporter::write(const render::Scene &scene, const std::filesystem::path &path,
-                         const ExportConfig &config) const {
+                         const ExportConfig &config) const try {
+    Storage storage;
+    tg3_model model{};
+    model.asset.version = view("2.0");
+    model.asset.generator = view("nodehammer");
 
-    tinygltf::Model model;
-    model.asset.version = "2.0";
-    model.asset.generator = "nodehammer";
-
-    // Collect KHR extensions used by any material.
-    {
-        std::set<std::string> usedExts;
-        for (const auto &[_, mat] : scene.materials) {
-            if (mat.ior.has_value()) {
-                usedExts.insert("KHR_materials_ior");
-            }
-            if (mat.transmissionFactor.has_value()) {
-                usedExts.insert("KHR_materials_transmission");
-            }
-            if (mat.clearcoatFactor.has_value()) {
-                usedExts.insert("KHR_materials_clearcoat");
-            }
-            if (mat.anisotropyStrength.has_value()) {
-                usedExts.insert("KHR_materials_anisotropy");
-            }
-            if (mat.specularFactor.has_value() || mat.specularColorFactor.has_value()) {
-                usedExts.insert("KHR_materials_specular");
-            }
-        }
-        for (auto &ext : usedExts) {
-            model.extensionsUsed.push_back(ext);
-        }
-    }
-
-    tinygltf::Buffer buf;
-
-    // Append raw bytes to the buffer; return starting byte offset.
-    auto appendRaw = [&](const void *data, std::size_t size) -> std::size_t {
-        const std::size_t off = buf.data.size();
-        const auto *p = static_cast<const unsigned char *>(data);
-        buf.data.insert(buf.data.end(), p, p + size);
-        return off;
-    };
-
-    // Pad to 4-byte alignment (required for float and uint32 accessors).
-    auto alignTo4 = [&]() {
-        while (buf.data.size() % 4 != 0) {
-            buf.data.push_back(0);
-        }
-    };
-
-    // ── Materials ─────────────────────────────────────────────────────────────
-
-    std::unordered_map<render::MaterialId, int> matIdx;
-    for (const auto *entry : ir::entriesById(scene.materials)) {
+    std::vector<tg3_material> materials;
+    std::unordered_map<render::MaterialId, int32_t> matIdx;
+    std::set<std::string_view> used;
+    for (const auto *entry : entriesById(scene.materials)) {
         const auto &[id, mat] = *entry;
-        tinygltf::Material gm;
-        gm.name = mat.name;
-        gm.pbrMetallicRoughness.baseColorFactor = {
-            static_cast<double>(mat.baseColorFactor.r),
-            static_cast<double>(mat.baseColorFactor.g),
-            static_cast<double>(mat.baseColorFactor.b),
-            static_cast<double>(mat.baseColorFactor.a),
-        };
-        gm.pbrMetallicRoughness.metallicFactor = static_cast<double>(mat.metallicFactor);
-        gm.pbrMetallicRoughness.roughnessFactor = static_cast<double>(mat.roughnessFactor);
-        gm.emissiveFactor = {
-            static_cast<double>(mat.emissiveFactor.r),
-            static_cast<double>(mat.emissiveFactor.g),
-            static_cast<double>(mat.emissiveFactor.b),
-        };
-        gm.alphaMode = mat.alphaMode;
-        gm.alphaCutoff = static_cast<double>(mat.alphaCutoff);
-        gm.doubleSided = mat.doubleSided;
-
-        if (mat.ior.has_value()) {
-            tinygltf::Value::Object iorExt;
-            iorExt["ior"] = tinygltf::Value(static_cast<double>(*mat.ior));
-            gm.extensions["KHR_materials_ior"] = tinygltf::Value(iorExt);
-        }
-        if (mat.transmissionFactor.has_value()) {
-            tinygltf::Value::Object transExt;
-            transExt["transmissionFactor"] =
-                tinygltf::Value(static_cast<double>(*mat.transmissionFactor));
-            gm.extensions["KHR_materials_transmission"] = tinygltf::Value(transExt);
-        }
-        if (mat.clearcoatFactor.has_value()) {
-            tinygltf::Value::Object ccExt;
-            ccExt["clearcoatFactor"] = tinygltf::Value(static_cast<double>(*mat.clearcoatFactor));
-            if (mat.clearcoatRoughnessFactor.has_value()) {
-                ccExt["clearcoatRoughnessFactor"] =
-                    tinygltf::Value(static_cast<double>(*mat.clearcoatRoughnessFactor));
-            }
-            gm.extensions["KHR_materials_clearcoat"] = tinygltf::Value(ccExt);
-        }
-
-        if (mat.anisotropyStrength.has_value()) {
-            tinygltf::Value::Object anisExt;
-            anisExt["anisotropyStrength"] =
-                tinygltf::Value(static_cast<double>(*mat.anisotropyStrength));
-            if (mat.anisotropyRotation.has_value()) {
-                anisExt["anisotropyRotation"] =
-                    tinygltf::Value(static_cast<double>(*mat.anisotropyRotation));
-            }
-            gm.extensions["KHR_materials_anisotropy"] = tinygltf::Value(anisExt);
-        }
-        if (mat.specularFactor.has_value() || mat.specularColorFactor.has_value()) {
-            tinygltf::Value::Object specExt;
-            if (mat.specularFactor.has_value()) {
-                specExt["specularFactor"] =
-                    tinygltf::Value(static_cast<double>(*mat.specularFactor));
-            }
-            if (mat.specularColorFactor.has_value()) {
-                const auto &c = *mat.specularColorFactor;
-                tinygltf::Value::Array arr;
-                arr.push_back(tinygltf::Value(static_cast<double>(c.r)));
-                arr.push_back(tinygltf::Value(static_cast<double>(c.g)));
-                arr.push_back(tinygltf::Value(static_cast<double>(c.b)));
-                specExt["specularColorFactor"] = tinygltf::Value(arr);
-            }
-            gm.extensions["KHR_materials_specular"] = tinygltf::Value(specExt);
-        }
-
-        matIdx[id] = static_cast<int>(model.materials.size());
-        model.materials.push_back(std::move(gm));
+        matIdx[id] = checkedSize<int32_t>(materials.size());
+        materials.push_back(makeMaterial(mat, storage, used));
     }
+    std::vector<tg3_str> extensions;
+    for (const auto &name : used) {
+        extensions.push_back(view(name));
+    }
+    model.extensions_used = extensions.data();
+    model.extensions_used_count = checkedSize<uint32_t>(extensions.size());
+    model.materials = materials.data();
+    model.materials_count = checkedSize<uint32_t>(materials.size());
 
-    // ── Mesh assets → buffer + accessors ──────────────────────────────────────
-    // One interleaved buffer view (stride = sizeof(Vertex)) per mesh asset.
-    // POSITION offset = offsetof(Vertex, position), NORMAL offset = offsetof(Vertex, normal).
-
-    struct MeshAccs {
-        int pos, norm, idx;
+    // Each asset contributes two buffer views and three accessors. Its
+    // primitives share the geometry even when they use different materials.
+    std::vector<std::byte> bytes;
+    std::vector<tg3_buffer_view> views;
+    std::vector<tg3_accessor> accessors;
+    std::unordered_map<render::MeshAssetId, tg3_primitive> geometry;
+    auto appendView = [&](std::span<const std::byte> data, int32_t target, uint32_t stride) {
+        const auto index = checkedSize<int32_t>(views.size());
+        auto &bv = views.emplace_back();
+        bv.buffer = 0;
+        bv.byte_offset = bytes.size();
+        bv.byte_length = data.size();
+        bv.byte_stride = stride;
+        bv.target = target;
+        bytes.insert(bytes.end(), data.begin(), data.end());
+        return index;
     };
-    std::unordered_map<render::MeshAssetId, MeshAccs> meshAccs;
 
-    const bool bake = config.bakeUnitScale;
-    const auto s = static_cast<float>(config.unitScale);
-
-    for (const auto *entry : ir::entriesById(scene.meshAssets)) {
-        const auto &[id, ma] = *entry;
-        if (ma.vertices.empty() || ma.indices.empty()) {
+    for (const auto *entry : entriesById(scene.meshAssets)) {
+        const auto &[id, asset] = *entry;
+        if (asset.vertices.empty() || asset.indices.empty()) {
             continue;
         }
-
-        // When baking, scale vertex positions into the target unit system.
-        std::vector<render::Vertex> scaledVerts;
-        const std::vector<render::Vertex> &verts = bake ? scaledVerts : ma.vertices;
-        if (bake) {
-            scaledVerts.reserve(ma.vertices.size());
-            for (const auto &v : ma.vertices) {
-                scaledVerts.push_back({v.position * s, v.normal});
+        std::vector<render::Vertex> scaled;
+        if (config.bakeUnitScale) {
+            scaled.reserve(asset.vertices.size());
+            for (const auto &v : asset.vertices) {
+                scaled.push_back({v.position * static_cast<float>(config.unitScale), v.normal});
             }
         }
+        const auto &vertices = config.bakeUnitScale ? scaled : asset.vertices;
+        // Both element sizes are multiples of four, so every view starts aligned.
+        static_assert(sizeof(render::Vertex) % 4 == 0);
+        const auto vertexView = appendView(std::as_bytes(std::span{vertices}),
+                                           TG3_TARGET_ARRAY_BUFFER, sizeof(render::Vertex));
+        const auto indexView =
+            appendView(std::as_bytes(std::span{asset.indices}), TG3_TARGET_ELEMENT_ARRAY_BUFFER, 0);
 
-        // Vertex buffer view (interleaved POSITION + NORMAL)
-        alignTo4();
-        const std::size_t vtxOff = appendRaw(verts.data(), verts.size() * sizeof(render::Vertex));
-
-        tinygltf::BufferView vtxBV;
-        vtxBV.buffer = 0;
-        vtxBV.byteOffset = vtxOff;
-        vtxBV.byteLength = verts.size() * sizeof(render::Vertex);
-        vtxBV.byteStride = sizeof(render::Vertex);
-        vtxBV.target = TINYGLTF_TARGET_ARRAY_BUFFER;
-        const int vtxBVIdx = static_cast<int>(model.bufferViews.size());
-        model.bufferViews.push_back(vtxBV);
-
-        // Index buffer view
-        alignTo4();
-        const std::size_t idxOff =
-            appendRaw(ma.indices.data(), ma.indices.size() * sizeof(uint32_t));
-
-        tinygltf::BufferView idxBV;
-        idxBV.buffer = 0;
-        idxBV.byteOffset = idxOff;
-        idxBV.byteLength = ma.indices.size() * sizeof(uint32_t);
-        idxBV.target = TINYGLTF_TARGET_ELEMENT_ARRAY_BUFFER;
-        const int idxBVIdx = static_cast<int>(model.bufferViews.size());
-        model.bufferViews.push_back(idxBV);
-
-        // Compute POSITION min/max (required by spec)
-        glm::vec3 posMin{std::numeric_limits<float>::max()};
-        glm::vec3 posMax{-std::numeric_limits<float>::max()};
-        for (const auto &v : verts) {
-            posMin = glm::min(posMin, v.position);
-            posMax = glm::max(posMax, v.position);
+        glm::vec3 low{std::numeric_limits<float>::max()};
+        glm::vec3 high{std::numeric_limits<float>::lowest()};
+        for (const auto &v : vertices) {
+            low = glm::min(low, v.position);
+            high = glm::max(high, v.position);
         }
+        auto bounds = storage.array<double>(6);
+        std::copy_n(glm::value_ptr(low), 3, bounds.begin());
+        std::copy_n(glm::value_ptr(high), 3, bounds.begin() + 3);
 
-        // POSITION accessor
-        tinygltf::Accessor posAcc;
-        posAcc.bufferView = vtxBVIdx;
-        posAcc.byteOffset = offsetof(render::Vertex, position);
-        posAcc.componentType = TINYGLTF_COMPONENT_TYPE_FLOAT;
-        posAcc.type = TINYGLTF_TYPE_VEC3;
-        posAcc.count = ma.vertices.size();
-        posAcc.minValues = {static_cast<double>(posMin.x), static_cast<double>(posMin.y),
-                            static_cast<double>(posMin.z)};
-        posAcc.maxValues = {static_cast<double>(posMax.x), static_cast<double>(posMax.y),
-                            static_cast<double>(posMax.z)};
-        const int posAccIdx = static_cast<int>(model.accessors.size());
-        model.accessors.push_back(posAcc);
+        auto attrs = storage.array<tg3_str_int_pair>(2);
+        attrs[0] = {view("POSITION"), checkedSize<int32_t>(accessors.size())};
+        auto &position = accessors.emplace_back();
+        position.buffer_view = vertexView;
+        position.byte_offset = offsetof(render::Vertex, position);
+        position.component_type = TG3_COMPONENT_TYPE_FLOAT;
+        position.type = TG3_TYPE_VEC3;
+        position.count = vertices.size();
+        position.min_values = bounds.data();
+        position.max_values = bounds.data() + 3;
+        position.min_values_count = position.max_values_count = 3;
 
-        // NORMAL accessor
-        tinygltf::Accessor normAcc;
-        normAcc.bufferView = vtxBVIdx;
-        normAcc.byteOffset = offsetof(render::Vertex, normal);
-        normAcc.componentType = TINYGLTF_COMPONENT_TYPE_FLOAT;
-        normAcc.type = TINYGLTF_TYPE_VEC3;
-        normAcc.count = ma.vertices.size();
-        const int normAccIdx = static_cast<int>(model.accessors.size());
-        model.accessors.push_back(normAcc);
+        attrs[1] = {view("NORMAL"), checkedSize<int32_t>(accessors.size())};
+        auto &normal = accessors.emplace_back();
+        normal.buffer_view = vertexView;
+        normal.byte_offset = offsetof(render::Vertex, normal);
+        normal.component_type = TG3_COMPONENT_TYPE_FLOAT;
+        normal.type = TG3_TYPE_VEC3;
+        normal.count = vertices.size();
 
-        // INDEX accessor
-        tinygltf::Accessor idxAcc;
-        idxAcc.bufferView = idxBVIdx;
-        idxAcc.byteOffset = 0;
-        idxAcc.componentType = TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT;
-        idxAcc.type = TINYGLTF_TYPE_SCALAR;
-        idxAcc.count = ma.indices.size();
-        const int idxAccIdx = static_cast<int>(model.accessors.size());
-        model.accessors.push_back(idxAcc);
-
-        meshAccs[id] = {posAccIdx, normAccIdx, idxAccIdx};
+        auto &primitive = geometry[id];
+        primitive.attributes = attrs.data();
+        primitive.attributes_count = 2;
+        primitive.mode = TG3_MODE_TRIANGLES;
+        primitive.material = -1;
+        primitive.indices = checkedSize<int32_t>(accessors.size());
+        auto &indices = accessors.emplace_back();
+        indices.buffer_view = indexView;
+        indices.component_type = TG3_COMPONENT_TYPE_UNSIGNED_INT;
+        indices.type = TG3_TYPE_SCALAR;
+        indices.count = asset.indices.size();
     }
+    model.buffer_views = views.data();
+    model.buffer_views_count = checkedSize<uint32_t>(views.size());
+    model.accessors = accessors.data();
+    model.accessors_count = checkedSize<uint32_t>(accessors.size());
 
-    // ── glTF meshes — one per unique (MeshAssetId, render::MaterialId) ──────────
-    // This lets nodes with the same (mesh, material) share a single glTF mesh.
-
+    // Share single bindings by (asset, material). Merged nodes can carry
+    // several bindings and need one mesh with multiple primitives.
+    std::vector<tg3_mesh> meshes;
     using MeshKey = std::pair<uint64_t, uint64_t>;
-    std::map<MeshKey, int> meshKeyToGltf;
-
-    auto getOrCreateGltfMesh = [&](const render::MeshBinding &binding) -> int {
-        const MeshKey key{binding.meshId.value, binding.materialId.value};
-        auto it = meshKeyToGltf.find(key);
-        if (it != meshKeyToGltf.end()) {
-            return it->second;
-        }
-
-        if (!meshAccs.contains(binding.meshId)) {
+    std::map<MeshKey, int32_t> sharedMeshes;
+    auto meshFor = [&](const render::Node &node) -> int32_t {
+        const auto &bindings = node.meshBindings;
+        if (bindings.empty()) {
             return -1;
         }
-
-        const auto &accs = meshAccs.at(binding.meshId);
-        const int matI = matIdx.contains(binding.materialId) ? matIdx.at(binding.materialId) : -1;
-
-        tinygltf::Primitive prim;
-        prim.attributes["POSITION"] = accs.pos;
-        prim.attributes["NORMAL"] = accs.norm;
-        prim.indices = accs.idx;
-        prim.mode = TINYGLTF_MODE_TRIANGLES;
-        prim.material = matI;
-
-        tinygltf::Mesh gm;
-        if (scene.meshAssets.contains(binding.meshId)) {
-            gm.name = scene.meshAssets.at(binding.meshId).name;
+        const auto &first = bindings.front();
+        const MeshKey key{first.meshId.value, first.materialId.value};
+        if (bindings.size() == 1) {
+            if (auto it = sharedMeshes.find(key); it != sharedMeshes.end()) {
+                return it->second;
+            }
         }
-        gm.primitives.push_back(std::move(prim));
 
-        const int meshI = static_cast<int>(model.meshes.size());
-        model.meshes.push_back(std::move(gm));
-        meshKeyToGltf[key] = meshI;
-        return meshI;
+        auto primitives = storage.array<tg3_primitive>(bindings.size());
+        std::size_t count = 0;
+        for (const auto &binding : bindings) {
+            auto it = geometry.find(binding.meshId);
+            if (it == geometry.end()) {
+                continue;
+            }
+            auto &primitive = primitives[count++];
+            primitive = it->second;
+            if (auto material = matIdx.find(binding.materialId); material != matIdx.end()) {
+                primitive.material = material->second;
+            }
+        }
+        if (count == 0) {
+            return -1;
+        }
+        const auto index = checkedSize<int32_t>(meshes.size());
+        auto &mesh = meshes.emplace_back();
+        mesh.primitives = primitives.data();
+        mesh.primitives_count = checkedSize<uint32_t>(count);
+        if (bindings.size() == 1) {
+            mesh.name = view(scene.meshAssets.at(first.meshId).name);
+            sharedMeshes.emplace(key, index);
+        } else {
+            mesh.name = view(node.name);
+        }
+        return index;
     };
 
-    // ── Nodes — BFS from root, assigning glTF node indices ────────────────────
-
-    std::unordered_map<render::NodeId, int> nodeIdx;
-
-    if (scene.nodes.contains(scene.rootId)) {
-        std::queue<render::NodeId> q;
-        q.push(scene.rootId);
-        while (!q.empty()) {
-            const render::NodeId nid = q.front();
-            q.pop();
-            if (!scene.nodes.contains(nid) || nodeIdx.contains(nid)) {
-                continue;
-            }
-            nodeIdx[nid] = static_cast<int>(model.nodes.size());
-            model.nodes.emplace_back();
-            for (const auto childId : scene.nodes.at(nid).children) {
-                q.push(childId);
-            }
-        }
-    }
-
-    // Fill in node data now that all indices are known.
-    for (const auto *entry : ir::entriesById(scene.nodes)) {
-        const auto &[rnId, rn] = *entry;
-        if (!nodeIdx.contains(rnId)) {
+    // Assign node indices in breadth-first order, with parents before
+    // children. Multi-scene names omit the world prefix.
+    std::unordered_map<render::NodeId, int32_t> nodeIdx;
+    std::unordered_map<render::NodeId, std::string> namePaths;
+    std::queue<render::NodeId> pending;
+    pending.push(scene.rootId);
+    while (!pending.empty()) {
+        const auto id = pending.front();
+        pending.pop();
+        if (!scene.nodes.contains(id) || nodeIdx.contains(id)) {
             continue;
         }
-        tinygltf::Node &gn = model.nodes[static_cast<std::size_t>(nodeIdx.at(rnId))];
-        gn.name = rn.name;
-
-        // Local transform as column-major 4×4 matrix (GLM and glTF both column-major).
-        glm::mat4 m = rn.localTransform;
-        if (bake) {
-            // Scale the translation component of every node's matrix.
-            m[3] = glm::vec4(glm::vec3(m[3]) * s, m[3].w);
-        } else if (!rn.parentId.has_value()) {
-            // Non-bake: apply unit_scale to the root node so the entire scene is rescaled.
-            m = glm::mat4(glm::dmat4(m) *
-                          glm::dmat4(glm::scale(glm::dmat4(1.0), glm::dvec3(config.unitScale))));
+        nodeIdx.emplace(id, checkedSize<int32_t>(nodeIdx.size()));
+        const auto &node = scene.nodes.at(id);
+        if (config.gltf.multiScene && node.parentId) {
+            const auto parent = namePaths.find(*node.parentId);
+            namePaths[id] = parent == namePaths.end() || parent->second.empty()
+                                ? node.name
+                                : parent->second + config.gltf.sceneNameSeparator + node.name;
         }
-        gn.matrix = {
-            static_cast<double>(m[0][0]), static_cast<double>(m[0][1]),
-            static_cast<double>(m[0][2]), static_cast<double>(m[0][3]),
-            static_cast<double>(m[1][0]), static_cast<double>(m[1][1]),
-            static_cast<double>(m[1][2]), static_cast<double>(m[1][3]),
-            static_cast<double>(m[2][0]), static_cast<double>(m[2][1]),
-            static_cast<double>(m[2][2]), static_cast<double>(m[2][3]),
-            static_cast<double>(m[3][0]), static_cast<double>(m[3][1]),
-            static_cast<double>(m[3][2]), static_cast<double>(m[3][3]),
-        };
-
-        for (const auto childId : rn.children) {
-            if (nodeIdx.contains(childId)) {
-                gn.children.push_back(nodeIdx.at(childId));
-            }
+        for (auto child : node.children) {
+            pending.push(child);
         }
-
-        // Map mesh bindings to a glTF mesh. A single binding uses the shared
-        // mesh cache; multiple bindings (from merge_descendants with mixed
-        // materials) produce a multi-primitive glTF mesh.
-        if (rn.meshBindings.size() == 1) {
-            const int mi = getOrCreateGltfMesh(rn.meshBindings.front());
-            if (mi >= 0) {
-                gn.mesh = mi;
-            }
-        } else if (rn.meshBindings.size() > 1) {
-            tinygltf::Mesh gm;
-            gm.name = rn.name;
-            for (const auto &binding : rn.meshBindings) {
-                if (!meshAccs.contains(binding.meshId)) {
-                    continue;
-                }
-                const auto &accs = meshAccs.at(binding.meshId);
-                const int matI =
-                    matIdx.contains(binding.materialId) ? matIdx.at(binding.materialId) : -1;
-                tinygltf::Primitive prim;
-                prim.attributes["POSITION"] = accs.pos;
-                prim.attributes["NORMAL"] = accs.norm;
-                prim.indices = accs.idx;
-                prim.mode = TINYGLTF_MODE_TRIANGLES;
-                prim.material = matI;
-                gm.primitives.push_back(std::move(prim));
-            }
-            if (!gm.primitives.empty()) {
-                gn.mesh = static_cast<int>(model.meshes.size());
-                model.meshes.push_back(std::move(gm));
-            }
-        }
-
-        auto extras = rn.extras;
-        if (rn.wireLod && (extras.isNull() || extras.isObject())) {
-            const auto &wire = *rn.wireLod;
-            detail::JsonValue::Array factors, fractions;
-            for (double value : wire.distanceFactors)
-                factors.emplace_back(value);
-            for (double value : wire.fractions)
-                fractions.emplace_back(value);
-            extras.set("nodehammer_wire_lod",
-                       detail::JsonValue::makeObject(
-                           {{"radius", wire.radius},
-                            {"half_length", wire.halfLength},
-                            {"min_pixels", wire.minPixels},
-                            {"max_distance", wire.maxDistance},
-                            {"distance_factors", detail::JsonValue::makeArray(std::move(factors))},
-                            {"fractions", detail::JsonValue::makeArray(std::move(fractions))},
-                            {"hint_pixels", wire.hintPixels}}));
-        }
-        if (!extras.empty())
-            gn.extras = extrasToValue(extras);
     }
 
-    // ── Scene(s) ──────────────────────────────────────────────────────────────
+    std::vector<tg3_node> nodes(nodeIdx.size());
+    std::vector<tg3_scene> scenes;
+    const auto orderedNodes = entriesById(scene.nodes);
+    for (const auto *entry : orderedNodes) {
+        const auto &[id, node] = *entry;
+        if (!nodeIdx.contains(id)) {
+            continue;
+        }
+        auto &out = nodes.at(static_cast<std::size_t>(nodeIdx.at(id)));
+        out = makeNode(node, meshFor(node), config, false);
+        auto children = storage.array<int32_t>(node.children.size());
+        for (auto child : node.children) {
+            if (auto it = nodeIdx.find(child); it != nodeIdx.end()) {
+                children[out.children_count++] = it->second;
+            }
+        }
+        out.children = children.data();
+        out.ext.extras = nodeExtras(node, storage);
+    }
 
     if (config.gltf.multiScene) {
-        // Build name path for each render node by walking parent chain.
-        const auto &sep = config.gltf.sceneNameSeparator;
-        std::unordered_map<render::NodeId, std::string> namePaths;
-
-        // BFS to build paths (parents before children).
-        {
-            std::queue<render::NodeId> pq;
-            if (scene.nodes.contains(scene.rootId)) {
-                pq.push(scene.rootId);
-            }
-            while (!pq.empty()) {
-                const auto nid = pq.front();
-                pq.pop();
-                if (!scene.nodes.contains(nid)) {
-                    continue;
-                }
-                const auto &rn = scene.nodes.at(nid);
-                if (!rn.parentId.has_value()) {
-                    // Root node: empty prefix so children start without "world > ".
-                    namePaths[nid] = "";
-                } else if (!namePaths.contains(*rn.parentId) ||
-                           namePaths.at(*rn.parentId).empty()) {
-                    namePaths[nid] = rn.name;
-                } else {
-                    const auto &parentPath = namePaths.at(*rn.parentId);
-                    namePaths[nid] = parentPath + sep + rn.name;
-                }
-                for (const auto childId : rn.children) {
-                    pq.push(childId);
-                }
-            }
-        }
-
-        // Create one scene per mesh-bearing node.
-        for (const auto *entry : ir::entriesById(scene.nodes)) {
-            const auto &[rnId, rn] = *entry;
-            if (rn.meshBindings.empty() || !nodeIdx.contains(rnId)) {
+        for (const auto *entry : orderedNodes) {
+            const auto &[id, node] = *entry;
+            if (node.meshBindings.empty() || !nodeIdx.contains(id)) {
                 continue;
             }
-
-            // Create a new standalone node with world transform for this scene.
-            tinygltf::Node sn;
-            sn.name = rn.name;
-
-            // Use world transform (scaled if baking).
-            glm::mat4 wm = rn.worldTransform;
-            if (bake) {
-                wm[3] = glm::vec4(glm::vec3(wm[3]) * s, wm[3].w);
-            } else {
-                wm = glm::mat4(
-                    glm::dmat4(wm) *
-                    glm::dmat4(glm::scale(glm::dmat4(1.0), glm::dvec3(config.unitScale))));
-            }
-            sn.matrix = {
-                static_cast<double>(wm[0][0]), static_cast<double>(wm[0][1]),
-                static_cast<double>(wm[0][2]), static_cast<double>(wm[0][3]),
-                static_cast<double>(wm[1][0]), static_cast<double>(wm[1][1]),
-                static_cast<double>(wm[1][2]), static_cast<double>(wm[1][3]),
-                static_cast<double>(wm[2][0]), static_cast<double>(wm[2][1]),
-                static_cast<double>(wm[2][2]), static_cast<double>(wm[2][3]),
-                static_cast<double>(wm[3][0]), static_cast<double>(wm[3][1]),
-                static_cast<double>(wm[3][2]), static_cast<double>(wm[3][3]),
-            };
-
-            if (rn.meshBindings.size() == 1) {
-                const int mi = getOrCreateGltfMesh(rn.meshBindings.front());
-                if (mi >= 0) {
-                    sn.mesh = mi;
-                }
-            } else if (rn.meshBindings.size() > 1) {
-                tinygltf::Mesh gm;
-                gm.name = rn.name;
-                for (const auto &binding : rn.meshBindings) {
-                    if (!meshAccs.contains(binding.meshId)) {
-                        continue;
-                    }
-                    const auto &accs = meshAccs.at(binding.meshId);
-                    const int matI =
-                        matIdx.contains(binding.materialId) ? matIdx.at(binding.materialId) : -1;
-                    tinygltf::Primitive prim;
-                    prim.attributes["POSITION"] = accs.pos;
-                    prim.attributes["NORMAL"] = accs.norm;
-                    prim.indices = accs.idx;
-                    prim.mode = TINYGLTF_MODE_TRIANGLES;
-                    prim.material = matI;
-                    gm.primitives.push_back(std::move(prim));
-                }
-                if (!gm.primitives.empty()) {
-                    sn.mesh = static_cast<int>(model.meshes.size());
-                    model.meshes.push_back(std::move(gm));
-                }
-            }
-
-            const int snIdx = static_cast<int>(model.nodes.size());
-            model.nodes.push_back(std::move(sn));
-
-            tinygltf::Scene gs;
-            gs.name = namePaths.contains(rnId) ? namePaths.at(rnId) : rn.name;
-            gs.nodes = {snIdx};
-            if (!rn.extras.empty()) {
-                gs.extras = extrasToValue(rn.extras);
-            }
-            model.scenes.push_back(std::move(gs));
+            auto &part = scenes.emplace_back();
+            part.name = view(namePaths[id]);
+            auto &root = storage.array<int32_t>(1).front();
+            root = checkedSize<int32_t>(nodes.size());
+            part.nodes = &root;
+            part.nodes_count = 1;
+            part.ext.extras = storage.extras(node.extras);
+            const auto mesh = nodes.at(static_cast<std::size_t>(nodeIdx.at(id))).mesh;
+            nodes.push_back(makeNode(node, mesh, config, true));
         }
-        model.defaultScene = 0;
     } else {
-        tinygltf::Scene gscene;
-        gscene.name = "scene";
+        auto &main = scenes.emplace_back();
+        main.name = view("scene");
         if (nodeIdx.contains(scene.rootId)) {
-            gscene.nodes = {nodeIdx.at(scene.rootId)};
+            main.nodes = &nodeIdx.at(scene.rootId);
+            main.nodes_count = 1;
         }
-        model.scenes.push_back(std::move(gscene));
-        model.defaultScene = 0;
     }
 
-    // ── Finalize buffer ───────────────────────────────────────────────────────
-
-    model.buffers.push_back(std::move(buf));
-
-    // ── Write ─────────────────────────────────────────────────────────────────
-
-    const bool isBinary =
-        (config.format == ExportConfig::Format::GLB) ||
-        (config.format != ExportConfig::Format::GLTF && path.extension() == ".glb");
-
-    tinygltf::TinyGLTF writer;
-    std::string err;
-    const bool ok = writer.WriteGltfSceneToFile(&model, path.string(),
-                                                /*embedImages=*/true,
-                                                /*prettyPrint=*/false,
-                                                /*writeBinary=*/isBinary,
-                                                /*isBinary=*/isBinary);
-    (void)err;
-    if (!ok) {
-        throw Error{codes::kFatalExportWriteFailed,
-                    std::format("failed to write glTF to '{}'", path.string()), path.string()};
-    }
+    model.nodes = nodes.data();
+    model.nodes_count = checkedSize<uint32_t>(nodes.size());
+    model.meshes = meshes.data();
+    model.meshes_count = checkedSize<uint32_t>(meshes.size());
+    model.scenes = scenes.data();
+    model.scenes_count = checkedSize<uint32_t>(scenes.size());
+    model.default_scene = scenes.empty() ? -1 : 0;
+    const bool binary = config.format == ExportConfig::Format::GLB ||
+                        (config.format != ExportConfig::Format::GLTF && path.extension() == ".glb");
+    writeModel(model, bytes, path, binary);
+} catch (const std::exception &e) {
+    throw Error{codes::kFatalExportWriteFailed,
+                std::format("failed to write glTF to '{}': {}", path.string(), e.what()),
+                path.string()};
 }
 
 } // namespace nodehammer::ir

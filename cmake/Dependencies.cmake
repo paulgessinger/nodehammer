@@ -53,25 +53,22 @@ FetchContent_Declare(tomlplusplus
 FetchContent_MakeAvailable(tomlplusplus)
 
 # ── tinygltf ──────────────────────────────────────────────────────────────────
-# Header-only glTF 2.0 reader/writer. Uses nlohmann_json (made available above).
-FetchContent_Declare(tinygltf
+# ConanCenter compiles the C runtime. Upstream installs the source files
+# without creating a library target, so build that same runtime when fetched.
+FetchContent_Declare(TinyGLTF
     SYSTEM
     GIT_REPOSITORY https://github.com/syoyo/tinygltf.git
-    GIT_TAG        v2.9.7
-    FIND_PACKAGE_ARGS 2.9.7
+    GIT_TAG        v3.1.0
+    FIND_PACKAGE_ARGS 3.1.0 CONFIG
 )
-
-# Disable tinygltf's own examples/tests
-set(TINYGLTF_BUILD_LOADER_EXAMPLE OFF CACHE BOOL "" FORCE)
-set(TINYGLTF_INSTALL               OFF CACHE BOOL "" FORCE)
-set(TINYGLTF_HEADER_ONLY           ON  CACHE BOOL "" FORCE)
-
-FetchContent_MakeAvailable(tinygltf)
-
-# Canonical target is TinyGLTF::TinyGLTF (provided by Conan).
-# FetchContent only creates plain tinygltf; alias to the namespaced name.
-if(TARGET tinygltf AND NOT TARGET TinyGLTF::TinyGLTF)
-    add_library(TinyGLTF::TinyGLTF ALIAS tinygltf)
+set(TINYGLTF3_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(TINYGLTF3_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(TinyGLTF)
+if(NOT TARGET tinygltf::tinygltf)
+    add_library(nh_tinygltf STATIC "${tinygltf_SOURCE_DIR}/tiny_gltf_v3.c")
+    target_compile_features(nh_tinygltf PRIVATE c_std_11)
+    target_include_directories(nh_tinygltf SYSTEM PUBLIC "${tinygltf_SOURCE_DIR}")
+    add_library(tinygltf::tinygltf ALIAS nh_tinygltf)
 endif()
 
 # ── Manifold (boolean mesh operations) ─────────────────────────────────────────
@@ -147,10 +144,9 @@ if(NODEHAMMER_WITH_VIEWER)
     # Icon names and the compressed Free Solid font from recipes/fontawesome.
     find_package(fontawesome REQUIRED CONFIG)
 
-    # Vendored stb_image_write (single public-domain header). Conan's tinygltf
-    # package ships only tiny_gltf.h, so the screenshot/PNG export carries its
-    # own copy. INTERFACE-only target — consumers include <stb_image_write.h>;
-    # exactly one viewer TU (stb_image_write_impl.cpp) defines the implementation.
+    # Vendored stb_image_write for screenshot/PNG export.
+    # INTERFACE-only target — consumers include <stb_image_write.h>.
+    # Exactly one viewer TU (stb_image_write_impl.cpp) defines the implementation.
     if(NOT TARGET nh_stb)
         add_library(nh_stb INTERFACE)
         target_include_directories(nh_stb SYSTEM INTERFACE

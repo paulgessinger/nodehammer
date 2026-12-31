@@ -25,8 +25,7 @@
 //     `std::map` — i.e. alphabetical. Insertion order would silently reorder
 //     keys in emitted glTF and TOML.
 //   * Integer and floating-point are distinct alternatives. The glTF emitter
-//     branches on the two to pick `tinygltf::Value(int)` vs
-//     `tinygltf::Value(double)`; collapsing them changes the output.
+//     maps them to TG3_VALUE_INT and TG3_VALUE_REAL, preserving integer precision.
 //
 // The scalar constructors are deliberately implicit, as nlohmann's were: the
 // converters build nested literals leaf by leaf, and requiring `JsonValue{...}`

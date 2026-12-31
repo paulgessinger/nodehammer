@@ -5,7 +5,11 @@ The Python twin of tests/public/test_public_build.cpp.
 
 from __future__ import annotations
 
+import json
+import locale
+
 import nodehammer as nh
+import pytest
 
 
 def synthetic():
@@ -60,8 +64,6 @@ def test_build_is_the_three_verbs_in_order():
 
 
 def test_the_verbs_reject_an_empty_scene():
-    import pytest
-
     with pytest.raises(nh.Error):
         nh.build(nh.SemanticScene(), nh.SceneConfig())
 
@@ -86,6 +88,40 @@ def test_render_scene_writes_through_the_output_slice(tmp_path):
 
     assert out.exists()
     assert out.stat().st_size > 0
+
+
+def test_gltf_uses_decimal_points_and_preserves_the_host_locale(tmp_path):
+    cfg = nh.from_toml("[export.gltf]\nunit_scale = 0.125\n").config
+    built = nh.build(synthetic(), cfg.scene).scene
+    out = tmp_path / "scene.gltf"
+    previous = locale.setlocale(locale.LC_NUMERIC)
+    try:
+        for name in ("de_DE.UTF-8", "fr_FR.UTF-8", "German_Germany.1252"):
+            try:
+                selected = locale.setlocale(locale.LC_NUMERIC, name)
+                break
+            except locale.Error:
+                continue
+        else:
+            pytest.skip("No decimal-comma locale installed")
+
+        nh.write(built, out, cfg.output)
+        assert locale.setlocale(locale.LC_NUMERIC) == selected
+        assert json.loads(out.read_bytes())["nodes"][0]["matrix"][0] == 0.125
+    finally:
+        locale.setlocale(locale.LC_NUMERIC, previous)
+
+
+def test_gltf_reports_a_failed_external_buffer_write(tmp_path):
+    cfg = nh.from_toml("").config
+    built = nh.build(synthetic(), cfg.scene).scene
+    out = tmp_path / "scene.gltf"
+    out.with_suffix(".bin").mkdir()
+    with pytest.raises(nh.Error) as error:
+        nh.write(built, out, cfg.output)
+    assert error.value.code == "NH0600"
+    assert "scene.bin" in str(error.value)
+    assert not out.exists()
 
 
 def test_the_library_writes_nothing_to_stderr(capfd):
