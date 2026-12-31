@@ -102,6 +102,12 @@ stage_runtime_file index.html "$root/web/index.html"
 # Worker by the viewer when one is available.
 stage_runtime_file compute_worker.js "$root/src/web/compute_worker.js"
 
+# Pages and the web wheel ship separately from the native installation.
+# Older runtimes and non-Conan builds may have no generated notices.
+if [ -f "$src/THIRD-PARTY-NOTICES.txt" ]; then
+    stage_file "$src/THIRD-PARTY-NOTICES.txt" "$out/THIRD-PARTY-NOTICES.txt"
+fi
+
 # The stamp. Unlike the two above it has no checkout fallback -- it says which
 # schema id these bundles were built against, so only the build that produced
 # them can write it, and a served root without one is a root `web::serve`

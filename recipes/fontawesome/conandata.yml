@@ -1,0 +1,11 @@
+sources:
+  "7.3.1":
+    font:
+      url: "https://github.com/FortAwesome/Font-Awesome/releases/download/7.3.1/fontawesome-free-7.3.1-desktop.zip"
+      sha256: "c61edde261707f33376a28e9a30bb8c70c1a20bf0bd975206b809f3b3b70add5"
+    icons:
+      url: "https://raw.githubusercontent.com/juliettef/IconFontCppHeaders/210b5a399a64270674560d633638952d1e8d804d/IconsFontAwesome7.h"
+      sha256: "34294d28e850b1580dbecdb2e6d42b68fe3a2e6ad0ac6135fd9c4f5a456b9461"
+    icons_license:
+      url: "https://raw.githubusercontent.com/juliettef/IconFontCppHeaders/210b5a399a64270674560d633638952d1e8d804d/licence.txt"
+      sha256: "8a0e8338ba1d9359adbbfe5ffb70d6423b169192d146dae12410adaff15aa67a"

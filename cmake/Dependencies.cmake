@@ -144,17 +144,8 @@ if(NODEHAMMER_WITH_VIEWER)
     # Dear ImGui snapshot above.
     find_package(implot REQUIRED CONFIG)
 
-    # Vendored Font Awesome 7 (free-solid). Header from juliettef/IconFontCppHeaders,
-    # compressed font blob generated from the official FA7 desktop OTF via
-    # imgui's misc/fonts/binary_to_compressed_c. Both files live under
-    # third_party/fontawesome7/. INTERFACE-only target — consumers include
-    # `<IconsFontAwesome7.h>` (macros) and `<fa-solid-900.h>` (compressed blob).
-    if(NOT TARGET nh_fontawesome7)
-        add_library(nh_fontawesome7 INTERFACE)
-        target_include_directories(nh_fontawesome7 SYSTEM INTERFACE
-            ${CMAKE_SOURCE_DIR}/third_party/fontawesome7
-        )
-    endif()
+    # Icon names and the compressed Free Solid font from recipes/fontawesome.
+    find_package(fontawesome REQUIRED CONFIG)
 
     # Vendored stb_image_write (single public-domain header). Conan's tinygltf
     # package ships only tiny_gltf.h, so the screenshot/PNG export carries its

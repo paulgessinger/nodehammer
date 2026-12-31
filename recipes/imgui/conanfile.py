@@ -15,13 +15,25 @@ class ImGuiConan(ConanFile):
 
     package_type = "library"
     settings = "os", "arch", "compiler", "build_type"
-    options = {"shared": [True, False], "fPIC": [True, False]}
-    default_options = {"shared": False, "fPIC": True}
+    options = {
+        "shared": [True, False],
+        "fPIC": [True, False],
+        "font_compressor_only": [True, False],
+    }
+    default_options = {"shared": False, "fPIC": True, "font_compressor_only": False}
     implements = ["auto_shared_fpic"]
     exports_sources = "CMakeLists.txt"
 
     def layout(self):
         cmake_layout(self, src_folder="src")
+
+    def configure(self):
+        if self.options.font_compressor_only:
+            self.package_type = "application"
+            self.options.rm_safe("shared")
+            self.options.rm_safe("fPIC")
+        elif self.options.shared:
+            self.options.rm_safe("fPIC")
 
     def source(self):
         get(self, **self.conan_data["sources"][str(self.version)], strip_root=True)
@@ -32,6 +44,7 @@ class ImGuiConan(ConanFile):
 
     def generate(self):
         tc = CMakeToolchain(self)
+        tc.variables["IMGUI_FONT_COMPRESSOR_ONLY"] = bool(self.options.font_compressor_only)
         tc.generate()
 
     def build(self):
@@ -45,6 +58,10 @@ class ImGuiConan(ConanFile):
         cmake.install()
 
     def package_info(self):
+        if self.options.font_compressor_only:
+            self.cpp_info.includedirs = []
+            self.cpp_info.libdirs = []
+            return
         self.cpp_info.set_property("cmake_file_name", "imgui")
         self.cpp_info.set_property("cmake_target_name", "ImGui::ImGui")
         self.cpp_info.libs = ["imgui"]

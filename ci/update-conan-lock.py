@@ -21,7 +21,8 @@ def main():
     # Export exactly the recipes used by CI before resolving their revisions.
     for name, version in [
         ("sokol", "2026.12.29"), ("imgui", "1.93.1"),
-        ("implot", "1.1.0"), ("nfd", "1.4.1"), ("sokol-shdc", "2026.11.24"),
+        ("implot", "1.1.0"), ("fontawesome", "7.3.1"),
+        ("nfd", "1.4.1"), ("sokol-shdc", "2026.11.24"),
     ]:
         run("export", f"recipes/{name}", f"--version={version}")
     # Explicit profiles permit graph resolution on one machine without running

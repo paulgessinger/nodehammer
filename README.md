@@ -275,8 +275,7 @@ subprocess is required.
 Dependencies are managed with [Conan](https://conan.io/); builds with CMake + Ninja.
 
 ```bash
-just recipes    # export vendored recipes (sokol-shdc)
-just deps       # conan install (viewer=True)
+just deps       # export local Conan recipes and install dependencies (viewer=True)
 just configure  # cmake --preset conan-relwithdebinfo
 just build
 just test
@@ -504,7 +503,7 @@ src/           core pipeline: cli, config, ir (intermediate representation),
 shaders/       sokol-shdc GLSL sources for the full render pipeline
 schemas/       FlatBuffers schemas (render.fbs, semantic.fbs)
 profiles/      Conan profiles (Emscripten cross-compilation)
-recipes/       vendored/patched Conan recipes (sokol, sokol-shdc, imgui, implot, nfd)
+recipes/       local Conan recipes for viewer dependencies and build tools
 fixtures/      sample detector geometries and configs
 docs/          format specs and design docs (nhb format, predicate expressions,
                orbit navigation, rendering-fidelity strategy, PNG export)
@@ -513,8 +512,10 @@ web/           browser viewer entry point
 
 ## License
 
-MIT © Paul Gessinger — see [LICENSE](LICENSE). Third-party license texts
-for vendored/bundled assets live under [LICENSES/](LICENSES).
+MIT © Paul Gessinger — see [LICENSE](LICENSE). License texts for vendored
+assets live under [LICENSES/](LICENSES). Conan builds collect dependency
+licenses, including [Font Awesome](recipes/fontawesome/README.md), in
+`THIRD-PARTY-NOTICES.txt`.
 
 ### Embedding the connector
 
