@@ -14,15 +14,15 @@
 # The build_folder_vars knob differentiates the generated folder/preset
 # (`conan-emscripten-release`) from the native ones so both can coexist.
 #
-# compiler.version tracks the llvm bundled in your active emsdk; bump if your
-# emsdk ships a different clang major.
+# emsdk 7.0.5 bundles a Clang 24 development snapshot. Use the newest
+# Clang major recognized by Conan 2.36 until its settings include 24.
 
 [settings]
 os=Emscripten
 arch=wasm
 build_type=Release
 compiler=clang
-compiler.version=22
+compiler.version=23
 compiler.libcxx=libc++
 compiler.cppstd=23
 
@@ -40,6 +40,9 @@ tools.cmake.cmaketoolchain:generator=Ninja
 # Without this, C++ `throw` compiles to abort() under emscripten, which breaks
 # CLI11, catch2, and anything that uses exceptions.
 tools.build:cxxflags=["-fwasm-exceptions"]
+# Manifold 3.5.1 declares std::istream without including its declaration.
+# The libc++ bundled with emsdk 7 no longer provides it transitively.
+manifold/*:tools.build:cxxflags+=["-include", "iosfwd"]
 tools.build:exelinkflags=["-fwasm-exceptions"]
 tools.build:sharedlinkflags=["-fwasm-exceptions"]
 # manifold's CMake defaults MANIFOLD_JSBIND=ON under EMSCRIPTEN, but the JS

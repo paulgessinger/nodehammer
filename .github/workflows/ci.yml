@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-slim
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
+      - uses: j178/prek-action@a823005f58e444f53aa44082571ac2cc45c38a87 # v3.1.3
 
   build:
     name: ${{ matrix.artifact-name }}
@@ -88,7 +88,7 @@ jobs:
         run: brew untap aws/tap || true
 
       - name: Install CMake and Ninja
-        uses: lukka/get-cmake@a1a8216777d3cbbf5602c73b9ddd3e98257ecdc4 # v4.5.1
+        uses: lukka/get-cmake@bfa51c43844b33e09e8759b33b95d6b66f879944 # v4.5.2
 
       - name: Install GCC 14 and viewer deps (Linux)
         if: runner.os == 'Linux'
@@ -114,7 +114,7 @@ jobs:
         if: matrix.kind == 'wasm'
         uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
         with:
-          version: 5.0.6
+          version: 7.0.5
           actions-cache-folder: emsdk-cache
 
       - name: Stabilize emsdk path
@@ -139,10 +139,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/emsdk-stable/upstream/emscripten/cache
-          key: emscripten-cache-5.0.6-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', 'profiles/emscripten', 'conanfile.py') }}-${{ github.run_id }}
+          key: emscripten-cache-7.0.5-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', 'profiles/emscripten', 'conanfile.py') }}-${{ github.run_id }}
           restore-keys: |
-            emscripten-cache-5.0.6-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', 'profiles/emscripten', 'conanfile.py') }}-
-            emscripten-cache-5.0.6-
+            emscripten-cache-7.0.5-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', 'profiles/emscripten', 'conanfile.py') }}-
+            emscripten-cache-7.0.5-
 
       # WGSL shader validation (see cmake/Sokol.cmake). naga-cli has no prebuilt
       # binary, so cargo-install it; cache the resulting binary keyed on the
@@ -156,18 +156,18 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/naga
-          key: naga-cli-30.0.0-${{ runner.os }}-${{ runner.arch }}
+          key: naga-cli-31.0.1-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install naga-cli (WGSL validator)
         if: matrix.kind == 'wasm' && steps.cache-naga.outputs.cache-hit != 'true'
-        run: cargo install naga-cli --version 30.0.0 --locked
+        run: cargo install naga-cli --version 31.0.1 --locked
 
       - name: Save naga-cli cache (WGSL validator)
         if: matrix.kind == 'wasm' && steps.cache-naga.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/naga
-          key: naga-cli-30.0.0-${{ runner.os }}-${{ runner.arch }}
+          key: naga-cli-31.0.1-${{ runner.os }}-${{ runner.arch }}
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -175,7 +175,7 @@ jobs:
           enable-cache: false
 
       - name: Install Conan
-        run: uv tool install conan==2.30.0
+        run: uv tool install conan==2.36.0
 
       # One interpreter for both halves: CMake builds the extension against it
       # and ctest runs pytest with it, so there is no way for the module to be
@@ -202,7 +202,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/conan/dependencies.tgz
-          key: conan-v3-2.30.0-${{ matrix.artifact-name }}-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/**', '.conan-profile-snapshot', 'profiles/**', 'ci/build.sh', 'ci/conan-cache.py') }}
+          key: conan-v3-2.36.0-${{ matrix.artifact-name }}-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/**', '.conan-profile-snapshot', 'profiles/**', 'ci/build.sh', 'ci/conan-cache.py') }}
 
       - name: Set up ccache
         uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
@@ -247,7 +247,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/conan/dependencies.tgz
-          key: conan-v3-2.30.0-${{ matrix.artifact-name }}-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/**', '.conan-profile-snapshot', 'profiles/**', 'ci/build.sh', 'ci/conan-cache.py') }}
+          key: conan-v3-2.36.0-${{ matrix.artifact-name }}-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/**', '.conan-profile-snapshot', 'profiles/**', 'ci/build.sh', 'ci/conan-cache.py') }}
 
       - name: Configure
         shell: bash
@@ -277,7 +277,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/emsdk-stable/upstream/emscripten/cache
-          key: emscripten-cache-5.0.6-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', 'profiles/emscripten', 'conanfile.py') }}-${{ github.run_id }}
+          key: emscripten-cache-7.0.5-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', 'profiles/emscripten', 'conanfile.py') }}-${{ github.run_id }}
 
       - name: Check WebGPU dynamic-offset bindings
         if: matrix.kind == 'wasm'
@@ -319,7 +319,7 @@ jobs:
         run: ci/build.sh test ${{ matrix.kind }}
 
       - name: Install hyperfine
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: hyperfine
 
@@ -569,7 +569,7 @@ jobs:
       # no bundles is the failure this package exists to make impossible, and it
       # is invisible in a build log -- `include-package-data` defaulting on would
       # produce exactly that, since the runtime is gitignored.
-      - name: The installed wheel holds the runtime, and nothing else
+      - name: Check the installed web runtime and license notices
         shell: bash
         run: |
           set -euo pipefail
@@ -589,16 +589,16 @@ jobs:
           from nodehammer_web import __version__, runtime_dir
 
           runtime = runtime_dir()
-          missing = [n for n in RUNTIME_FILES if not (runtime / n).is_file()]
+          # The wheel ships notices even though the viewer can run without them.
+          expected = (*RUNTIME_FILES, "THIRD-PARTY-NOTICES.txt")
+          missing = [n for n in expected if not (runtime / n).is_file()]
           if missing:
               sys.exit(f"::error::installed wheel is missing {', '.join(missing)}")
-          # Nothing *but* the runtime, which is the half a "missing" check cannot
-          # see: the staging used to glob, and a stale bundle from an old
-          # experiment rode along into the payload for 900 KB of nothing.
-          extra = sorted(p.name for p in runtime.iterdir() if p.name not in RUNTIME_FILES)
+          # Reject stray files such as stale bundles from an earlier build.
+          extra = sorted(p.name for p in runtime.iterdir() if p.name not in expected)
           if extra:
               sys.exit(f"::error::unexpected files in the runtime: {', '.join(extra)}")
-          print(f"nodehammer-web {__version__}: {len(RUNTIME_FILES)} files in {runtime}")
+          print(f"nodehammer-web {__version__}: {len(expected)} files in {runtime}")
           EOF
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1072,8 +1072,7 @@ jobs:
         with:
           path: artifacts
 
-      # v3.0.2 infers nothing from the tag: `prerelease` is exactly what we
-      # pass here, and unset means "full release". Our tags are PEP 440 like
+      # Set `prerelease` explicitly. Our tags follow PEP 440 like
       # the PyPI versions (v1.2.0, v1.2.0rc1), so a final release is exactly
       # three dot-separated numbers -- anything trailing (rc/a/b/dev/post) is a
       # pre-release.
@@ -1094,7 +1093,7 @@ jobs:
       # another is updating, which 404s and fails the job (and leaves no
       # bench.json attached at all). Anything not listed here stays out.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: |
             artifacts/nodehammer-*/*
@@ -1136,7 +1135,7 @@ jobs:
           # Hash dependency inputs, not the workflow: artifact/test edits must
           # not force a rebuild. Bump the key epoch when changing the container
           # or Conan invocation here; keep restore and save keys identical.
-          key: conan-v3-2.30.0-key4hep-20260408-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/**', 'profiles/**', 'ci/build.sh', 'ci/conan-cache.py') }}
+          key: conan-v3-2.36.0-key4hep-20260408-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/**', 'profiles/**', 'ci/build.sh', 'ci/conan-cache.py') }}
 
       # The container action's built-in cache is immutable for a whole day.
       # Use a separate workspace directory so its restore cannot overwrite this
@@ -1159,9 +1158,9 @@ jobs:
           run: |
             set -euo pipefail
             export CONAN_HOME=$(pwd)/.conan2
-            curl -LsSf https://astral.sh/uv/0.11.7/install.sh | sh
+            curl -LsSf https://astral.sh/uv/0.14.0/install.sh | sh
             source "$HOME/.local/bin/env"
-            uv tool install conan==2.30.0
+            uv tool install conan==2.36.0
             conan profile detect --force
             export NH_CONAN_CACHE_ARCHIVE="$PWD/.cache/conan/dependencies.tgz"
             ci/build.sh conan-install native
@@ -1264,4 +1263,4 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/conan/dependencies.tgz
-          key: conan-v3-2.30.0-key4hep-20260408-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/**', 'profiles/**', 'ci/build.sh', 'ci/conan-cache.py') }}
+          key: conan-v3-2.36.0-key4hep-20260408-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/**', 'profiles/**', 'ci/build.sh', 'ci/conan-cache.py') }}

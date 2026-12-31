@@ -34,7 +34,7 @@ renderer.setPixelRatio(DPR);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 renderer.setClearColor(0x000000, 0);
-const envTex = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(renderer), 0.04).texture;
+const envTex = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
 
 // ── Material effects: rim light, scan band, reveal sweep (all along the beam axis) ──
 function makeFx(accent) {
@@ -353,7 +353,7 @@ const sRenderer = new THREE.WebGLRenderer({ canvas: stageCanvas, antialias: true
 sRenderer.setPixelRatio(DPR);
 sRenderer.toneMapping = THREE.ACESFilmicToneMapping;
 sRenderer.toneMappingExposure = 1.05;
-const sEnv = new THREE.PMREMGenerator(sRenderer).fromScene(new RoomEnvironment(sRenderer), 0.04).texture;
+const sEnv = new THREE.PMREMGenerator(sRenderer).fromScene(new RoomEnvironment(), 0.04).texture;
 const sScene = makeScene(0x0b1120); sScene.environment = sEnv;
 const sCam = new THREE.PerspectiveCamera(30, 1, 0.01, 1e5);
 const statusEl = document.getElementById('status'), statusText = document.getElementById('statusText'), statusT = document.getElementById('statusT');

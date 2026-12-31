@@ -5,15 +5,15 @@ include(${CMAKE_CURRENT_LIST_DIR}/ConnectorDependencies.cmake)
 FetchContent_Declare(Catch2
     SYSTEM
     GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-    GIT_TAG        v3.15.1
-    FIND_PACKAGE_ARGS 3.15.1
+    GIT_TAG        v3.16.1
+    FIND_PACKAGE_ARGS 3.16.1
 )
 FetchContent_MakeAvailable(Catch2)
 
 # ── CLI11 ─────────────────────────────────────────────────────────────────────
 # 2.7.2 is a floor, not a preference. Up to and including 2.6.2 CLI11's character
 # tables were namespace-scope references bound to temporaries, which Emscripten
-# cannot run an atexit chain over -- see recipes/cli11/conanfile.py and issue #76.
+# cannot run an atexit chain over -- see issue #76.
 FetchContent_Declare(CLI11
     SYSTEM
     GIT_REPOSITORY https://github.com/CLIUtils/CLI11.git
@@ -37,8 +37,8 @@ if(NOT EMSCRIPTEN)
     FetchContent_Declare(httplib
         SYSTEM
         GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
-        GIT_TAG        v0.47.0
-        FIND_PACKAGE_ARGS 0.47.0
+        GIT_TAG        v0.65.0
+        FIND_PACKAGE_ARGS 0.65.0
     )
     FetchContent_MakeAvailable(httplib)
 endif()
@@ -144,17 +144,8 @@ if(NODEHAMMER_WITH_VIEWER)
     # Dear ImGui snapshot above.
     find_package(implot REQUIRED CONFIG)
 
-    # Vendored Font Awesome 7 (free-solid). Header from juliettef/IconFontCppHeaders,
-    # compressed font blob generated from the official FA7 desktop OTF via
-    # imgui's misc/fonts/binary_to_compressed_c. Both files live under
-    # third_party/fontawesome7/. INTERFACE-only target — consumers include
-    # `<IconsFontAwesome7.h>` (macros) and `<fa-solid-900.h>` (compressed blob).
-    if(NOT TARGET nh_fontawesome7)
-        add_library(nh_fontawesome7 INTERFACE)
-        target_include_directories(nh_fontawesome7 SYSTEM INTERFACE
-            ${CMAKE_SOURCE_DIR}/third_party/fontawesome7
-        )
-    endif()
+    # Icon names and the compressed Free Solid font from recipes/fontawesome.
+    find_package(fontawesome REQUIRED CONFIG)
 
     # Vendored stb_image_write (single public-domain header). Conan's tinygltf
     # package ships only tiny_gltf.h, so the screenshot/PNG export carries its

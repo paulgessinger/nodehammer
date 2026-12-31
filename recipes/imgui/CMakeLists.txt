@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.15)
 project(imgui LANGUAGES CXX)
 
+if(IMGUI_FONT_COMPRESSOR_ONLY)
+    add_executable(binary_to_compressed_c misc/fonts/binary_to_compressed_c.cpp)
+    install(TARGETS binary_to_compressed_c RUNTIME DESTINATION bin)
+    return()
+endif()
+
 add_library(imgui
     imgui.cpp
     imgui_demo.cpp

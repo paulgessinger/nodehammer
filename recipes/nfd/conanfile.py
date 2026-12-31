@@ -38,6 +38,9 @@ class NativeFileDialogExtendedConan(ConanFile):
     def generate(self):
         tc = CMakeToolchain(self)
         tc.cache_variables["NFD_BUILD_TESTS"] = False
+        # The Linux viewer uses X11. The release tarball omits the Wayland
+        # protocol submodule needed to generate the optional backend.
+        tc.cache_variables["NFD_WAYLAND"] = False
         tc.cache_variables["NFD_PORTAL"] = bool(self.options.portal)
         tc.generate()
 

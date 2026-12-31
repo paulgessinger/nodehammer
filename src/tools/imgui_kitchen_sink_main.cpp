@@ -36,12 +36,13 @@ void frame() {
     simgui_new_frame(&frame_desc);
 
     ImGui::ShowDemoWindow();
+    simgui_flush();
 
     sg_pass pass{};
     pass.action = g_pass_action;
     pass.swapchain = sglue_swapchain();
     sg_begin_pass(&pass);
-    simgui_render();
+    simgui_draw();
     sg_end_pass();
     sg_commit();
 }

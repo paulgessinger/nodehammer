@@ -47,8 +47,8 @@ void AoPass::initialize() {
     idesc.height = 1;
     idesc.num_mipmaps = 1;
     idesc.pixel_format = SG_PIXELFORMAT_R8;
-    idesc.data.mip_levels[0].ptr = &white;
-    idesc.data.mip_levels[0].size = sizeof(white);
+    idesc.data.ptr = &white;
+    idesc.data.size = sizeof(white);
     idesc.label = "ao_dummy_white";
     dummy_image_ = sg_make_image(&idesc);
 

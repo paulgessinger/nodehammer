@@ -23,7 +23,7 @@ void ShadowPass::initialize() {
     sg_image_desc image{};
     image.width = image.height = 1;
     image.pixel_format = SG_PIXELFORMAT_R32F;
-    image.data.mip_levels[0] = SG_RANGE(far_depth);
+    image.data = SG_RANGE(far_depth);
     image.label = "shadow_map_dummy";
     dummy_ = sg_make_image(&image);
     if (sg_query_image_state(dummy_) != SG_RESOURCESTATE_VALID) {

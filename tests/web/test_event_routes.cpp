@@ -68,7 +68,7 @@ auto send(const web::ServerHandle &server, const std::string &sequence,
 Receipt pollEvent(httplib::Client &tab, const std::string &sequence,
                   const std::string &expected = sample, const std::string &session = "debug",
                   const std::string &controller = "tab-1") {
-    const auto reply = tab.Get("/wait-event", {{"X-NH-Viewer", controller}});
+    const auto reply = tab.Get("/wait-event", httplib::Headers{{"X-NH-Viewer", controller}});
     status(reply, 200);
     CHECK(reply->get_header_value("X-NH-Session") == session);
     CHECK(reply->get_header_value("X-NH-Sequence") == sequence);

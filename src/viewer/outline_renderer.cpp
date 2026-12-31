@@ -38,7 +38,6 @@ template <typename T> sg_buffer makeBuffer(const std::vector<T> &values, const c
     }
     sg_buffer_desc desc{};
     desc.usage.vertex_buffer = true;
-    desc.usage.immutable = true;
     desc.size = values.size() * sizeof(T);
     desc.data = {values.data(), desc.size};
     desc.label = label;

@@ -1,6 +1,6 @@
 # CI dependency caches
 
-CI uses Conan 2.30.0 and the root `conan.lock`. The lock pins recipe versions and
+CI uses Conan 2.36.0 and the root `conan.lock`. The lock pins recipe versions and
 revisions for Linux, macOS, Windows and WebAssembly, with and without the viewer.
 Native jobs, Key4hep and wheels pass the lockfile explicitly. Local Conan commands
 also discover the root lockfile automatically.
@@ -8,7 +8,7 @@ also discover the root lockfile automatically.
 After changing a dependency or a vendored recipe, regenerate and review the lock:
 
 ```sh
-uv run --no-project --with conan==2.30.0 python ci/update-conan-lock.py
+uv run --no-project --with conan==2.36.0 python ci/update-conan-lock.py
 ```
 
 This exports the vendored recipes and merges eight platform/viewer graphs. It
@@ -34,7 +34,7 @@ between versions. Update those pins and the cache key version together.
 The macOS runner builds the native archive and the wheel in sequence. They
 share ccache but use separate build directories, Conan homes and archives.
 The wheel action keys the Conan archive on the runner image, wheel identifier,
-Conan version, lock, recipe files, cache helper and `pyproject.toml`. Changes
+Conan version, lock, cache helper and `pyproject.toml`. Changes
 to unrelated workflow steps leave the archive usable. Bump the wheel cache
 epoch in `.github/actions/wheel/action.yml` if a toolchain change outside those
 inputs affects compatibility, including a cibuildwheel image change.

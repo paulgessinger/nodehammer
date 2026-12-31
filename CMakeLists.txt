@@ -84,9 +84,11 @@ endif()
 # Dependencies.cmake so FetchContent targets inherit it. The matching conan
 # profile flags cover conan-built deps (catch2 etc.) — the two must agree.
 if(EMSCRIPTEN)
-    # Keep the SDK's default exception encoding for the bundled Node 22 runtime.
+    # Keep the SDK's default exception encoding for its bundled Node runtime.
     add_compile_options(-fwasm-exceptions)
-    add_link_options(-fwasm-exceptions)
+    # Packing 128 levels of event metadata exceeds the default 64 KiB
+    # stack with emsdk 7. The viewer, worker and tests share this code.
+    add_link_options(-fwasm-exceptions "-sSTACK_SIZE=1MB")
 endif()
 
 # ── Options ───────────────────────────────────────────────────────────────────

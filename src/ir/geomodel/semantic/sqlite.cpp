@@ -8,6 +8,18 @@
 #include <stdexcept>
 
 namespace nodehammer::ir {
+namespace {
+
+bool hasTable(const auto &db, const char *name) {
+    if constexpr (requires { db.doesTableExist(name); }) {
+        return db.doesTableExist(name);
+    } else {
+        // GeoModel 6.29 installations use the original name.
+        return db.checkTableFromDB(name);
+    }
+}
+
+} // namespace
 
 std::span<const ImporterOptionSpec> GeoModelImporter::optionSpecs() const {
     static const ImporterOptionSpec specs[] = {
@@ -37,7 +49,7 @@ ImportResult GeoModelImporter::import(const std::filesystem::path &path) const {
         if (!db->checkIsDBOpen()) {
             throw std::runtime_error("cannot open GeoModel database");
         }
-        if (!db->checkTableFromDB("RootVolume") || !db->checkTableFromDB("GeoNodesTypes")) {
+        if (!hasTable(*db, "RootVolume") || !hasTable(*db, "GeoNodesTypes")) {
             throw std::runtime_error("SQLite database is not a GeoModel geometry");
         }
         GeoModelIO::ReadGeoModel reader(db);

@@ -77,3 +77,11 @@ install(FILES "${NH_TPL_NOTICES}"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}"
     COMPONENT Runtime
 )
+
+# The standalone web viewer embeds the font and ships without the native runtime.
+if(EMSCRIPTEN AND NODEHAMMER_WITH_VIEWER)
+    install(FILES "${NH_TPL_NOTICES}"
+        DESTINATION "${NH_WEB_RUNTIME_DIR}"
+        COMPONENT WebRuntime
+    )
+endif()

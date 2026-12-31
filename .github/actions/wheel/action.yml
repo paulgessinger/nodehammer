@@ -41,7 +41,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .cache/conan/wheel-dependencies.tgz
-        key: conan-v4-2.30.0-wheel-${{ inputs.os }}-${{ inputs.identifier }}-${{ hashFiles('conan.lock', 'conanfile.py', 'recipes/cli11/**', 'ci/conan-cache.py', 'pyproject.toml') }}
+        key: conan-v4-2.36.0-wheel-${{ inputs.os }}-${{ inputs.identifier }}-${{ hashFiles('conan.lock', 'conanfile.py', 'ci/conan-cache.py', 'pyproject.toml') }}
 
     # Linux restores the latest compiler cache for this wheel. The macOS
     # job already set up ccache for the native build.

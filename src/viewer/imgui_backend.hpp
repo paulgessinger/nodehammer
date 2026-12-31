@@ -13,6 +13,9 @@ bool ImGui_ImplSokol_Init();
 void ImGui_ImplSokol_Shutdown();
 void ImGui_ImplSokol_NewFrame(int fb_width, int fb_height, double delta_time, float dpi_scale);
 bool ImGui_ImplSokol_HandleEvent(const sapp_event *ev);
-void ImGui_ImplSokol_Render();
+// Finish the ImGui frame and upload textures outside the render pass.
+void ImGui_ImplSokol_Flush();
+// Submit the prepared draw lists inside the render pass.
+void ImGui_ImplSokol_Draw();
 
 } // namespace nodehammer::viewer

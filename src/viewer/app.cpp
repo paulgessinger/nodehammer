@@ -2857,13 +2857,14 @@ void App::Impl::render() {
     cache_pass.action.depth.load_action = SG_LOADACTION_DONTCARE;
     cache_pass.attachments = present_cache_.passAttachments();
     cache_pass.label = "present_cache_pass";
+    ImGui_ImplSokol_Flush();
     sg_begin_pass(&cache_pass);
     if (frame.use_history) {
         blit_pass_.draw(aa_history_.color_texture_view);
     } else {
         draw_composite();
     }
-    ImGui_ImplSokol_Render();
+    ImGui_ImplSokol_Draw();
     sg_end_pass();
     // Present-cache pass GPU cost: the fullscreen composite (tonemap + FXAA at
     // full window res) plus the ImGui draw on top.
@@ -5118,8 +5119,6 @@ void App::Impl::onFrame() {
     // flags) before render() reads it; advance the export state machine after.
     exporter_.preRender();
 
-    // simgui_render (called from inside render() → ImGui_ImplSokol_Render)
-    // internally calls ImGui::Render itself before issuing draws.
     render();
 #ifdef __EMSCRIPTEN__
     if (first_frame_pending) {
