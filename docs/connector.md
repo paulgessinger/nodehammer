@@ -460,9 +460,11 @@ no effect on raw files. `readNhb` accepts NHS9 and legacy NHS8, preserving
 the legacy warning in `restored.diags`. These functions always select NHB
 and require no format registry or experiment backend.
 
-For events with sensor IDs, use [`withDetectorCatalog`](event-catalog.md)
-to bind readout keys to source placements. Pass the final NHB bytes to
-`detectorRevision` before building events for that detector.
+DD4hep automatically binds sensitive placements to readout keys. GeoModel
+clients can supply an experiment lookup through `identifyElement`. See
+[identifying placements](event-catalog.md#identifying-placements-during-import).
+Pass the final NHB bytes to `detectorRevision` before building events.
+Rebuild clients against the updated SDK headers when upgrading these adapters.
 
 For an in-memory handoff, use the same codec directly.
 

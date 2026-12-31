@@ -372,7 +372,7 @@ owns a reference to the immutable source scene and groups bindings by readout.
 It reuses the [selector's subtree counts and child offsets](../src/ir/semantic/occurrence_index.hpp)
 to descend to a placement and compose its world transform without expanding
 the tree. Several keys can reference the same placement. An unknown key
-returns no placement. The built-in ODD demo keeps its own in-memory mapping.
+returns no placement. The built-in ODD demo uses the same catalog as external events.
 
 Viewer filters, merging, LOD and cuts leave this numbering intact. Exporting
 a pruned or reordered NHB changes it. Remap retained entries during projection,
@@ -381,7 +381,7 @@ Never reuse a render ID or an ordinal from a previous file.
 
 ### Size check on ODD
 
-The [ODD fixture](../odd.nhb.zst) is 427,089 bytes compressed. A sizing
+The earlier geometry-only ODD fixture was 427,089 bytes compressed. A sizing
 experiment used its 18,824 sensitive tracker silicon placements in source order,
 one readout and no overrides. Duplicating a 4 × 4 double matrix alone would
 cost 2,409,472 bytes before compression. The proposed two columns took

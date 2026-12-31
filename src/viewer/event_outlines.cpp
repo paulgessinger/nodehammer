@@ -20,14 +20,9 @@ std::optional<float> eventDetectorScale(const EventScene &event, const ir::seman
 }
 
 bool matchEventDetector(const EventScene &event, const ir::semantic::Scene &scene,
-                        const EventDetector *demo, std::uint64_t geometry_hash, float world_scale,
-                        std::string &note) {
+                        float world_scale, std::string &note) {
     note.clear();
-    if (demo) {
-        if (!demo->matches(geometry_hash, world_scale)) {
-            note = "Sensor outlines need the bundled odd.nhb.zst and cm units.";
-        }
-    } else if (!scene.detector || scene.detector->revision.empty()) {
+    if (!scene.detector || scene.detector->revision.empty()) {
         note = "No detector catalog in this geometry.";
     } else if (const auto revision = event.valid() ? event.detectorRevision() : std::nullopt;
                !revision) {
@@ -39,14 +34,6 @@ bool matchEventDetector(const EventScene &event, const ir::semantic::Scene &scen
                            scene.detector->worldUnitsPerMillimeter);
     }
     return note.empty();
-}
-
-ir::semantic::ElementCatalog eventCatalog(std::shared_ptr<const ir::semantic::Scene> scene,
-                                          const EventDetector *demo) {
-    if (demo) {
-        return ir::semantic::ElementCatalog{std::move(scene), demo->bindings};
-    }
-    return ir::semantic::ElementCatalog{std::move(scene)};
 }
 
 EventOutlines::EventOutlines(ir::semantic::ElementCatalog catalog) : catalog_(std::move(catalog)) {}

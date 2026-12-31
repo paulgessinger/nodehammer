@@ -4,6 +4,7 @@
 #include <GeoModelKernel/GeoBox.h>
 #include <GeoModelKernel/GeoElement.h>
 #include <GeoModelKernel/GeoEllipticalTube.h>
+#include <GeoModelKernel/GeoIdentifierTag.h>
 #include <GeoModelKernel/GeoLogVol.h>
 #include <GeoModelKernel/GeoMaterial.h>
 #include <GeoModelKernel/GeoPhysVol.h>
@@ -34,6 +35,29 @@ int main() {
     const auto snapshot = nodehammer::fromGeoModel(*world);
     if (!snapshot.diags.empty() || snapshot.scene.nodeCount() != 1 || world->refCount() != 1) {
         std::cerr << "Conversion changed the caller's ownership of the root\n";
+        return 1;
+    }
+
+    auto *module = new GeoPhysVol(new GeoLogVol("module", new GeoBox(1, 1, 1), material));
+    auto *sensor = new GeoPhysVol(new GeoLogVol("sensor", new GeoBox(1, 1, 1), material));
+    module->add(new GeoIdentifierTag(17));
+    module->add(sensor);
+    world->add(module);
+    world->add(module);
+    const auto tagged = nodehammer::fromGeoModel(*world, {.identifyElement = [&](const auto &ctx) {
+        if (!ctx.parent) {
+            return ctx.useDefault();
+        }
+        if (&ctx.volume == sensor && ctx.parent == module && ctx.placementId == 17 &&
+            ctx.path.size() == 2) {
+            return ctx.bind("experiment", 100 + ctx.path.front());
+        }
+        return ctx.skip();
+    }});
+    const auto bindings = nodehammer::detectorCatalog(tagged.scene).elements;
+    if (bindings.size() != 2 || bindings.front().ordinal != 2 || bindings.back().ordinal != 4 ||
+        bindings.front().id != 100 || bindings.back().id != 101) {
+        std::cerr << "Expected independent IDs for both placements of the shared sensor\n";
         return 1;
     }
 

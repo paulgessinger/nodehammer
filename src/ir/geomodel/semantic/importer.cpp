@@ -25,6 +25,7 @@
 #include <GeoModelKernel/Units.h>
 #include <diagnostic_codes.hpp>
 #include <ir/geomodel/semantic/importer.hpp>
+#include <ir/semantic/element_resolver.hpp>
 
 #include <algorithm>
 #include <iomanip>
@@ -336,6 +337,26 @@ ImportResult importGeoModel(const GeoVPhysVol &root, std::string source, GeoMode
     auto id = state.volume(&root);
     state.result.scene.root = {root.getLogVol()->getName(), id, state.frames.at(&root)};
     state.result.scene.metadata.defaultSourceSystem = "geomodel";
+    if (options.identifyElement) {
+        // The volume cache above visits shared subtrees only once. Identification
+        // needs every occurrence, in the same depth-first order as the scene.
+        nodehammer::detail::ElementResolver resolver;
+        semantic::OccurrenceId path;
+        std::uint64_t ordinal = 0;
+        auto visit = [&](auto &&self, const GeoVPhysVol &volume, const GeoVPhysVol *parent,
+                         std::optional<int> placementId) -> void {
+            resolver.add(ordinal++,
+                         options.identifyElement({{}, volume, parent, placementId, path}));
+            path.push_back(0);
+            for (GeoVolumeCursor cursor(&volume); !cursor.atEnd(); cursor.next()) {
+                self(self, *cursor.getVolume(), &volume, cursor.getId());
+                ++path.back();
+            }
+            path.pop_back();
+        };
+        visit(visit, root, nullptr, std::nullopt);
+        resolver.finish(state.result.scene);
+    }
     (void)state.result.scene.validate();
     return std::move(state.result);
 }

@@ -183,3 +183,16 @@ def test_fcc_detailed_still_runs_after_simplified_failure(tmp_path, monkeypatch)
     assert seen == ['simplified', 'detailed']
     assert report[model + '-simplified']['status'] == 'failed'
     assert report[model + '-detailed']['status'] == 'packaged'
+
+
+def fail_with_native_context():
+    error = RuntimeError('sensor import failed')
+    error.diagnostics = [threading.Lock()]
+    raise error
+
+
+def test_worker_preserves_error_with_unpicklable_diagnostics(tmp_path):
+    tasks = [('fccee', 'detector', {'case': {}}, fail_with_native_context)]
+    assert detectors.steer(tasks, {'fccee': tmp_path}, 1) == 1
+    report = json.loads((tmp_path / 'summary.json').read_text())
+    assert report['case']['error'] == 'sensor import failed'

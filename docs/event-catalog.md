@@ -6,7 +6,62 @@ geometry and alignment are available. A measurement can then point to the
 sensor by readout and ID, even when the viewer merges its mesh with other
 geometry. One sensor can serve many channels.
 
+## Identifying placements during import
+
+DD4hep XML import and `fromDD4hep(detector)` collect the physical volume IDs
+along each sensitive placement path. The readout descriptor encodes them as
+a 64-bit volume ID. Pixel or strip channel coordinates belong on the event.
+The inspector can decode the contiguous unsigned prefix of the descriptor.
+A missing readout, absent IDs or unknown field leaves the placement unbound
+and produces NH0109 unless the callback handles it. If multiple placements
+share a native key, the importer warns and omits all occurrences of that
+key while keeping unique bindings in the same readout.
+
+The bundled ODD already contains 92,344 bindings across 12 readouts. For
+example, the first barrel sensor in the demo is `{"PixelBarrelReadout", 6}`.
+Use the revision of the published NHB and the same readout and ID in events.
+
+Both native adapters accept a synchronous callback. Return `ctx.useDefault()`
+to keep the backend choice, `ctx.skip()` to omit the placement or
+`ctx.bind(readout, id)` to supply its single key. Duplicate explicit keys fail validation.
+Throw an exception to fail the import. Native objects and path spans are
+borrowed only for the callback. Paths contain zero-based daughter indices
+from the root. The importer assigns source ordinals.
+
+```cpp
+auto geometry = nodehammer::fromDD4hep(detector, {
+    .identifyElement = [&](const auto& ctx) {
+        if (ctx.element) {
+            if (auto id = experimentId(*ctx.element)) {
+                return ctx.bind("Tracker", *id);
+            }
+        }
+        return ctx.useDefault();
+    }});
+```
+
+DD4hep calls the resolver for sensitive occurrences. It exposes the native
+`placement`, an optional exact `element` pointer and an optional `defaultKey`.
+GeoModel calls it for every occurrence, including the root. Its placement
+ID is local metadata, so the default leaves the occurrence unbound. Capture
+the experiment's own lookup, using `ctx.parent`, `ctx.placementId` or
+`ctx.path` as needed to distinguish repeated volumes.
+
+```cpp
+auto geometry = nodehammer::fromGeoModel(world, {
+    .identifyElement = [&](const auto& ctx) {
+        auto it = index.find(&ctx.volume);
+        if (it == index.end()) {
+            return ctx.skip();
+        }
+        return ctx.bind("ATLAS", it->second->identify().get_compact());
+    }});
+```
+
 ## Annotating a source
+
+`withDetectorCatalog` replaces the complete catalog on a copy. Use it when
+the experiment already has a mapping for an existing scene.
 
 The following example uses a **synthetic** ID for a real placement in
 the bundled ODD tracker. The [placement study](event-data-and-outlines.md#first-test-on-the-open-data-detector)

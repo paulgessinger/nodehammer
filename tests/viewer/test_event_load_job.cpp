@@ -118,7 +118,6 @@ TEST_CASE("Native seeks run off-thread and retain only the newest waiting reques
     std::promise<std::thread::id> entered;
     std::promise<void> release;
     EventSource source;
-    source.detector = demoEvents().detector;
     source.recording = std::make_shared<EventRecording>(
         bytes.size(), [&](std::uint64_t offset, std::size_t length) {
             reads.push_back(offset);
@@ -134,7 +133,7 @@ TEST_CASE("Native seeks run off-thread and retain only the newest waiting reques
         });
     reads.clear(); // Footer and index reads made by the recording constructor.
     const auto second = source.recording->index().at(1).offset;
-    const auto detector = source.detector;
+    const auto recording = source.recording;
     EventLoadJob job;
     job.start({.request = 1, .input = source, .index = 0});
     auto started = entered.get_future();
@@ -149,7 +148,7 @@ TEST_CASE("Native seeks run off-thread and retain only the newest waiting reques
     REQUIRE_FALSE(loaded->error);
     CHECK(loaded->request == 3);
     CHECK(loaded->data.source.key() == "demo/2");
-    CHECK(loaded->source.detector == detector);
+    CHECK(loaded->source.recording == recording);
     CHECK(reads == std::vector<std::uint64_t>{0, second});
 }
 

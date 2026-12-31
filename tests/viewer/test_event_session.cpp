@@ -145,7 +145,7 @@ TEST_CASE("Event session preserves the resident event on upload failure") {
     CHECK(view.index == 2);
     CHECK(view.current.selection == EventSelection{0, 0});
     CHECK(view.fields == fields);
-    CHECK(view.source.detector);
+    CHECK(view.current.source.detectorRevision().has_value());
 }
 
 TEST_CASE("Track state inspection follows row changes and successful event swaps") {

@@ -114,9 +114,9 @@ SemanticResult fromTGeo(TGeoManager &manager) {
 #endif
 
 #if NH_WITH_DD4HEP
-SemanticResult fromDD4hep(dd4hep::Detector &detector) {
+SemanticResult fromDD4hep(dd4hep::Detector &detector, DD4hepOptions options) {
     try {
-        auto result = ir::semantic::importDD4hep(detector);
+        auto result = ir::semantic::importDD4hep(detector, {}, options);
         diagnostics::throwIfErrors(result.diags, "fromDD4hep");
         return api::asHandle(std::move(result));
     } catch (const Error &) {
