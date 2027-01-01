@@ -2491,13 +2491,6 @@ void App::Impl::render(bool loading_screen) {
         .bytes_per_history_px = request_aa ? (format == SG_PIXELFORMAT_RGBA16F ? 8.f : 4.f) : 0.f,
     };
     const float render_scale = dyn_scale_.update(quality, cam_snapshot, dyn_inputs);
-    // Budget for the settled frame above. Include the effective AO scale in the
-    // view below so returning to full detail redraws even with a static camera.
-    if (cfg.motion_ao_scale && !exporting_frame && !bench_ &&
-        quality.debug_view == DebugView::Off && quality.enable_ao && aoSupported()) {
-        quality.ao_resolution_scale =
-            dyn_scale_.aoScale(quality.ao_resolution_scale, *cfg.motion_ao_scale, now);
-    }
     if (aa_history_.color.id != SG_INVALID_ID &&
         (!dyn_scale_.historyFits() || !aa_history_.matches(fb_width, fb_height, format))) {
         aa_history_.destroy();
@@ -2522,8 +2515,6 @@ void App::Impl::render(bool loading_screen) {
     if (!draw_xray || scene_target_resized) {
         xray_rt.destroy();
     }
-    ensureSceneTarget(want_w, want_h);
-
     const bool cut_ready = cutReady();
     SceneRenderer &renderer = cut_ready ? cut_renderer : scene_renderer;
     const bool moving =
@@ -2543,15 +2534,24 @@ void App::Impl::render(bool loading_screen) {
         .detector_ready = scene_uploaded,
         .allow_aa = dyn_scale_.historyFits(),
         .cut_preview = build_controller_.buildingCut() && scene_uploaded,
-        .motion_tube_lod = cfg.motion_tube_lod && moving,
-        .tube_occlusion = moving && draw_detector && renderer.hasTubeOcclusion() &&
-                          (cut_ready || (!cfg.boolean_cut && !cfg.angle_cut)),
     };
+    // Keep transient motion settings out of the comparison of user edits.
+    const bool motion_tube_lod = cfg.motion_tube_lod && moving;
+    const bool tube_occlusion = moving && draw_detector && renderer.hasTubeOcclusion() &&
+                                (cut_ready || (!cfg.boolean_cut && !cfg.angle_cut));
+    if (cfg.motion_ao_scale && moving && !bench_ && quality.enable_ao && aoSupported()) {
+        quality.ao_resolution_scale =
+            dyn_scale_.aoScale(quality.ao_resolution_scale, *cfg.motion_ao_scale, now);
+    }
+    const bool motion_preview = motion_tube_lod || tube_occlusion ||
+                                quality.ao_resolution_scale != view.quality.ao_resolution_scale;
+    ensureSceneTarget(want_w, want_h);
     // The build still needs every frame to advance and draw progress. The
     // temporary shader cut only needs another scene pass if the view changes.
     const bool busy = dyn_scale_.interacting() || jobsRunning(!view.cut_preview) ||
                       ibl_baker_.dirty(ibl_settings) || animating;
-    auto frame = progressive_aa_.update(view, dyn_inputs.now_seconds, busy, scene_target_resized);
+    auto frame = progressive_aa_.update(view, dyn_inputs.now_seconds, busy, scene_target_resized,
+                                        motion_preview);
     // Keep one window-sized running mean, regardless of the sample count.
     // Allocate it on the first still sample, never on the navigation path.
     if (frame.sample == 1 && aa_history_.color.id == SG_INVALID_ID &&
@@ -2678,8 +2678,8 @@ void App::Impl::render(bool loading_screen) {
 
             SceneRenderer::RenderFlags flags;
             flags.cull = cfg.cull;
-            flags.motion_tube_lod = view.motion_tube_lod;
-            flags.tube_occlusion = view.tube_occlusion;
+            flags.motion_tube_lod = motion_tube_lod;
+            flags.tube_occlusion = tube_occlusion;
             if (cut_ready) {
                 // Geometry already carries watertight cut faces — no shader discard.
                 flags.angle_cut = false;

@@ -52,7 +52,6 @@ TEST_CASE("Progressive AA discards stale history before displaying a changed vie
     SECTION("shadows") { view.quality.cast_shadows = false; }
     SECTION("cut geometry") { view.cut_ready = true; }
     SECTION("shader cut") { view.cut_start = 45.f; }
-    SECTION("tube occlusion") { view.tube_occlusion = true; }
     SECTION("quality") { view.quality.enable_ao = false; }
     SECTION("background color") { view.quality.background.color = {1.f, 1.f, 1.f}; }
     SECTION("background override") {
@@ -71,6 +70,31 @@ TEST_CASE("Progressive AA discards stale history before displaying a changed vie
                          view.quality.debug_view == DebugView::Off;
     CHECK(next.use_history == enabled);
     CHECK(next.sample == (enabled ? 1 : 0));
+}
+
+TEST_CASE("Restoring full detail after motion uses just one AA settle delay") {
+    ProgressiveAa aa;
+    ProgressiveAa::View view{.allow_aa = true};
+    view.quality.progressive_aa_samples = 4;
+    CHECK(aa.update(view, 0., true, false, true).render_scene);
+    CHECK_FALSE(aa.update(view, 0.19, false, false, true).use_history);
+    SECTION("first still frame starts accumulating") {
+        const auto frame = aa.update(view, 0.21, false, false);
+        CHECK(frame.render_scene);
+        CHECK(frame.sample == 1);
+    }
+    SECTION("a simultaneous edit still restarts the delay") {
+        ++view.revision;
+        CHECK_FALSE(aa.update(view, 0.21, false, false).use_history);
+        CHECK(aa.update(view, 0.42, false, false).sample == 1);
+    }
+    SECTION("without AA the settled frame still redraws after a long gap") {
+        ProgressiveAa no_aa;
+        view.allow_aa = false;
+        REQUIRE(no_aa.update(view, 0., true, false, true).render_scene);
+        CHECK(no_aa.update(view, 2., false, false).render_scene);
+        CHECK_FALSE(no_aa.update(view, 2.1, false, false).render_scene);
+    }
 }
 
 TEST_CASE("Progressive AA restarts an incomplete average when scene resolution changes") {
