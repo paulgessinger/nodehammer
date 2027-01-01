@@ -246,11 +246,8 @@ vec3 studioDisplay(vec3 c) {
 // Sample the offscreen image and apply AO before exposure and tonemapping.
 // FXAA uses the same display colors as the direct path. In Studio the
 // backdrop is independent of the lighting and stays fixed as the rig turns.
-vec3 sampleScene(vec2 uv) {
+vec3 sampleDetector(vec2 uv) {
     // FXAA also samples inside a dynamic loop, so always use explicit LOD.
-    if (tonemap_params.z > 0.5) {
-        return textureLod(sampler2D(scene_color, smp_color), uv, 0.0).rgb;
-    }
     float d = textureLod(sampler2D(scene_depth, smp_depth), uv, 0.0).r;
     bool is_bg = isBackground(d);
     bool studio = look_params.z > 0.5;
@@ -288,6 +285,17 @@ vec3 sampleScene(vec2 uv) {
         }
     }
     return c;
+}
+
+vec3 sampleScene(vec2 uv) {
+    // FXC warns about an uninitialized result with an early return here.
+    vec3 color = vec3(0.0);
+    if (tonemap_params.z > 0.5) {
+        color = textureLod(sampler2D(scene_color, smp_color), uv, 0.0).rgb;
+    } else {
+        color = sampleDetector(uv);
+    }
+    return color;
 }
 
 // FXAA thresholds expect perceptual luma. Studio's display curve
