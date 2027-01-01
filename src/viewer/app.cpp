@@ -2726,90 +2726,19 @@ void App::Impl::render(bool loading_screen) {
             }
         }
 
-        // Only detector depth participates in the X-ray comparison. Normal
-        // draws below still own all event fragments in front of the detector.
-        if (draw_xray && xray_error.empty()) {
-            try {
-                blit_pass_.drawXray(xray_rt);
-            } catch (const std::exception &error) {
-                xray_error = error.what();
-            }
-        }
-        std::string render_error;
-        if (draw_events) {
-            try {
-                event_renderer.render(events.current, camera, view_proj, scene_rt.color_format, cfg,
-                                      event_height, EventRenderer::Target::Scene, collision);
-            } catch (const std::exception &error) {
-                render_error = error.what();
-            }
-        }
-        std::string geometry_error;
-        if (draw_detector && geometry && geometry->hasOutline() &&
-            !geometry->rows().at(geometry->selection()).hidden &&
-            quality.debug_view != DebugView::Overdraw) {
-            // Show the full selected sensor even when the wedge cuts through it.
-            // Passive placements still follow the detector cut.
-            auto clipping = cfg;
-            clipping.event_full_azimuth = geometry->rows().at(geometry->selection()).sensitive;
-            try {
-                geometry_outline.render(camera, view_proj, scene_rt.width, scene_rt.height,
-                                        scene_rt.color_format, clipping, true, outline_scale);
-            } catch (const std::exception &error) {
-                geometry_error = error.what();
-            }
-        }
-        std::string outline_error;
-        if (draw_outlines) {
-            try {
-                outline_renderer.render(camera, view_proj, scene_rt.width, scene_rt.height,
-                                        scene_rt.color_format, cfg, cfg.event_outline_xray,
-                                        outline_scale);
-            } catch (const std::exception &error) {
-                outline_error = error.what();
-            }
-        }
-        sg_end_pass();
-        gpu_pass_timer_.stamp("scene");
-        if (!xray_error.empty()) {
-            cfg.event_xray = EventXray::Off;
-            ++scene_revision_;
-            notifications.error(std::format("X-ray unavailable: {}", xray_error));
-            std::println(stderr, "viewer: X-ray unavailable: {}", xray_error);
-            if (bench_pending_ || bench_ || startup_screenshot_pending || exporter_.active()) {
-                event_render_failed = true;
-                sapp_quit();
-            }
-        }
-        if (!geometry_error.empty()) {
-            geometry_outline.clear();
-            geometry->outline = {};
-            geometry_dirty = true;
-            notifications.error(std::format("Geometry outline: {}", geometry_error));
-        }
-        if (!outline_error.empty()) {
-            outlineError(outline_error);
-        }
-        if (!render_error.empty()) {
-            eventError(render_error);
-        }
-
-        // Pass 2 (optional) — GTAO, then an optional bilateral denoise, landing
-        // this frame's final AO in `ao_rt`. Skipped entirely when AO is disabled
-        // or a depth-debug view is active.
-        //
-        // With denoise on: GTAO writes ao_rt_raw, then the denoise reads raw +
-        // scene depth and writes ao_rt. With denoise off: GTAO writes ao_rt
-        // directly (no raw needed). The composite (below, same frame) samples
-        // ao_rt — current-frame, no lag.
-        //
-        // AO is recomputed every rendered frame so it tracks the geometry as the
-        // camera moves. We do NOT freeze it during motion — a frozen
-        // screen-space AO smears across the moving geometry (ghosting).
+        // Events and outlines write depth for the sky mask and each other.
+        // Run GTAO and its bilateral filter on detector depth alone.
+        const bool draw_geometry_outline = draw_detector && geometry && geometry->hasOutline() &&
+                                           !geometry->rows().at(geometry->selection()).hidden &&
+                                           quality.debug_view != DebugView::Overdraw;
+        const bool overlays = draw_events || draw_outlines || draw_geometry_outline;
         const bool ao_active = quality.enable_ao && quality.debug_view == DebugView::Off &&
-                               ao_rt.color.id != SG_INVALID_ID && scene_uploaded &&
+                               ao_rt.color.id != SG_INVALID_ID && draw_detector &&
                                (!quality.enable_ao_denoise || ao_rt_raw.color.id != SG_INVALID_ID);
+        ao_valid = false;
         if (ao_active) {
+            sg_end_pass();
+            gpu_pass_timer_.stamp("scene");
             // GTAO target: the raw scratch when we'll denoise, else ao_rt directly.
             AoRenderTarget &gtao_target = quality.enable_ao_denoise ? ao_rt_raw : ao_rt;
             sg_pass ao_pass_desc{};
@@ -2835,6 +2764,82 @@ void App::Impl::render(bool loading_screen) {
 
             // ao_rt now holds this frame's final AO; the composite below reads it.
             ao_valid = true;
+            if (overlays) {
+                // Preserve detector color and depth for blending and occlusion.
+                auto resume = scene_pass;
+                resume.label = "overlays";
+                resume.action.colors[0].load_action = SG_LOADACTION_LOAD;
+                resume.action.depth.load_action = SG_LOADACTION_LOAD;
+                sg_begin_pass(&resume);
+            }
+        }
+
+        // Only detector depth participates in the X-ray comparison. Normal
+        // draws below still own all event fragments in front of the detector.
+        if (draw_xray && xray_error.empty()) {
+            try {
+                blit_pass_.drawXray(xray_rt);
+            } catch (const std::exception &error) {
+                xray_error = error.what();
+            }
+        }
+        std::string render_error;
+        if (draw_events) {
+            try {
+                event_renderer.render(events.current, camera, view_proj, scene_rt.color_format, cfg,
+                                      event_height, EventRenderer::Target::Scene, collision);
+            } catch (const std::exception &error) {
+                render_error = error.what();
+            }
+        }
+        std::string geometry_error;
+        if (draw_geometry_outline) {
+            // Show the full selected sensor even when the wedge cuts through it.
+            // Passive placements still follow the detector cut.
+            auto clipping = cfg;
+            clipping.event_full_azimuth = geometry->rows().at(geometry->selection()).sensitive;
+            try {
+                geometry_outline.render(camera, view_proj, scene_rt.width, scene_rt.height,
+                                        scene_rt.color_format, clipping, true, outline_scale);
+            } catch (const std::exception &error) {
+                geometry_error = error.what();
+            }
+        }
+        std::string outline_error;
+        if (draw_outlines) {
+            try {
+                outline_renderer.render(camera, view_proj, scene_rt.width, scene_rt.height,
+                                        scene_rt.color_format, cfg, cfg.event_outline_xray,
+                                        outline_scale);
+            } catch (const std::exception &error) {
+                outline_error = error.what();
+            }
+        }
+        if (!ao_active || overlays) {
+            sg_end_pass();
+            gpu_pass_timer_.stamp(ao_active ? "overlays" : "scene");
+        }
+        if (!xray_error.empty()) {
+            cfg.event_xray = EventXray::Off;
+            ++scene_revision_;
+            notifications.error(std::format("X-ray unavailable: {}", xray_error));
+            std::println(stderr, "viewer: X-ray unavailable: {}", xray_error);
+            if (bench_pending_ || bench_ || startup_screenshot_pending || exporter_.active()) {
+                event_render_failed = true;
+                sapp_quit();
+            }
+        }
+        if (!geometry_error.empty()) {
+            geometry_outline.clear();
+            geometry->outline = {};
+            geometry_dirty = true;
+            notifications.error(std::format("Geometry outline: {}", geometry_error));
+        }
+        if (!outline_error.empty()) {
+            outlineError(outline_error);
+        }
+        if (!render_error.empty()) {
+            eventError(render_error);
         }
     } else {
         // Reuse the scene targets or a completed progressive image.
