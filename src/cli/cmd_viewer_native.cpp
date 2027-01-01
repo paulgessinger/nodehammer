@@ -177,6 +177,8 @@ WindowOptions addWindowOptions(CLI::App &sub,
     win.autoOrbitOpt =
         sub.add_flag("--auto-orbit", cfg->auto_orbit, "Start with camera auto-orbit enabled")
             ->capture_default_str();
+    sub.add_flag("--motion-tube-lod", cfg->motion_tube_lod,
+                 "Simplify distant groups of solid tubes while the camera moves");
     win.orbitSpeedOpt =
         sub.add_option("--orbit-speed", cfg->auto_orbit_speed_deg, "Auto-orbit speed in degrees/s")
             ->capture_default_str();

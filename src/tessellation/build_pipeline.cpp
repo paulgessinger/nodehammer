@@ -24,8 +24,8 @@ struct BuildPipeline::Impl {
     // Inputs stay immutable. On the first Preparing advance, selection projects
     // directly into a separate result; unfiltered inputs are copied. This work
     // stays off the caller's hot path (worker thread or after a paint).
-    std::shared_ptr<const config::NHConfig> preset_config;
-    std::shared_ptr<const ir::semantic::Scene> preset_scene;
+    std::shared_ptr<BuildInputs> inputs;
+    std::weak_ptr<BuildInputs> cache_target;
     std::optional<WedgeCutParams> wedge_cut;
 
     pipeline::ScenePrepResult prep;
@@ -36,8 +36,8 @@ struct BuildPipeline::Impl {
 
     void reset() {
         phase = Phase::Idle;
-        preset_config.reset();
-        preset_scene.reset();
+        inputs.reset();
+        cache_target.reset();
         wedge_cut.reset();
         prep = {};
         wedge_job = WedgeCutJob{};
@@ -54,8 +54,13 @@ BuildPipeline &BuildPipeline::operator=(BuildPipeline &&) noexcept = default;
 void BuildPipeline::start(std::shared_ptr<const config::NHConfig> config,
                           std::shared_ptr<const ir::semantic::Scene> scene,
                           std::optional<WedgeCutParams> wedgeCut) {
-    impl_->preset_config = std::move(config);
-    impl_->preset_scene = std::move(scene);
+    start(std::make_shared<BuildInputs>(std::move(config), std::move(scene)), wedgeCut);
+}
+
+void BuildPipeline::start(std::shared_ptr<BuildInputs> inputs,
+                          std::optional<WedgeCutParams> wedgeCut) {
+    impl_->inputs = std::move(inputs);
+    impl_->cache_target.reset();
     impl_->wedge_cut = wedgeCut;
     impl_->result = {};
     impl_->prep = {};
@@ -76,8 +81,7 @@ bool BuildPipeline::advance(std::uint64_t budget_ns) {
     } catch (...) {
         impl_->result.failure.emplace(codes::kFatalComputeWorker, "Unknown scene build failure");
     }
-    impl_->preset_config.reset();
-    impl_->preset_scene.reset();
+    impl_->inputs.reset();
     impl_->result.scene.reset();
     impl_->result.diags = std::move(impl_->prep.diags);
     impl_->phase = Phase::Done;
@@ -100,10 +104,19 @@ bool BuildPipeline::advanceStep(std::uint64_t budget_ns) {
         // Deferred-wedge prep (invariant #1): the wedge is always run as a
         // separate WedgeCutJob below, never inline in prep. Prep builds an owned
         // result, so the pristine source stays untouched (invariant #5).
-        s.prep = pipeline::prepareSceneForTessellationFromInputs(*s.preset_config, *s.preset_scene,
-                                                                 std::nullopt);
-        s.preset_config.reset();
-        s.preset_scene.reset();
+        if (s.wedge_cut && s.inputs->selected_) {
+            // The wedge appends to the catalogs and writes occurrence overrides.
+            // Give each aim its own copy, including the original source ordinals.
+            s.prep = *s.inputs->selected_;
+        } else {
+            s.prep = pipeline::prepareSceneForTessellationFromInputs(*s.inputs->config,
+                                                                     *s.inputs->scene);
+        }
+        // One-shot callers can release the original detector after selection.
+        if (!s.wedge_cut && !s.inputs->config->selection.empty()) {
+            s.cache_target = s.inputs;
+        }
+        s.inputs.reset();
         s.phase = s.wedge_cut ? Phase::PreparingCut : Phase::PreparingTessellation;
         return false;
     }
@@ -146,9 +159,16 @@ bool BuildPipeline::advanceStep(std::uint64_t budget_ns) {
         // this driver's. It was throwing the whole build away over one unknown
         // shape, and saying so only in a list nobody had to read.
         TessellationPassResult tess = s.tess_job.take();
-        s.prep.diags.append(tess.diags);
         s.result.scene = std::make_shared<ir::render::Scene>(std::move(tess.scene));
-        s.result.diags = std::move(s.prep.diags);
+        if (auto target = s.cache_target.lock()) {
+            // Cache only a successful, uncut selection. Keep per-build mesh
+            // diagnostics out of the reusable preparation.
+            s.result.diags = s.prep.diags;
+            target->selected_ = std::make_unique<pipeline::ScenePrepResult>(std::move(s.prep));
+        } else {
+            s.result.diags = std::move(s.prep.diags);
+        }
+        s.result.diags.append(tess.diags);
         s.prep = {};
         s.phase = Phase::Done;
         return true;

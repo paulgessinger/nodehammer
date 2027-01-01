@@ -1,4 +1,5 @@
 #include "shadow_map.hpp"
+#include <viewer/scene_instances.hpp>
 
 #include <glm/gtc/type_ptr.hpp>
 #include <ir/render.hpp>
@@ -54,7 +55,7 @@ void ShadowPass::createPipeline() {
     sg_pipeline_desc desc{};
     desc.shader = shader_;
     desc.layout.buffers[0].stride = static_cast<int>(sizeof(ir::render::Vertex));
-    desc.layout.buffers[1].stride = static_cast<int>(sizeof(glm::mat4));
+    desc.layout.buffers[1].stride = static_cast<int>(sizeof(InstanceGpu));
     desc.layout.buffers[1].step_func = SG_VERTEXSTEP_PER_INSTANCE;
     auto &attrs = desc.layout.attrs;
     attrs[ATTR_shadow_shadow_a_position].format = SG_VERTEXFORMAT_FLOAT3;

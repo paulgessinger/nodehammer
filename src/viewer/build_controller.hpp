@@ -58,7 +58,9 @@ class BuildController {
     /// Drive the project walk, the session, and the in-flight build job once per
     /// frame. `cut` is the live cut config; `cut_uploaded` is whether the App
     /// currently has a GPU-resident cut (needed for the freshness check).
-    void poll(ProjectFs *project, const AngleCut &cut, bool cut_uploaded);
+    /// Pass the previous frame interval only while the preview is stationary.
+    void poll(ProjectFs *project, const AngleCut &cut, bool cut_uploaded,
+              double stationary_frame_ms = 0.);
 
     /// Queue a Boolean-cut (re)build for the next poll (toggle / angle commit).
     void requestCutRebuild() { pending_cut_rebuild_ = true; }
@@ -87,12 +89,13 @@ class BuildController {
     [[nodiscard]] const std::string &rootGeometryKey() const { return root_geometry_key_; }
     [[nodiscard]] std::string &error() { return base_error_.empty() ? cut_error_ : base_error_; }
     [[nodiscard]] bool inProgress() const { return in_progress_; }
+    [[nodiscard]] bool buildingCut() const { return in_progress_ && building_cut_; }
     [[nodiscard]] bool pendingCutRebuild() const { return pending_cut_rebuild_; }
     [[nodiscard]] float cutBuiltStartDeg() const { return cut_built_start_deg_; }
     [[nodiscard]] float cutBuiltEndDeg() const { return cut_built_end_deg_; }
     /// Uncut source for the last successful base build, also during a rebuild.
     [[nodiscard]] std::shared_ptr<const ir::semantic::Scene> sourceScene() const {
-        return resident_.scene;
+        return resident_.inputs ? resident_.inputs->scene : nullptr;
     }
     [[nodiscard]] std::uint64_t geometryHash() const { return resident_.geometry_hash; }
     [[nodiscard]] std::shared_ptr<const CaloProjection> caloProjection() const {
@@ -101,15 +104,14 @@ class BuildController {
 
   private:
     struct BaseInputs {
-        std::shared_ptr<const config::NHConfig> config;
-        std::shared_ptr<const ir::semantic::Scene> scene;
+        std::shared_ptr<tessellation::BuildInputs> inputs;
         std::string config_label;
         std::string geometry_label;
         std::uint64_t input_hash{};
         std::uint64_t geometry_hash{};
     };
 
-    void startBuild(const BaseInputs &inputs, std::optional<tessellation::WedgeCutParams> wedge,
+    void startBuild(const BaseInputs &base, std::optional<tessellation::WedgeCutParams> wedge,
                     const AngleCut &cut);
     void finishBuild(const AngleCut &cut, const BuildSessionInputs *replacement);
     void updateProgress();

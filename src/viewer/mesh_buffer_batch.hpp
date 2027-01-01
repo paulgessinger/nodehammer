@@ -2,6 +2,10 @@
 
 #include <ir/render.hpp>
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -36,6 +40,33 @@ struct MeshBufferBatch {
         if (!slices.empty() && (used_vb + used_ib + vb + ib > target_bytes))
             return false;
         slices.push_back({mesh.id, static_cast<int>(used_vb), static_cast<int>(used_ib)});
+        // Small instanced solids often repeat exactly the same vertices on
+        // adjacent faces. Reuse their indices so the GPU can reuse transformed
+        // vertices in each instance. Keep hard edges, winding and draw order.
+        // Bound the local search and scratch space independently of scene size.
+        constexpr size_t max_vertices = 128;
+        if (mesh.indices.size() > 3 && mesh.vertices.size() <= max_vertices) {
+            std::array<uint32_t, max_vertices> remap;
+            const auto base = vertices.size();
+            for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+                const auto &v = mesh.vertices[i];
+                const auto first = vertices.begin() + static_cast<std::ptrdiff_t>(base);
+                const auto match = std::find_if(first, vertices.end(), [&](const auto &prior) {
+                    return std::memcmp(&v, &prior, sizeof(v)) == 0;
+                });
+                remap[i] = static_cast<uint32_t>(match - first);
+                if (match == vertices.end()) {
+                    vertices.push_back(v);
+                }
+            }
+            for (const auto index : mesh.indices) {
+                if (index >= mesh.vertices.size()) {
+                    throw std::runtime_error("mesh index exceeds vertex count");
+                }
+                indices.push_back(remap[index]);
+            }
+            return true;
+        }
         vertices.insert(vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
         indices.insert(indices.end(), mesh.indices.begin(), mesh.indices.end());
         return true;

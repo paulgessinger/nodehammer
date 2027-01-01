@@ -57,6 +57,9 @@ struct MeshAsset {
     Provenance provenance;
     /// Set only on merged sampling-stack meshes; nullopt otherwise. See StackAverage.
     std::optional<StackAverage> stackAverage;
+    /// Positive only for an intact, full-azimuth solid cylinder along local Z.
+    /// A renderer may use its diameter to select a simpler mesh during motion.
+    float solidTubeRadius{};
 };
 
 // ── Material (per-instance binding) ──────────────────────────────────────────

@@ -48,7 +48,7 @@ class SceneRenderer {
     /// scene state. The renderer keeps `scene` alive until the upload
     /// completes (so the caller's shared_ptr can be released immediately).
     /// Pair with `advanceUpload`.
-    void beginUpload(std::shared_ptr<const ir::render::Scene> scene);
+    void beginUpload(std::shared_ptr<const ir::render::Scene> scene, bool tube_lod = false);
 
     /// Make progress on a chunked upload started by `beginUpload`. Spends
     /// up to `budget_ns` creating shared GPU buffer batches and finalises the
@@ -87,6 +87,7 @@ class SceneRenderer {
 
     struct RenderFlags {
         bool wireframe{false};
+        bool motion_tube_lod{false};
         /// Tri-state cull control. `Auto` picks per-group cull from
         /// `render::Material::doubleSided`; the two `Force*` variants are
         /// debug overrides that ignore the material flag globally.

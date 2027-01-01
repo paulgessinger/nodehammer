@@ -61,6 +61,25 @@ TEST_CASE("DynamicRenderScale: static path clamps render_scale to [0.25, 4]",
     REQUIRE_THAT(d.update(q, cam, makeInputs(16.0, 0.2, false)), WithinAbs(0.25f, 1e-5f));
 }
 
+TEST_CASE("DynamicRenderScale: camera motion can cap AO without scaling the scene",
+          "[dynamic_render_scale]") {
+    DynamicRenderScale d;
+    const auto q = baseQuality();
+    CameraSnapshot cam;
+    const auto ao = [&](double now, bool ui_active = false) {
+        REQUIRE(d.update(q, cam, makeInputs(16.0, now, ui_active)) == 1.f);
+        return d.aoScale(1.f, 0.5f, now);
+    };
+    CHECK(ao(0.0) == 1.f);
+    cam.yaw = 1.f;
+    CHECK(ao(1.0) == 0.5f);
+    CHECK(d.aoScale(0.25f, 0.5f, 1.0) == 0.25f);
+    cam.distance = 10.f;
+    CHECK(ao(1.15) == 0.5f);
+    CHECK(ao(1.3) == 0.5f);
+    CHECK(ao(1.36, true) == 1.f);
+}
+
 TEST_CASE("DynamicRenderScale: memory budget caps the scale", "[dynamic_render_scale]") {
     DynamicRenderScale d;
     RenderQualitySettings q = baseQuality();

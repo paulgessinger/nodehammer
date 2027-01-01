@@ -48,7 +48,7 @@ namespace {
 // sync with the readField calls below — the warnUnknownKeys check uses it
 // to flag silent typos in JSON keys (the boundary's main weakness vs. a
 // strongly-typed binding like embind).
-constexpr std::array<std::string_view, 25> kKnownOptionKeys = {
+constexpr std::array<std::string_view, 27> kKnownOptionKeys = {
     "title",
     "width",
     "height",
@@ -63,6 +63,8 @@ constexpr std::array<std::string_view, 25> kKnownOptionKeys = {
     "cutStart",
     "cutEnd",
     "pbr",
+    "motionAoScale",
+    "motionTubeLod",
     "background",
     "archive",
     "lock",
@@ -187,6 +189,12 @@ __attribute__((used)) int nh_viewer_start(const char *opts_json) {
     }
     if (readField(j, "pbr", cfg.enable_pbr)) {
         cfg.startup_overrides.enable_pbr = cfg.enable_pbr;
+    }
+    readField(j, "motionTubeLod", cfg.motion_tube_lod);
+    float motion_ao_scale{};
+    if (readField(j, "motionAoScale", motion_ao_scale) && motion_ao_scale >= 0.25f &&
+        motion_ao_scale <= 1.f) {
+        cfg.motion_ao_scale = motion_ao_scale;
     }
     if (std::string bg_str; readField(j, "background", bg_str)) {
         if (auto parsed = nodehammer::viewer::parseBackgroundSpec(bg_str)) {

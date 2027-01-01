@@ -55,13 +55,7 @@ void AoRenderTarget::create(uint32_t w, uint32_t h, sg_pixel_format fmt) {
     }
 
     sg_sampler_desc sdesc{};
-    // LINEAR for AO (composite + scene shader sample bilinearly). The
-    // octahedral-encoded bent normal channels also sample with LINEAR; this
-    // is slightly wrong (interpolating octahedral coords doesn't strictly
-    // equal interpolating the unit vector and re-encoding), but the
-    // post-decode normalize() in the consumer absorbs the small error, and
-    // the alternative (nearest sampling on the GB channels alone) requires
-    // a second sampler binding for no visible win.
+    // Upsample reduced-resolution occlusion linearly during compositing.
     sdesc.min_filter = SG_FILTER_LINEAR;
     sdesc.mag_filter = SG_FILTER_LINEAR;
     sdesc.wrap_u = SG_WRAP_CLAMP_TO_EDGE;
@@ -110,24 +104,14 @@ sg_attachments ColorRenderTarget::passAttachments() const {
 }
 
 sg_pixel_format pickAoColorFormat() {
-    // The target carries an octahedral bent normal in GB, which the scene
-    // shader decodes and feeds straight into the irradiance-cubemap lookup. At
-    // RGBA8 the 8-bit-per-axis octahedral encode resolves to directions ~1°
-    // apart, and on a saturated-diffuse material that quantization shows up as
-    // a fine color speckle on otherwise-smooth surfaces (the bent normal can't
-    // be denoised away — see ao_denoise.glsl's header). RGBA16F gives ~11 bits
-    // of mantissa per axis, dropping the speckle below perceptible, and also
-    // smooths the AO scalar gradient (making the FS Bayer dither moot there).
-    //
-    // Prefer it whenever the backend can both render to and linearly filter
-    // RGBA16F: WebGPU mandates it; WebGL2 exposes it via the half-float
-    // color-buffer + (core) half-float linear-filter support, which sokol
-    // probes at init. The renderer already uses RGBA16F for its HDR scene
-    // target and IBL bakes, so this is available in practice. Fall back to
-    // RGBA8 (with the AO FS's Bayer dither) on a constrained context.
-    sg_pixelformat_info info = sg_query_pixelformat(SG_PIXELFORMAT_RGBA16F);
-    if (info.render && info.filter) {
-        return SG_PIXELFORMAT_RGBA16F;
+    // The GTAO and bilateral passes store only a scalar. Keep half-float
+    // precision for both without allocating unused colour channels.
+    constexpr sg_pixel_format formats[] = {SG_PIXELFORMAT_R16F, SG_PIXELFORMAT_RGBA16F};
+    for (const auto format : formats) {
+        const auto info = sg_query_pixelformat(format);
+        if (info.render && info.sample && info.filter) {
+            return format;
+        }
     }
     return SG_PIXELFORMAT_RGBA8;
 }

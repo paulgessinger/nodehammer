@@ -78,7 +78,9 @@ void main() {
 }
 @end
 
-@fs scene_fs
+// A shader containing even conditional discard can force late depth writes.
+// Keep the same lighting and selection code for both coverage paths.
+@block scene_fragment
 layout(binding=1) uniform fs_params {
     vec4 base_color;   // rgb = albedo, a = opacity
     vec4 light_dir;    // xyz = direction TO light, world space; w = intensity (PBR only)
@@ -225,6 +227,7 @@ vec3 wedgeFill(vec3 n, vec3 v, vec3 albedo, vec3 f0, float metal, float rough) {
 }
 
 void main() {
+#ifndef SCENE_OPAQUE
     if (cut_params.x > 0.5 && insideWedge(v_world_pos.xy, cut_start.xy, cut_end.xy,
                                           cut_params.y > 0.5)) {
         discard;
@@ -271,6 +274,7 @@ void main() {
         frag_color = vec4(mode_flags.z, 0.0, 0.0, mode_flags.z);
         return;
     }
+#endif
 
     vec3 n = normalize(v_normal_world);
 
@@ -427,4 +431,14 @@ void main() {
 }
 @end
 
+@fs scene_fs
+@include_block scene_fragment
+@end
+
+@fs opaque_fs
+#define SCENE_OPAQUE
+@include_block scene_fragment
+@end
+
 @program scene scene_vs scene_fs
+@program opaque scene_vs opaque_fs

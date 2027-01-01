@@ -15,6 +15,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <diagnostic_codes.hpp>
+#include <ir/fb/render/flatbuffer.hpp>
 #include <ir/synthetic/semantic/importer.hpp>
 #include <scene_build.hpp>
 #include <tessellation/build_pipeline.hpp>
@@ -337,6 +338,7 @@ TEST_CASE("BuildPipeline: picking uses original placements across selection and 
     pipe.start(std::make_shared<const NHConfig>(cfg), source);
     while (!pipe.advance(kSpin)) {
     }
+    CHECK(pipe.tessellationTotal() == pipe.tessellationProcessed());
     const auto result = pipe.take();
     REQUIRE_FALSE(result.failure);
     REQUIRE(result.scene);
@@ -353,6 +355,60 @@ TEST_CASE("BuildPipeline: picking uses original placements across selection and 
         }
     }
     CHECK(expected.empty());
+}
+
+TEST_CASE("BuildPipeline: repeated wedges use the uncut selection and original ordinals",
+          "[build_pipeline]") {
+    using namespace ir::semantic;
+    auto source = std::make_shared<semantic::Scene>();
+    source->materials.emplace(MaterialId{1}, SourceMaterial{MaterialId{1}, "tube", {}, 1.});
+    source->shapes.emplace(ShapeId{1}, Shape{ShapeId{1}, BoxShape{20, 20, 20}});
+    source->shapes.emplace(ShapeId{2}, Shape{ShapeId{2}, TubeShape{0, 1, 5}});
+    source->logVols.emplace(LogVolId{1},
+                            LogicalVolume{LogVolId{1}, "world", ShapeId{1}, MaterialId{1}});
+    source->logVols.emplace(LogVolId{2},
+                            LogicalVolume{LogVolId{2}, "tube", ShapeId{2}, MaterialId{1}});
+    source->root = {"world", LogVolId{1}};
+    auto &children = source->logVols.at(LogVolId{1}).daughters;
+    children.push_back({"drop", LogVolId{2}});
+    for (double y : {-5., 0., 5.}) {
+        glm::dmat4 placement{1.};
+        placement[3] = {5., y, 0., 1.};
+        children.push_back({"tube", LogVolId{2}, placement});
+    }
+    source->reseedIdCounters();
+    auto cfg = std::make_shared<NHConfig>();
+    cfg->selection.push_back(
+        {SelectionAction::DropIf, {}, PredicateExpr{NameGlobPredicate{"drop"}}});
+    const auto inputs = std::make_shared<BuildInputs>(cfg, source);
+    auto build = [](const std::shared_ptr<BuildInputs> &in, std::optional<WedgeCutParams> cut) {
+        BuildPipeline pipe;
+        pipe.start(in, cut);
+        while (!pipe.advance(1)) {
+        }
+        CHECK(pipe.tessellationTotal() == pipe.tessellationProcessed());
+        auto result = pipe.take();
+        REQUIRE_FALSE(result.failure);
+        REQUIRE(result.scene);
+        return result;
+    };
+    REQUIRE(build(inputs, std::nullopt).scene->nodes.size() == 4);
+    for (const WedgeCutParams cut :
+         {WedgeCutParams{0, 90}, WedgeCutParams{270, 0}, WedgeCutParams{0, 90}}) {
+        const auto cached = build(inputs, cut);
+        const auto fresh = build(std::make_shared<BuildInputs>(cfg, source), cut);
+        CHECK(renderSceneToBytes(*cached.scene) == renderSceneToBytes(*fresh.scene));
+        CHECK(cached.diags.size() == fresh.diags.size());
+        std::set<std::uint64_t> ordinals;
+        for (const auto &[id, node] : cached.scene->nodes) {
+            REQUIRE(node.sourceOrdinal);
+            ordinals.insert(*node.sourceOrdinal);
+        }
+        const std::set<std::uint64_t> expected{0, 3, cut.startDeg == 0 ? 2u : 4u};
+        CHECK(ordinals == expected);
+    }
+    CHECK(source->shapes.size() == 2);
+    CHECK(source->validate() == 5);
 }
 
 TEST_CASE("BuildPipeline: standard validation exceptions become worker failures",

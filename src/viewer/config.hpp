@@ -63,6 +63,10 @@ struct Config {
     PresentationMode presentation{PresentationMode::Interactive};
     /// Web only. With no override, follow the viewport and primary pointer.
     std::optional<bool> compact_ui;
+    /// Optional upper bound on AO resolution during camera motion, relative to scene size.
+    std::optional<float> motion_ao_scale;
+    /// Use a four-sided mesh for distant groups of intact tubes during navigation.
+    bool motion_tube_lod{false};
     /// Optional external control; independent of presentation and platform.
     std::shared_ptr<ViewerConnection> connection;
     std::optional<Camera> initial_camera;

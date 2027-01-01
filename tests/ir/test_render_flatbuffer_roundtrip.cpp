@@ -45,6 +45,7 @@ ir::render::Scene makeScene() {
     const auto meshB = scene.nextMeshId();
     scene.meshAssets[meshA] = makeMesh(meshA, "boxMesh");
     scene.meshAssets[meshB] = makeMesh(meshB, "tubeMesh");
+    scene.meshAssets[meshB].solidTubeRadius = 2.5f;
     // meshB carries a stack-average prefilter hint; meshA leaves it nullopt so
     // the round-trip covers both the present and absent paths.
     scene.meshAssets[meshB].stackAverage =
@@ -228,6 +229,7 @@ TEST_CASE("Render FlatBuffer roundtrip: meshes preserve geometry", "[ir][render]
 
         // Stack-average prefilter hint survives (present on one mesh, nullopt on
         // the other) -- dropping it made the material prefilter a no-op in WASM.
+        REQUIRE(res.solidTubeRadius == orig.solidTubeRadius);
         REQUIRE(res.stackAverage.has_value() == orig.stackAverage.has_value());
         if (orig.stackAverage.has_value()) {
             REQUIRE(res.stackAverage->avgColorLinear.x ==

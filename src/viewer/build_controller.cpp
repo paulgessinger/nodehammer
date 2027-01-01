@@ -51,7 +51,7 @@ void BuildController::reset() {
     clearError();
 }
 
-void BuildController::startBuild(const BaseInputs &inputs,
+void BuildController::startBuild(const BaseInputs &base,
                                  std::optional<tessellation::WedgeCutParams> wedge,
                                  const AngleCut &cut) {
     start_time_ = std::chrono::steady_clock::now();
@@ -60,7 +60,7 @@ void BuildController::startBuild(const BaseInputs &inputs,
         in_flight_cut_start_deg_ = cut.start_deg;
         in_flight_cut_end_deg_ = cut.end_deg;
     }
-    job_.start(inputs.config, inputs.scene, inputs.config_label, inputs.geometry_label, wedge);
+    job_.start(base.inputs, base.config_label, base.geometry_label, wedge);
     in_progress_ = true;
     if (notifications_ != nullptr) {
         progress_handle_ = notifications_->startProgress("Preparing scene...");
@@ -111,8 +111,8 @@ void BuildController::finishBuild(const AngleCut &cut, const BuildSessionInputs 
     // A close, root change or file edit can supersede an in-flight job.
     // Drain it without publishing a stale scene or surfacing stale errors.
     const bool superseded =
-        building_cut_ ? !resident_.scene
-                      : !pending_.scene || session_.phase() != BuildPhase::Consumed ||
+        building_cut_ ? !resident_.inputs
+                      : !pending_.inputs || session_.phase() != BuildPhase::Consumed ||
                             (replacement && replacement->input_hash != pending_.input_hash);
     if (!superseded) {
         // Both channels, in order: what the build observed, then — if it could
@@ -155,12 +155,13 @@ void BuildController::finishBuild(const AngleCut &cut, const BuildSessionInputs 
             } else {
                 // Material, selection and tessellation edits do not affect
                 // the uncut source. Reuse its surfaces and projected events.
-                if (!resident_.scene || resident_.geometry_hash != pending_.geometry_hash ||
-                    resident_.config->calorimeterVolumes != pending_.config->calorimeterVolumes) {
+                if (!resident_.inputs || resident_.geometry_hash != pending_.geometry_hash ||
+                    resident_.inputs->config->calorimeterVolumes !=
+                        pending_.inputs->config->calorimeterVolumes) {
                     projection_.reset();
                     try {
-                        projection_ = CaloProjection::build(*pending_.scene,
-                                                            pending_.config->calorimeterVolumes);
+                        projection_ = CaloProjection::build(
+                            *pending_.inputs->scene, pending_.inputs->config->calorimeterVolumes);
                     } catch (const std::exception &projection_error) {
                         std::println(stderr, "viewer: using default calorimeter surfaces: {}",
                                      projection_error.what());
@@ -183,7 +184,7 @@ void BuildController::finishBuild(const AngleCut &cut, const BuildSessionInputs 
     }
     // Starting a base build dropped the previous cut. Bake the base we
     // actually kept, even if the replacement failed or was superseded.
-    if (!building_cut_ && resident_.scene && cut.enabled) {
+    if (!building_cut_ && resident_.inputs && cut.enabled) {
         pending_cut_rebuild_ = true;
     }
     pending_ = {};
@@ -193,7 +194,8 @@ void BuildController::finishBuild(const AngleCut &cut, const BuildSessionInputs 
     }
 }
 
-void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_uploaded) {
+void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_uploaded,
+                           double stationary_frame_ms) {
     // Resolve any changes before installing a completed build. A backend
     // swap or an unrelated edit may still deliver byte-identical inputs.
     if (project != nullptr) {
@@ -202,7 +204,13 @@ void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_upl
     }
     if (in_progress_) {
         updateProgress();
-        if (!job_.poll()) {
+        // The cooperative browser backend gets just one slice per animation
+        // frame. At ~30 Hz or slower a static preview leaves room to spend
+        // about half a frame tessellating. Input restores the usual 8 ms.
+        const bool longer_slice = building_cut_ && stationary_frame_ms >= 30. &&
+                                  job_.phase() == SceneBuildJob::Phase::Tessellating;
+        const bool ready = longer_slice ? job_.poll(16'000'000) : job_.poll();
+        if (!ready) {
             return;
         }
     }
@@ -212,18 +220,17 @@ void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_upl
     }
 
     if (inputs) {
-        if (resident_.scene && inputs->input_hash == resident_.input_hash) {
+        if (resident_.inputs && inputs->input_hash == resident_.input_hash) {
             // Same source and config. Reuse the base and any surviving cut.
             base_error_.clear();
             resident_.config_label = std::move(inputs->config_key);
             resident_.geometry_label = std::move(inputs->geometry_key);
         } else {
             pending_ = {
-                std::make_shared<const config::NHConfig>(std::move(inputs->config.config)),
-                std::make_shared<const ir::semantic::Scene>(std::move(inputs->import.scene)),
-                std::move(inputs->config_key),
-                std::move(inputs->geometry_key),
-                inputs->input_hash,
+                std::make_shared<tessellation::BuildInputs>(
+                    std::make_shared<const config::NHConfig>(std::move(inputs->config.config)),
+                    std::make_shared<const ir::semantic::Scene>(std::move(inputs->import.scene))),
+                std::move(inputs->config_key), std::move(inputs->geometry_key), inputs->input_hash,
                 inputs->geometry_hash};
             if (cb_.on_project_build_starting) {
                 cb_.on_project_build_starting();
@@ -234,12 +241,12 @@ void BuildController::poll(ProjectFs *project, const AngleCut &cut, bool cut_upl
         }
     }
 
-    // Boolean-cut (re)build: re-prep + re-tessellate the wedge cut from the
+    // Boolean-cut (re)build: re-tessellate the wedge cut from the
     // cached pristine scene (never from already-cut geometry). Skipped if a
     // resident cut already matches the committed angle.
     const bool cut_fresh =
         cut_uploaded && cut_built_start_deg_ == cut.start_deg && cut_built_end_deg_ == cut.end_deg;
-    if (pending_cut_rebuild_ && !in_progress_ && resident_.scene) {
+    if (pending_cut_rebuild_ && !in_progress_ && resident_.inputs) {
         pending_cut_rebuild_ = false;
         if (cut.enabled && !cut_fresh) {
             startBuild(resident_, tessellation::WedgeCutParams{cut.start_deg, cut.end_deg}, cut);

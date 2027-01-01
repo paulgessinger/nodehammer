@@ -7,8 +7,25 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
 
 namespace nodehammer::tessellation {
+
+/// One immutable source and configuration, shared across serial builds of the
+/// same project. The build thread alone accesses the uncut preparation. A
+/// replacement of either input starts a new lifetime, including on reload.
+struct BuildInputs {
+    BuildInputs(std::shared_ptr<const config::NHConfig> cfg,
+                std::shared_ptr<const ir::semantic::Scene> source)
+        : config(std::move(cfg)), scene(std::move(source)) {}
+
+    const std::shared_ptr<const config::NHConfig> config;
+    const std::shared_ptr<const ir::semantic::Scene> scene;
+
+  private:
+    friend class BuildPipeline;
+    std::unique_ptr<const pipeline::ScenePrepResult> selected_;
+};
 
 /// Core, GPU-free driver for the `prep → wedge → tessellate` build sequence.
 ///
@@ -74,6 +91,11 @@ class BuildPipeline {
     /// the pipeline runs it as a separate, progress-reportable phase.
     void start(std::shared_ptr<const config::NHConfig> config,
                std::shared_ptr<const ir::semantic::Scene> scene,
+               std::optional<WedgeCutParams> wedgeCut = std::nullopt);
+
+    /// Reuse a previous uncut selection when rebuilding just the wedge. Use
+    /// the same inputs for one build at a time, through take().
+    void start(std::shared_ptr<BuildInputs> inputs,
                std::optional<WedgeCutParams> wedgeCut = std::nullopt);
 
     /// Advance one slice, spending up to `budget_ns` of wall-clock time driving

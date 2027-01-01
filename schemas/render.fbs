@@ -57,6 +57,8 @@ table MeshAsset {
     indices:[uint];        // triangles: every 3 indices = one triangle
     provenance:Provenance;
     stack_average:StackAverage;
+    // Zero also covers older scenes and any mesh with cut faces.
+    solid_tube_radius:float;
 }
 
 // ── Material (per-instance binding) ──────────────────────────────────────────

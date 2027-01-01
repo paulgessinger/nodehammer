@@ -38,6 +38,22 @@ Solid colours bypass exposure and tonemapping. The sky continues to light
 the detector. Use `background=sky` to show the sky even when an archive
 sets a solid colour.
 
+On WebGPU, `?motionAoScale=0.5` limits ambient occlusion to half the scene
+width and height while the camera moves. The configured resolution returns
+after 200 ms without camera movement. This optional cap accepts values from
+0.25 to 1 and leaves scene resolution, debug views and exports unchanged.
+WebGL2 has no ambient occlusion pass.
+
+Use `?motionTubeLod=1` to try a four-sided mesh during camera motion for large
+groups of long solid tubes. With resident instance buffers, the viewer can
+simplify distant ranges while keeping nearby tubes detailed. Other draws
+switch the whole group together. A range switches when the estimated diameter
+at its nearest depth falls below 2.7 physical pixels. The original mesh returns
+at 3 pixels or after 200 ms at rest. This may
+change small gaps during motion. Shader cuts, Boolean intersections, selected
+groups, picking, shadows, debug views and exports keep full detail. The native
+viewer exposes the same option as `--motion-tube-lod`. Both default to off.
+
 ## Message protocol
 
 All messages are plain objects with a string `type`. The viewer posts to

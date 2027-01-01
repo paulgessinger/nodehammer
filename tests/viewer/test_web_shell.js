@@ -196,6 +196,16 @@ test('embed passes the committed cut, culling and background settings to Wasm', 
     });
 });
 
+test('motion tube LOD passes the URL switch through to the viewer', async () => {
+    assert.deepEqual(await viewerOptions('?motionTubeLod=1'), { motionTubeLod: true });
+    assert.deepEqual(await viewerOptions('?motionTubeLod=0'), { motionTubeLod: false });
+});
+
+test('camera motion AO cap is opt-in and numeric', async () => {
+    assert.deepEqual(await viewerOptions('?motionAoScale=0.5'), { motionAoScale: 0.5 });
+    assert.deepEqual(await viewerOptions('?motionAoScale=bad'), {});
+});
+
 test('URL background overrides the publication default, including explicit sky', async () => {
     const defaults = { background: 'white' };
     assert.deepEqual(await viewerOptions('', defaults), defaults);

@@ -85,6 +85,26 @@ TEST_CASE("Progressive AA restarts an incomplete average when scene resolution c
     CHECK(aa.update(view, 5.0, false, false).sample == 1);
 }
 
+TEST_CASE("A static cut preview reuses the scene until an edit or the capped upload") {
+    ProgressiveAa aa;
+    ProgressiveAa::View view{.allow_aa = true, .cut_preview = true};
+    REQUIRE(aa.update(view, 0., false, false).render_scene);
+    CHECK_FALSE(aa.update(view, 0.02, false, false).render_scene);
+    CHECK_FALSE(aa.update(view, 1., false, false).use_history);
+    CHECK_FALSE(aa.pending());
+    CHECK(aa.update(view, 1.1, true, false).render_scene);
+    CHECK(aa.update(view, 1.2, false, true).render_scene);
+    ++view.revision;
+    CHECK(aa.update(view, 1.3, false, false).render_scene);
+    view.cut_end = 45.f;
+    CHECK(aa.update(view, 1.4, false, false).render_scene);
+    CHECK_FALSE(aa.update(view, 1.5, false, false).render_scene);
+    view.cut_preview = false;
+    view.cut_ready = true;
+    CHECK(aa.update(view, 1.6, false, false).render_scene);
+    CHECK(aa.update(view, 2., false, false).sample == 1);
+}
+
 TEST_CASE("Progressive AA adjusts FXAA only while accumulating") {
     RenderQualitySettings quality;
     quality.fxaa_subpix = 0.6f;

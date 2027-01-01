@@ -5,6 +5,9 @@
 
 #include <manifold/manifold.h>
 
+#include <map>
+#include <optional>
+
 namespace nodehammer::tessellation {
 
 /// Convert a TessellationOutput mesh to a Manifold, welding duplicate vertices.
@@ -19,6 +22,13 @@ meshToManifold(const TessellationOutput &mesh, DiagnosticList &diags, std::strin
 /// fails.
 [[nodiscard]] TessellationOutput convexHull(const std::vector<glm::vec3> &points);
 
+/// One generated sector per job. Its untransformed Manifold only depends on
+/// circle resolution. Different placements still require their own subtraction.
+struct WedgeOperandCache {
+    std::optional<ir::semantic::ShapeId> wedge;
+    std::map<int, manifold::Manifold> bySegments;
+};
+
 /// Tessellate a boolean operand graph using the Manifold library.
 ///
 /// Resolves operand shapes from the scene. For primitives, prefers Manifold's
@@ -30,6 +40,7 @@ meshToManifold(const TessellationOutput &mesh, DiagnosticList &diags, std::strin
 [[nodiscard]] TessellationOutput tessellateBooleanShape(const ir::semantic::ShapeVariant &shape,
                                                         const ir::semantic::GeometryCatalogs &scene,
                                                         const ITessellator &primitiveTessellator,
-                                                        const TessellationParams &params);
+                                                        const TessellationParams &params,
+                                                        WedgeOperandCache *cache = nullptr);
 
 } // namespace nodehammer::tessellation

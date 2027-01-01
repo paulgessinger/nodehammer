@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace nodehammer::viewer {
 
@@ -34,16 +35,24 @@ class SceneBuildJob {
     /// wedge cut before tessellation; the caller passes a *pristine* scene so
     /// re-cutting at a new angle re-derives from uncut geometry each build.
     ///
-    /// Inputs come in as `shared_ptr<const>` so the caller (the UI thread) only
+    /// Inputs are shared so the caller (the UI thread) only
     /// bumps a refcount here — the deep copy of the scene that prep consumes is
     /// taken on the worker thread, off the main loop. That keeps re-aiming the
     /// wedge cut from stalling the frame on a large scene (the copy of a fully
     /// imported ODD is tens of ms; doing it here used to freeze the UI right as
     /// the "Applying cut…" toast appeared).
-    void start(std::shared_ptr<const ::nodehammer::config::NHConfig> config,
-               std::shared_ptr<const ::nodehammer::ir::semantic::Scene> scene,
-               std::string config_label, std::string geometry_label,
+    void start(std::shared_ptr<tessellation::BuildInputs> inputs, std::string config_label,
+               std::string geometry_label,
                std::optional<::nodehammer::tessellation::WedgeCutParams> wedge_cut = std::nullopt);
+
+    /// Single-use inputs for callers that don't retain a project between builds.
+    void start(std::shared_ptr<const config::NHConfig> config,
+               std::shared_ptr<const ir::semantic::Scene> scene, std::string config_label,
+               std::string geometry_label,
+               std::optional<tessellation::WedgeCutParams> wedge_cut = std::nullopt) {
+        start(std::make_shared<tessellation::BuildInputs>(std::move(config), std::move(scene)),
+              std::move(config_label), std::move(geometry_label), wedge_cut);
+    }
 
     /// Drive progress. Returns true once the build has finished (either
     /// with a scene or with diagnostics describing a failure). Until then

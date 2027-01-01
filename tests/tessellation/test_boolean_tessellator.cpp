@@ -102,6 +102,36 @@ TEST_CASE("boolean tessellator: partial tube subtraction clears the named sector
     CHECK(anyInOpposite);      // opposite quadrant retained
 }
 
+TEST_CASE("boolean tessellator: shared wedge keeps transforms local to each subtraction",
+          "[tessellation][boolean][manifold]") {
+    semantic::GeometryCatalogs catalog;
+    const auto box = catalog.nextShapeId();
+    const auto wedge = catalog.nextShapeId();
+    const auto hole = catalog.nextShapeId();
+    catalog.shapes[box] = {box, semantic::BoxShape{2, 2, 2}};
+    catalog.shapes[wedge] = {wedge, semantic::TubeShape{0, 20, 5, 0, kPi / 2}};
+    catalog.shapes[hole] = {hole, semantic::BoxShape{0.5, 0.5, 0.5}};
+    WedgeOperandCache cache{.wedge = wedge};
+    auto volume = [&](semantic::ShapeId right, double offset, int segments) {
+        glm::dmat4 transform{1.};
+        transform[3].x = offset;
+        const auto mesh = tessellateBooleanShape(
+            semantic::BooleanSubtraction{box, right, transform}, catalog, PrimitiveTessellator{},
+            TessellationParams{.maxSegmentsCircle = segments}, &cache);
+        REQUIRE(mesh.succeeded);
+        DiagnosticList diags;
+        const auto solid = meshToManifold(mesh, diags, "shared wedge");
+        REQUIRE(solid);
+        return solid->Volume();
+    };
+    CHECK(std::abs(volume(wedge, 1., 8) - 56.) < 1e-5);
+    CHECK(std::abs(volume(wedge, -1., 8) - 40.) < 1e-5);
+    CHECK(std::abs(volume(hole, 0., 8) - 63.) < 1e-5);
+    CHECK(cache.bySegments.size() == 1);
+    CHECK(std::abs(volume(wedge, 0., 32) - 48.) < 1e-5);
+    CHECK(cache.bySegments.size() == 2);
+}
+
 // IDEA's Ta shields are hollow cone sectors, including a sector crossing 2*pi.
 // Rendering alone did not expose their missing radial faces; Boolean cuts did.
 TEST_CASE("boolean tessellator: IDEA cone sectors are watertight",

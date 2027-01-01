@@ -27,6 +27,8 @@ class ProgressiveAa {
         bool cut_ready{};
         bool detector_ready{};
         bool allow_aa{};
+        bool cut_preview{};
+        bool motion_tube_lod{};
 
         bool operator==(const View &) const = default;
     };
@@ -53,6 +55,12 @@ class ProgressiveAa {
             samples_ = 0;
         }
         const auto &q = view.quality;
+        // Keep the first unjittered preview until the cut arrives. Refining a
+        // temporary view competes with the cooperative build for frame time.
+        if (view.cut_preview) {
+            pending_ = false;
+            return {.render_scene = reset || !q.pause_when_static};
+        }
         const int goal =
             std::clamp(q.progressive_aa_samples, 1, RenderQualitySettings::kMaxProgressiveSamples);
         const bool enabled = view.allow_aa && q.debug_view == DebugView::Off && goal > 1;

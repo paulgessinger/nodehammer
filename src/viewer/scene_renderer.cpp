@@ -4,9 +4,13 @@
 #include <viewer/camera.hpp>
 #include <viewer/lighting.hpp>
 #include <viewer/mesh_buffer_batch.hpp>
+#include <viewer/scene_instances.hpp>
 #include <viewer/scene_visibility.hpp>
 #include <viewer/shadow_map.hpp>
+#include <viewer/tube_lod.hpp>
 #include <viewer/wire_lod.hpp>
+
+#include <tessellation/primitive_tessellator.hpp>
 
 #include <ankerl/unordered_dense.h>
 #include <glm/gtc/type_ptr.hpp>
@@ -55,16 +59,6 @@ using InstanceGroupKey = std::pair<ir::render::MeshAssetId, ir::render::Material
 
 constexpr int kInstanceVbufSlot = 1;
 
-// Per-instance vertex-buffer record: the world matrix plus a LOD cross-fade
-// factor (lod.x in [0,1]; 0 = full detail, 1 = full hull proxy). The matrix
-// maps to attributes inst0..inst3, the fade to inst_lod (see scene.glsl). The
-// fade is recomputed per frame from projected screen size, so it lives only in
-// the per-frame upload buffer, not in the static per-group instance list.
-struct InstanceGpu {
-    glm::mat4 transform;
-    glm::vec4 lod{0.f};
-};
-
 std::array<glm::vec4, 6> frustumPlanes(const glm::mat4 &m) {
     const glm::vec4 row0{m[0][0], m[1][0], m[2][0], m[3][0]};
     const glm::vec4 row1{m[0][1], m[1][1], m[2][1], m[3][1]};
@@ -88,28 +82,16 @@ std::array<glm::vec4, 6> frustumPlanes(const glm::mat4 &m) {
     return planes;
 }
 
-bool aabbOutsideFrustum(const glm::vec3 &min, const glm::vec3 &max,
-                        const std::array<glm::vec4, 6> &planes) {
-    for (const auto &plane : planes) {
-        const glm::vec3 positive{
-            plane.x >= 0.f ? max.x : min.x,
-            plane.y >= 0.f ? max.y : min.y,
-            plane.z >= 0.f ? max.z : min.z,
-        };
-        if (glm::dot(glm::vec3{plane}, positive) + plane.w < 0.f) {
-            return true;
-        }
-    }
-    return false;
-}
-
 } // namespace
 
 struct SceneRenderer::Impl {
     bool initialised{false};
-    sg_shader shader{};
-    sg_pipeline pipeline_no_cull{};
-    sg_pipeline pipeline_back_cull{};
+    struct ScenePipelines {
+        sg_shader shader{};
+        sg_pipeline no_cull{};
+        sg_pipeline back_cull{};
+    };
+    ScenePipelines general, opaque;
     // Overdraw debug pipeline: same shader + vertex layout, but additive
     // blending, depth test/write off, and no cull, so every covered fragment
     // accumulates a count regardless of occlusion. Rebuilt with the others
@@ -146,6 +128,12 @@ struct SceneRenderer::Impl {
     enum class LodRole { Normal, Detail, Proxy };
     enum class Display : uint8_t { Normal, Hidden, Selected };
 
+    struct TubeDraw {
+        TubeLod lod;
+        TubeLodRanges resident;
+        GpuMesh proxy;
+    };
+
     struct DrawGroup {
         ir::render::MeshAssetId mesh;
         ir::render::MaterialId material;
@@ -160,6 +148,9 @@ struct SceneRenderer::Impl {
         std::vector<ir::render::NodeId> nodes;
         std::vector<Display> display;
         bool all_hidden{false};
+        bool any_selected{false};
+        InstanceRanges resident;
+        std::unique_ptr<TubeDraw> tube;
         std::vector<glm::vec3> bounds_min;
         std::vector<glm::vec3> bounds_max;
         std::vector<WireLodBounds> wire_lod;
@@ -196,15 +187,19 @@ struct SceneRenderer::Impl {
     std::vector<ir::render::MeshAssetId> pending_mesh_ids;
     size_t next_pending_mesh{0};
     bool upload_busy{false};
+    bool build_tube_lod{false};
 
     void ensureInit();
     void ensurePipelines(sg_pixel_format color_fmt);
+    void destroyPipelines();
     void destroyGpu();
     void clearShadows();
     bool uploadShadowInstances(const ShadowCut &cut);
     void drawShadow(ShadowMap &map, const std::optional<ShadowKey> &key);
     void uploadInstanceBuffer();
     void uploadBatch();
+    void uploadTubeProxies();
+    std::pair<sg_buffer, sg_buffer> uploadBuffers(const MeshBufferBatch &batch);
     sg_buffer makeBuffer(const sg_buffer_desc &desc);
     void finalizeUpload();
 };
@@ -213,7 +208,8 @@ void SceneRenderer::Impl::ensureInit() {
     if (initialised) {
         return;
     }
-    shader = sg_make_shader(scene_scene_shader_desc(sg_query_backend()));
+    general.shader = sg_make_shader(scene_scene_shader_desc(sg_query_backend()));
+    opaque.shader = sg_make_shader(scene_opaque_shader_desc(sg_query_backend()));
 
     // IBL bindings start as 1×1 placeholder textures so the shader always
     // has something to sample from. The App owns the real bake and calls
@@ -227,25 +223,24 @@ void SceneRenderer::Impl::ensureInit() {
     // format (LDR swapchain default vs. HDR RGBA16F).
 }
 
+void SceneRenderer::Impl::destroyPipelines() {
+    for (auto *pipeline : {&general.no_cull, &general.back_cull, &opaque.no_cull, &opaque.back_cull,
+                           &pipeline_overdraw}) {
+        if (pipeline->id != SG_INVALID_ID) {
+            sg_destroy_pipeline(*pipeline);
+            *pipeline = {};
+        }
+    }
+    current_color_format = SG_PIXELFORMAT_NONE;
+}
+
 void SceneRenderer::Impl::ensurePipelines(sg_pixel_format color_fmt) {
-    if (pipeline_no_cull.id != SG_INVALID_ID && current_color_format == color_fmt) {
+    if (general.no_cull.id != SG_INVALID_ID && current_color_format == color_fmt) {
         return;
     }
-    if (pipeline_no_cull.id != SG_INVALID_ID) {
-        sg_destroy_pipeline(pipeline_no_cull);
-        pipeline_no_cull = sg_pipeline{};
-    }
-    if (pipeline_back_cull.id != SG_INVALID_ID) {
-        sg_destroy_pipeline(pipeline_back_cull);
-        pipeline_back_cull = sg_pipeline{};
-    }
-    if (pipeline_overdraw.id != SG_INVALID_ID) {
-        sg_destroy_pipeline(pipeline_overdraw);
-        pipeline_overdraw = sg_pipeline{};
-    }
+    destroyPipelines();
 
     sg_pipeline_desc pdesc{};
-    pdesc.shader = shader;
     pdesc.layout.buffers[0].stride = static_cast<int>(sizeof(ir::render::Vertex));
     pdesc.layout.buffers[1].stride = static_cast<int>(sizeof(InstanceGpu));
     pdesc.layout.buffers[1].step_func = SG_VERTEXSTEP_PER_INSTANCE;
@@ -300,16 +295,20 @@ void SceneRenderer::Impl::ensurePipelines(sg_pixel_format color_fmt) {
     pdesc.color_count = 1;
     pdesc.colors[0].pixel_format = color_fmt;
 
-    pdesc.cull_mode = SG_CULLMODE_NONE;
-    pipeline_no_cull = sg_make_pipeline(&pdesc);
-    pdesc.cull_mode = SG_CULLMODE_BACK;
-    pipeline_back_cull = sg_make_pipeline(&pdesc);
+    for (auto *variant : {&general, &opaque}) {
+        pdesc.shader = variant->shader;
+        pdesc.cull_mode = SG_CULLMODE_NONE;
+        variant->no_cull = sg_make_pipeline(&pdesc);
+        pdesc.cull_mode = SG_CULLMODE_BACK;
+        variant->back_cull = sg_make_pipeline(&pdesc);
+    }
 
     // Overdraw variant: count every covering fragment regardless of
     // occlusion or facing. Depth test/write off (ALWAYS), no cull, and
     // additive ONE/ONE blend so the FS's constant increment accumulates
     // into the color target. Reuses the shared layout/format above.
     pdesc.cull_mode = SG_CULLMODE_NONE;
+    pdesc.shader = general.shader;
     pdesc.depth.write_enabled = false;
     pdesc.depth.compare = SG_COMPAREFUNC_ALWAYS;
     pdesc.colors[0].blend.enabled = true;
@@ -402,23 +401,13 @@ void SceneRenderer::release() {
     }
     impl_->destroyGpu();
     impl_->shadows.release();
-    if (impl_->pipeline_no_cull.id != SG_INVALID_ID) {
-        sg_destroy_pipeline(impl_->pipeline_no_cull);
-        impl_->pipeline_no_cull = sg_pipeline{};
-    }
-    if (impl_->pipeline_back_cull.id != SG_INVALID_ID) {
-        sg_destroy_pipeline(impl_->pipeline_back_cull);
-        impl_->pipeline_back_cull = sg_pipeline{};
-    }
-    if (impl_->pipeline_overdraw.id != SG_INVALID_ID) {
-        sg_destroy_pipeline(impl_->pipeline_overdraw);
-        impl_->pipeline_overdraw = sg_pipeline{};
-    }
-    impl_->current_color_format = SG_PIXELFORMAT_NONE;
+    impl_->destroyPipelines();
     impl_->ibl.release();
-    if (impl_->shader.id != SG_INVALID_ID) {
-        sg_destroy_shader(impl_->shader);
-        impl_->shader = sg_shader{};
+    for (auto *variant : {&impl_->general, &impl_->opaque}) {
+        if (variant->shader.id != SG_INVALID_ID) {
+            sg_destroy_shader(variant->shader);
+            variant->shader = {};
+        }
     }
     impl_->initialised = false;
 }
@@ -447,20 +436,7 @@ void SceneRenderer::Impl::uploadBatch() {
     }
     if (batch.slices.empty())
         return;
-    sg_buffer_desc vdesc{};
-    vdesc.size = batch.vertices.size() * sizeof(ir::render::Vertex);
-    vdesc.usage.vertex_buffer = true;
-    vdesc.data = {batch.vertices.data(), vdesc.size};
-    vdesc.label = "scene mesh vertex batch";
-    const auto vbuf = makeBuffer(vdesc);
-    mesh_buffers.push_back(vbuf);
-    sg_buffer_desc idesc{};
-    idesc.size = batch.indices.size() * sizeof(uint32_t);
-    idesc.usage.index_buffer = true;
-    idesc.data = {batch.indices.data(), idesc.size};
-    idesc.label = "scene mesh index batch";
-    const auto ibuf = makeBuffer(idesc);
-    mesh_buffers.push_back(ibuf);
+    const auto [vbuf, ibuf] = uploadBuffers(batch);
     for (const auto &slice : batch.slices) {
         const auto &asset = pending_scene->meshAssets.at(slice.mesh);
         GpuMesh gm;
@@ -479,6 +455,73 @@ void SceneRenderer::Impl::uploadBatch() {
             gm.stack_feature_size = asset.stackAverage->featureSize;
         }
         meshes.emplace(slice.mesh, gm);
+    }
+}
+
+std::pair<sg_buffer, sg_buffer> SceneRenderer::Impl::uploadBuffers(const MeshBufferBatch &batch) {
+    sg_buffer_desc vdesc{};
+    vdesc.size = batch.vertices.size() * sizeof(ir::render::Vertex);
+    vdesc.usage.vertex_buffer = true;
+    vdesc.data = {batch.vertices.data(), vdesc.size};
+    vdesc.label = "scene mesh vertex batch";
+    const auto vbuf = makeBuffer(vdesc);
+    mesh_buffers.push_back(vbuf);
+    sg_buffer_desc idesc{};
+    idesc.size = batch.indices.size() * sizeof(uint32_t);
+    idesc.usage.index_buffer = true;
+    idesc.data = {batch.indices.data(), idesc.size};
+    idesc.label = "scene mesh index batch";
+    const auto ibuf = makeBuffer(idesc);
+    mesh_buffers.push_back(ibuf);
+    return {vbuf, ibuf};
+}
+
+void SceneRenderer::Impl::uploadTubeProxies() {
+    MeshBufferBatch batch;
+    std::vector<TubeDraw *> draws;
+    for (auto &g : groups) {
+        if (g.instances.size() < InstanceRanges::minInstances || g.lod_role != LodRole::Normal ||
+            !g.wire_lod.empty()) {
+            continue;
+        }
+        const auto &source = pending_scene->meshAssets.at(g.mesh);
+        const auto mat = pending_scene->materials.find(g.material);
+        const float radius = source.solidTubeRadius;
+        const float half_length = meshes.at(g.mesh).local_max.z;
+        if (!(radius > 0.f && half_length >= 16.f * radius) || source.indices.size() < 96 ||
+            mat == pending_scene->materials.end() || mat->second.alphaMode != "OPAQUE") {
+            continue;
+        }
+
+        // The colour pass can bind this small closed mesh with exactly the
+        // same instance ranges. Shadows and picking always use the source.
+        auto out = tessellation::PrimitiveTessellator{}.tessellate(
+            ir::semantic::TubeShape{0., radius, half_length}, {.maxSegmentsCircle = 4});
+        ir::render::MeshAsset proxy;
+        proxy.id = g.mesh;
+        proxy.vertices = std::move(out.vertices);
+        proxy.indices = std::move(out.indices);
+        if (proxy.indices.empty() || !batch.append(proxy)) {
+            continue;
+        }
+        g.tube = std::make_unique<TubeDraw>();
+        g.tube->lod.build(radius, g.instances, g.bounds_min, g.bounds_max);
+        if (sg_query_features().draw_base_instance) {
+            g.tube->resident.build(radius, g.instances, g.bounds_min, g.bounds_max);
+        }
+        auto &mesh = g.tube->proxy;
+        mesh.vertex_offset = batch.slices.back().vertex_offset;
+        mesh.index_offset = batch.slices.back().index_offset;
+        mesh.index_count = static_cast<uint32_t>(proxy.indices.size());
+        mesh.triangle_count = mesh.index_count / 3;
+        draws.push_back(g.tube.get());
+    }
+    if (!draws.empty()) {
+        const auto [vbuf, ibuf] = uploadBuffers(batch);
+        for (auto *draw : draws) {
+            draw->proxy.vbuf = vbuf;
+            draw->proxy.ibuf = ibuf;
+        }
     }
 }
 
@@ -536,10 +579,10 @@ void SceneRenderer::Impl::finalizeUpload() {
             transformAabb(node.worldTransform, mesh_it->second.local_min, mesh_it->second.local_max,
                           wmin, wmax);
             auto &group = groups[it->second];
+            appendWireLod(group.wire_lod, group.instances.size(), node.wireLod,
+                          node.worldTransform);
             group.instances.push_back(node.worldTransform);
             group.nodes.push_back(node.id);
-            group.wire_lod.push_back(
-                wireHintBounds(wireLodBounds(node.wireLod, node.worldTransform)));
             group.bounds_min.push_back(wmin);
             group.bounds_max.push_back(wmax);
             bmin = glm::min(bmin, wmin);
@@ -556,9 +599,16 @@ void SceneRenderer::Impl::finalizeUpload() {
         addBindings(node, node.meshBindings, detailRole);
         addBindings(node, node.lodProxyBindings, LodRole::Proxy);
     }
+    if (build_tube_lod) {
+        uploadTubeProxies();
+    }
+    const bool base_instance = sg_query_features().draw_base_instance;
     for (auto &group : groups) {
         group.display.resize(group.instances.size(), Display::Normal);
         group.wire_index = buildWireLodIndex(group.wire_lod);
+        if (group.lod_role == LodRole::Normal && group.wire_lod.empty() && base_instance) {
+            group.resident.build(group.bounds_min, group.bounds_max);
+        }
     }
     bounds_min = bmin;
     bounds_max = bmax;
@@ -591,13 +641,14 @@ void SceneRenderer::Impl::finalizeUpload() {
     upload_busy = false;
 }
 
-void SceneRenderer::beginUpload(std::shared_ptr<const ir::render::Scene> scene) {
+void SceneRenderer::beginUpload(std::shared_ptr<const ir::render::Scene> scene, bool tube_lod) {
     static_assert(sizeof(ir::render::Vertex) == 24,
                   "Vertex layout must match shader: 3f position + 3f normal");
     impl_->ensureInit();
     impl_->destroyGpu();
 
     impl_->upload_error.clear();
+    impl_->build_tube_lod = tube_lod;
     impl_->pending_scene = std::move(scene);
     impl_->pending_mesh_ids.clear();
     if (impl_->pending_scene) {
@@ -646,6 +697,7 @@ void SceneRenderer::setNodeDisplay(const std::function<bool(ir::render::NodeId)>
     bool visibility_changed = false;
     for (auto &g : impl_->groups) {
         g.all_hidden = true;
+        g.any_selected = false;
         for (size_t i = 0; i < g.nodes.size(); ++i) {
             const auto id = g.nodes[i];
             const bool hide = hidden && hidden(id);
@@ -658,6 +710,7 @@ void SceneRenderer::setNodeDisplay(const std::function<bool(ir::render::NodeId)>
             }
             g.all_hidden = false;
             g.display[i] = selected && selected(id) ? Display::Selected : Display::Normal;
+            g.any_selected |= g.display[i] == Display::Selected;
         }
     }
     if (visibility_changed) {
@@ -700,7 +753,9 @@ bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
     const float end = glm::radians(cut.end);
     // Casters outside the camera frustum can still shadow visible surfaces.
     // Always use the detailed geometry, never camera-dependent hulls or dither.
-    std::vector<glm::mat4> transforms;
+    // An unchanged group can draw directly from this buffer in the
+    // colour pass. The shadow vertex shader reads only the matrix.
+    std::vector<InstanceGpu> transforms;
     transforms.reserve(instance_buf_capacity / sizeof(InstanceGpu));
     for (auto &g : groups) {
         g.caster_count = 0;
@@ -713,7 +768,7 @@ bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
                 continue;
             }
         }
-        g.caster_offset = static_cast<int>(transforms.size() * sizeof(glm::mat4));
+        g.caster_offset = static_cast<int>(transforms.size() * sizeof(InstanceGpu));
         for (size_t i = 0; i < g.instances.size(); ++i) {
             if (g.display[i] == Display::Hidden) {
                 continue;
@@ -722,7 +777,7 @@ bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
                 aabbFullyInsideAngleCut(g.bounds_min[i], g.bounds_max[i], start, end)) {
                 continue;
             }
-            transforms.push_back(g.instances[i]);
+            transforms.push_back({g.instances[i]});
             ++g.caster_count;
         }
     }
@@ -733,7 +788,7 @@ bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
         sg_destroy_buffer(shadow_instances);
     }
     sg_buffer_desc desc{};
-    desc.data = {transforms.data(), transforms.size() * sizeof(glm::mat4)};
+    desc.data = {transforms.data(), transforms.size() * sizeof(InstanceGpu)};
     desc.usage.vertex_buffer = true;
     desc.label = "shadow_map_instances";
     shadow_instances = sg_make_buffer(desc);
@@ -796,8 +851,8 @@ void SceneRenderer::prepareLighting(const Config &cfg, const RenderQualitySettin
 void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t fb_width,
                            uint32_t fb_height, RenderFlags flags) {
     impl_->last_stats = {};
-    if (impl_->groups.empty() || impl_->pipeline_no_cull.id == SG_INVALID_ID ||
-        impl_->pipeline_back_cull.id == SG_INVALID_ID) {
+    if (impl_->groups.empty() || impl_->general.no_cull.id == SG_INVALID_ID ||
+        impl_->general.back_cull.id == SG_INVALID_ID) {
         return;
     }
     if (fb_width == 0 || fb_height == 0) {
@@ -821,9 +876,13 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
     const auto visibilityStart = stm_now();
     const auto wireEye = camera.eye();
     const bool wirePerspective = camera.projection == ProjectionMode::Perspective;
-    const float wireFocal = std::max(std::abs(proj[0][0]) * fb_width_f,
-                                     std::abs(proj[1][1]) * static_cast<float>(fb_height));
+    const float focal_pixels = focalLengthPixels(proj, fb_width_f, static_cast<float>(fb_height));
+    // Wire helpers take a radius and compute a diameter in pixels.
+    const float wireFocal = 2.f * focal_pixels;
+    const bool resident_available = impl_->caster_cut.has_value() && !flags.angle_cut;
+    bool any_resident = false;
     for (auto &g : impl_->groups) {
+        g.resident.runs.clear();
         g.visible_byte_offset = impl_->visible_instances.size() * sizeof(InstanceGpu);
         if (g.all_hidden) {
             g.visible_count = 0;
@@ -845,8 +904,18 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
             continue;
         }
 
+        // The shadow pass preserves placement order. Equal counts guarantee
+        // that no hidden or cut placements were removed from its buffer.
+        // Selected placements need per-frame flags in the transient buffer.
+        if (resident_available && !g.any_selected &&
+            static_cast<size_t>(g.caster_count) == g.instances.size() &&
+            g.resident.collect(g.bounds_min, g.bounds_max, planes)) {
+            g.visible_count = g.resident.count;
+            any_resident |= g.visible_count != 0;
+            continue;
+        }
         const size_t start_count = impl_->visible_instances.size();
-        auto appendInstance = [&](size_t i, float distanceFade = 0.f) {
+        auto appendInstance = [&](size_t i, const WireLodBounds &wire, float distanceFade = 0.f) {
             if (g.display[i] == Impl::Display::Hidden ||
                 aabbOutsideFrustum(g.bounds_min[i], g.bounds_max[i], planes)) {
                 return;
@@ -855,12 +924,13 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
                 aabbFullyInsideAngleCut(g.bounds_min[i], g.bounds_max[i], cut_start, cut_end)) {
                 return;
             }
-            const float wireFade = std::max(
-                distanceFade,
-                wireLodFade(g.wire_lod[i], view, proj, fb_width_f, static_cast<float>(fb_height),
-                            camera.projection == ProjectionMode::Perspective, camera.near_plane));
-            if (wireFade >= 1.f)
+            const float wireFade =
+                std::max(distanceFade,
+                         wireLodFade(wire, view, proj, fb_width_f, static_cast<float>(fb_height),
+                                     wirePerspective, camera.near_plane));
+            if (wireFade >= 1.f) {
                 return;
+            }
             float fade = 0.f;
             if (is_detail || is_proxy) {
                 if (flags.lod_hull_force) {
@@ -882,7 +952,7 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
             // The stable hint subset remains legible as a schematic half-pixel
             // wire. Change only radial columns, preserving endpoints/length.
             const float hintScale =
-                wireHintScale(g.wire_lod[i], view, wireFocal, wirePerspective, camera.near_plane);
+                wireHintScale(wire, view, wireFocal, wirePerspective, camera.near_plane);
             transform[0] *= hintScale;
             transform[1] *= hintScale;
             const float selected =
@@ -890,7 +960,12 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
             impl_->visible_instances.push_back(
                 InstanceGpu{transform, glm::vec4{fade, wireFade, selected, 0.f}});
         };
-        if (g.wire_index.blocks.empty()) {
+        if (g.wire_lod.empty()) {
+            const WireLodBounds noWire{};
+            for (size_t i = 0; i < g.instances.size(); ++i) {
+                appendInstance(i, noWire);
+            }
+        } else if (g.wire_index.blocks.empty()) {
             for (size_t i = 0; i < g.instances.size(); ++i) {
                 const auto &wire = g.wire_lod[i];
                 const float fade =
@@ -900,7 +975,7 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
                         : 0;
                 if (fade >= 1)
                     continue;
-                appendInstance(i, fade);
+                appendInstance(i, wire, fade);
             }
         } else {
             for (const auto &block : g.wire_index.blocks) {
@@ -926,21 +1001,22 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
                                                wire.maxDistance, wire.policy);
                     if (fade >= 1)
                         continue;
-                    appendInstance(i, fade);
+                    appendInstance(i, wire, fade);
                 }
             }
         }
         g.visible_count = static_cast<uint32_t>(impl_->visible_instances.size() - start_count);
     }
     impl_->last_stats.visibility_ms = stm_ms(stm_since(visibilityStart));
-    if (impl_->visible_instances.empty()) {
+    if (!impl_->visible_instances.empty()) {
+        const size_t visible_bytes = impl_->visible_instances.size() * sizeof(InstanceGpu);
+        sg_write_buffer_desc write{};
+        write.src.data = {impl_->visible_instances.data(), visible_bytes};
+        write.dst.buffer = impl_->instance_buf;
+        sg_write_buffer_transient(write);
+    } else if (!any_resident) {
         return;
     }
-    const size_t visible_bytes = impl_->visible_instances.size() * sizeof(InstanceGpu);
-    sg_write_buffer_desc write{};
-    write.src.data = {impl_->visible_instances.data(), visible_bytes};
-    write.dst.buffer = impl_->instance_buf;
-    sg_write_buffer_transient(write);
 
     scene_vs_params_t vs_params{};
     const auto &shadows = impl_->shadows;
@@ -997,6 +1073,15 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
         if (mesh_it == impl_->meshes.end()) {
             continue;
         }
+        const bool simplify = flags.motion_tube_lod && !flags.angle_cut && !flags.overdraw &&
+                              !g.any_selected && !flags.wireframe;
+        const bool resident = !g.resident.runs.empty();
+        if (g.tube) {
+            g.tube->lod.update(simplify && !resident, view, focal_pixels, wirePerspective,
+                               camera.near_plane);
+            g.tube->resident.update(simplify && resident, view, focal_pixels, wirePerspective,
+                                    camera.near_plane);
+        }
         const auto &mesh = mesh_it->second;
         const auto inst_count = static_cast<int>(g.visible_count);
         if (inst_count == 0) {
@@ -1029,7 +1114,13 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
             } else if (flags.cull == CullOverride::ForceNoCull) {
                 use_back_cull = false;
             }
-            pipeline = use_back_cull ? impl_->pipeline_back_cull : impl_->pipeline_no_cull;
+            // A runtime branch around discard can still prevent hardware hidden
+            // surface removal. Baked cuts have real faces and need no clipping.
+            const bool discard = (flags.angle_cut && flags.shader_angle_cut) ||
+                                 gmat.alpha_params.x > 0.5f || !g.wire_lod.empty() ||
+                                 g.lod_role != Impl::LodRole::Normal;
+            const auto &variant = discard ? impl_->general : impl_->opaque;
+            pipeline = use_back_cull ? variant.back_cull : variant.no_cull;
         }
         if (pipeline.id != current_pipeline.id) {
             sg_apply_pipeline(pipeline);
@@ -1088,12 +1179,9 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
         sg_apply_uniforms(UB_scene_fs_params, SG_RANGE(fs_params));
 
         sg_bindings bind{};
-        bind.vertex_buffers[0] = mesh.vbuf;
-        bind.vertex_buffer_offsets[0] = mesh.vertex_offset;
-        bind.vertex_buffers[1] = impl_->instance_buf;
-        bind.vertex_buffer_offsets[1] = static_cast<int>(g.visible_byte_offset);
-        bind.index_buffer = mesh.ibuf;
-        bind.index_buffer_offset = mesh.index_offset;
+        bind.vertex_buffers[1] = resident ? impl_->shadow_instances : impl_->instance_buf;
+        bind.vertex_buffer_offsets[1] =
+            resident ? g.caster_offset : static_cast<int>(g.visible_byte_offset);
         bind.views[VIEW_scene_tex_irradiance] = impl_->ibl.irradiance_view;
         bind.views[VIEW_scene_tex_prefilter] = impl_->ibl.prefilter_view;
         bind.views[VIEW_scene_tex_brdf_lut] = impl_->ibl.brdf_lut_view;
@@ -1102,13 +1190,33 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
         bind.views[VIEW_scene_tex_studio_shadow] = shadows.view(shadows.studio);
         bind.views[VIEW_scene_tex_wedge_shadow] = shadows.view(shadows.wedge);
         bind.samplers[SMP_scene_smp_shadow] = shadows.sampler();
-        sg_apply_bindings(&bind);
-
-        sg_draw(0, static_cast<int>(mesh.index_count), inst_count);
-
-        ++impl_->last_stats.draw_calls;
+        const GpuMesh *bound = nullptr;
+        const auto draw = [&](int first, int count, bool coarse) {
+            const auto &geometry = coarse ? g.tube->proxy : mesh;
+            if (bound != &geometry) {
+                bind.vertex_buffers[0] = geometry.vbuf;
+                bind.vertex_buffer_offsets[0] = geometry.vertex_offset;
+                bind.index_buffer = geometry.ibuf;
+                bind.index_buffer_offset = geometry.index_offset;
+                sg_apply_bindings(&bind);
+                bound = &geometry;
+            }
+            sg_draw_ex(0, static_cast<int>(geometry.index_count), count, 0, first);
+            ++impl_->last_stats.draw_calls;
+            impl_->last_stats.triangles += geometry.triangle_count * static_cast<uint64_t>(count);
+        };
+        if (resident) {
+            for (const auto &run : g.resident.runs) {
+                if (simplify && g.tube) {
+                    g.tube->resident.visit(run.first, run.count, draw);
+                } else {
+                    draw(run.first, run.count, false);
+                }
+            }
+        } else {
+            draw(0, inst_count, g.tube && g.tube->lod.coarse);
+        }
         impl_->last_stats.instances += static_cast<uint32_t>(inst_count);
-        impl_->last_stats.triangles += mesh.triangle_count * static_cast<uint64_t>(inst_count);
     }
 }
 
