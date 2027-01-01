@@ -63,7 +63,7 @@ layout(binding=0) uniform composite_params {
     // y = tonemap mode (-1.0 = passthrough, 0.0 = ACES, 1.0 = Reinhard,
     //                   2.0 = AgX or Studio). The CPU packs -1 when the user
     //                   has tonemap disabled.
-    // zw reserved (bloom / dither parameters land here in later steps).
+    // z = scene_color already contains display colors, including overlays.
     vec4 tonemap_params;
     // x = enable_ao (0.0 or 1.0). When 0 the AO map binding is a 1×1 white
     //     dummy provided by AoPass and the multiply collapses to identity
@@ -248,6 +248,9 @@ vec3 studioDisplay(vec3 c) {
 // backdrop is independent of the lighting and stays fixed as the rig turns.
 vec3 sampleScene(vec2 uv) {
     // FXAA also samples inside a dynamic loop, so always use explicit LOD.
+    if (tonemap_params.z > 0.5) {
+        return textureLod(sampler2D(scene_color, smp_color), uv, 0.0).rgb;
+    }
     float d = textureLod(sampler2D(scene_depth, smp_depth), uv, 0.0).r;
     bool is_bg = isBackground(d);
     bool studio = look_params.z > 0.5;

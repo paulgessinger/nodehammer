@@ -15,6 +15,10 @@ detector cut** to apply the same cut to event objects, sensor outlines and
 picking. Native `open`, `shot` and `bench` accept `--event-follow-cut` for
 this behavior. `--event-full-azimuth` explicitly selects the default.
 
+Detector exposure, contrast, saturation, tone mapping and ambient occlusion
+leave event colors and sensor outlines unchanged. Transparent overlays and
+antialiased edges still blend with the detector or sky behind them.
+
 ## Play a collision
 
 Choose **Play collision** in **Events** to animate the current event. Rotate

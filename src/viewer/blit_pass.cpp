@@ -1,6 +1,5 @@
 #include "blit_pass.hpp"
 
-#include "ao_render_target.hpp"
 #include "backend_caps.hpp"
 #include "scene_render_target.hpp"
 
@@ -68,8 +67,6 @@ void BlitPass::release() {
     if (!initialized_) {
         return;
     }
-    sg_destroy_pipeline(ao_pipeline_);
-    ao_pipeline_ = {};
     if (xray_pipeline_.id != SG_INVALID_ID) {
         sg_destroy_pipeline(xray_pipeline_);
         xray_pipeline_ = {};
@@ -102,44 +99,12 @@ void BlitPass::draw(sg_view src_view) {
         return;
     }
 
-    blit(pipeline_, src_view, sampler_, false, false);
-}
-
-bool BlitPass::applyAo(const SceneRenderTarget &scene, const AoRenderTarget &ao, bool studio) {
-    if (!ao_pipeline_.id || ao_format_ != scene.color_format) {
-        sg_pipeline_desc desc{};
-        desc.shader = shader_;
-        desc.layout.attrs[ATTR_blit_blit_a_pos].format = SG_VERTEXFORMAT_FLOAT2;
-        desc.depth.pixel_format = scene.depth_format;
-        desc.depth.compare = SG_COMPAREFUNC_ALWAYS;
-        desc.depth.write_enabled = false;
-        desc.sample_count = 1;
-        auto &color = desc.colors[0];
-        color.pixel_format = scene.color_format;
-        color.write_mask = SG_COLORMASK_RGB;
-        color.blend.enabled = true;
-        color.blend.src_factor_rgb = SG_BLENDFACTOR_ZERO;
-        color.blend.dst_factor_rgb = SG_BLENDFACTOR_SRC_COLOR;
-        desc.label = "detector_ao_blit";
-        sg_destroy_pipeline(ao_pipeline_);
-        ao_pipeline_ = sg_make_pipeline(&desc);
-        ao_format_ = scene.color_format;
-    }
-    if (sg_query_pipeline_state(ao_pipeline_) != SG_RESOURCESTATE_VALID) {
-        return false;
-    }
-    blit(ao_pipeline_, ao.color_texture_view, ao.sampler, true, studio);
-    return true;
-}
-
-void BlitPass::blit(sg_pipeline pipeline, sg_view src_view, sg_sampler sampler, bool ao,
-                    bool studio) {
-    sg_apply_pipeline(pipeline);
+    sg_apply_pipeline(pipeline_);
 
     sg_bindings bind{};
     bind.vertex_buffers[0] = vbuf_;
     bind.views[VIEW_blit_src] = src_view;
-    bind.samplers[SMP_blit_smp] = sampler;
+    bind.samplers[SMP_blit_smp] = sampler_;
     sg_apply_bindings(&bind);
 
     blit_blit_params_t params{};
@@ -147,8 +112,6 @@ void BlitPass::blit(sg_pipeline pipeline, sg_view src_view, sg_sampler sampler, 
     // an offscreen texture, sampled into the swapchain exactly like the composite
     // samples the offscreen scene target.
     params.params[0] = sg_query_features().origin_top_left ? 1.0f : 0.0f;
-    params.params[1] = ao ? 1.f : 0.f;
-    params.params[2] = studio ? 0.14f : 0.f;
     sg_range u{&params, sizeof(params)};
     sg_apply_uniforms(UB_blit_blit_params, &u);
 
@@ -170,7 +133,7 @@ void BlitPass::drawXray(const SceneRenderTarget &src) {
         desc.layout.buffers[0].stride = sizeof(float) * 2;
         desc.layout.attrs[ATTR_blit_xray_a_pos].format = SG_VERTEXFORMAT_FLOAT2;
         // Strict complement of the ordinary depth test. Preserve the detector
-        // depth for subsequent visible geometry and sky classification.
+        // depth for subsequent visible geometry.
         desc.depth.write_enabled = false;
         desc.depth.compare = useReversedZ() ? SG_COMPAREFUNC_LESS : SG_COMPAREFUNC_GREATER;
         desc.colors[0].pixel_format = src.color_format;
