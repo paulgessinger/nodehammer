@@ -22,7 +22,7 @@ runs:
         echo "building $v"
 
     # manylinux sees the runner through /host. Keep the macOS wheel's
-    # profile and 13.3 deployment target separate from the native build.
+    # Conan profile and dependency graph separate from the native build.
     - name: Set wheel cache paths
       shell: bash
       run: |

@@ -1,5 +1,6 @@
 """Check the built app as Finder sees it, without opening a window."""
 
+import argparse
 import os
 import plistlib
 import subprocess
@@ -7,7 +8,40 @@ import sys
 from pathlib import Path
 
 
-def check(app: Path, version: str) -> None:
+def check_macho(executable: Path, arch: str, minimum_os: str) -> None:
+    actual = subprocess.check_output(["lipo", "-archs", executable], text=True).strip()
+    if actual != arch:
+        sys.exit(f"Expected architecture {arch}, got {actual}")
+
+    # Verbose load commands name the platform and expose LC_RPATH as well as
+    # the linked libraries. An absolute build-machine runpath can survive even
+    # when all library names look portable.
+    commands = subprocess.check_output(["otool", "-lv", executable], text=True)
+    fields = {"platform": [], "minos": [], "path": [], "name": []}
+    for line in commands.splitlines():
+        key, _, value = line.strip().partition(" ")
+        if key in fields:
+            fields[key].append(value.rsplit(" (offset ", 1)[0])
+
+    runpath = "@executable_path/../Frameworks"
+    for key, value in (("platform", "MACOS"), ("minos", minimum_os), ("path", runpath)):
+        if fields[key] != [value]:
+            sys.exit(f"Mach-O {key}: expected {value!r}, got {fields[key]!r}")
+
+    frameworks = executable.parent.parent.resolve() / "Frameworks"
+    if not fields["name"]:
+        sys.exit("No Mach-O dependencies found")
+    for name in fields["name"]:
+        if name.startswith(("/System/Library/", "/usr/lib/")) and ".." not in Path(name).parts:
+            continue
+        if name.startswith("@rpath/"):
+            library = (frameworks / name.removeprefix("@rpath/")).resolve()
+            if library.is_relative_to(frameworks) and library.is_file():
+                continue
+        sys.exit(f"External or missing Mach-O dependency: {name}")
+
+
+def check(app: Path, version: str, arch=None, minimum_os=None) -> None:
     contents = app / "Contents"
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     expected = {
@@ -17,6 +51,8 @@ def check(app: Path, version: str) -> None:
         "CFBundleShortVersionString": version,
         "CFBundleIconName": "nodehammer",
     }
+    if minimum_os is not None:
+        expected["LSMinimumSystemVersion"] = minimum_os
     for key, value in expected.items():
         if info.get(key) != value:
             sys.exit(f"{key}: expected {value!r}, got {info.get(key)!r}")
@@ -24,6 +60,8 @@ def check(app: Path, version: str) -> None:
     executable = contents / "MacOS" / info["CFBundleExecutable"]
     if not executable.is_file() or not os.access(executable, os.X_OK):
         sys.exit(f"Missing or non-executable app binary: {executable}")
+    if arch is not None and minimum_os is not None:
+        check_macho(executable, arch, minimum_os)
     if info["CFBundleIconFile"] not in ("nodehammer", "nodehammer.icns"):
         sys.exit(f"Unexpected fallback app icon: {info['CFBundleIconFile']}")
     for resource in ("Assets.car", "nodehammer.icns"):
@@ -52,4 +90,12 @@ def check(app: Path, version: str) -> None:
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]), sys.argv[2])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("--arch")
+    parser.add_argument("--minimum-os")
+    args = parser.parse_args()
+    if bool(args.arch) != bool(args.minimum_os):
+        parser.error("candidate checks require both --arch and --minimum-os")
+    check(args.app, args.version, args.arch, args.minimum_os)

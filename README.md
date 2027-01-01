@@ -290,6 +290,12 @@ On macOS with Xcode 26 or newer, run `just app` after `just deps` to build
 in Finder or run `open build/app/Nodehammer.app`. This development build
 is signed ad hoc and has no automatic updates.
 
+For an Apple silicon app with the web runtime included, activate Emscripten
+and run [`just app-candidate`](docs/desktop-app.md#2-build-a-movable-app-locally-and-in-ci).
+The ZIP and its build manifest go to `build/app-candidate/`. CI packages
+the same files as `macos-app-candidate-arm64`. These builds still need
+Developer ID signing and notarization before distribution.
+
 To build the native executable with a co-shipped WASM runtime for `viewer serve`
 and `project publish`, activate Emscripten and build the bundle:
 

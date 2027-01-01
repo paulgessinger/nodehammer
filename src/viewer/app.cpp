@@ -4217,8 +4217,12 @@ void App::Impl::publishPackage() try {
     // copying a large run and writing the site use an independent worker.
     const auto recording =
         draft.source == ui::PublishSource::File ? path(draft.recording) : std::filesystem::path{};
+    web::LadderInputs runtime{.explicitDir = path(draft.runtime)};
+    if (cfg.desktop_app) {
+        runtime.embedderDir = platform::bundledWebRuntime();
+    }
     publish_job.start([bytes = std::move(bytes), target = path(draft.destination), recording,
-                       options, lock = draft.lock, runtime = path(draft.runtime)] {
+                       options, lock = draft.lock, runtime = std::move(runtime)] {
         publishNative(bytes, target, recording, options, lock, runtime);
     });
 #endif

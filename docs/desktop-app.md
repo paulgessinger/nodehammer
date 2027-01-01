@@ -1,7 +1,12 @@
 # Nodehammer desktop app and release plan
 
-**Stage 1 is available locally.** With the [native build prerequisites](../README.md#building)
-and Xcode 26 or later selected for `xcrun`, run these commands from the repository root.
+**Stages 1 and 2 are implemented.** Use `just app` for development or
+[`just app-candidate`](#2-build-a-movable-app-locally-and-in-ci) for a
+self-contained Release build. Both use an ad hoc signature, a placeholder
+build number of 1 and no updater. Stages 3 and 4 cover Sparkle and distribution.
+
+For development, install the [native build prerequisites](../README.md#building),
+select Xcode 26 or later for `xcrun` and run these commands from the repository root.
 
 ```sh
 just deps  # once per fresh checkout or dependency change
@@ -16,10 +21,9 @@ Opening a document at launch leaves an existing recovery session alone.
 If that session is occupied, save new loose files as a project before quitting.
 Interactive [PNG export](png-export.md) asks for a destination.
 
-The local build has an ad hoc signature, a placeholder build number of 1
-and no updater. Its minimum macOS version defaults to the selected SDK
-when no deployment target is set. It omits the web runtime, so Publish
-may ask for a runtime directory. Stages 2–4 cover distribution.
+The development build defaults to the selected SDK's macOS version when no
+deployment target is set. It omits the web runtime, so Publish may ask for
+a runtime directory.
 
 ## Distribution goal
 
@@ -32,13 +36,13 @@ number. CI prepares project drafts. A maintainer's Mac handles signing,
 notarization and final publication for both kinds of Mac build.
 
 Start with Apple silicon, matching the current macOS archive. Keep the CLI,
-SDK, wheels and web viewer available as they are today. Only `just app`
-is implemented in the [Justfile](../Justfile) today.
+SDK, wheels and web viewer available as they are today. The first two commands
+are in the [Justfile](../Justfile). The remaining commands are planned.
 
 | Command | Result | Where it runs |
 | --- | --- | --- |
 | `just app` | Runnable `build/app/Nodehammer.app` with an ad hoc signature and updates disabled | Local Mac |
-| `just app-candidate` | Tested Release bundle with Sparkle, web assets and a build manifest, archived for transfer | Local Mac or CI |
+| `just app-candidate` | Tested Release bundle, bundled web runtime and build manifest | Local Mac, same packaging script in CI |
 | `just notarize-app <candidate>` | Numbered, verified and stapled DMG, with no GitHub writes | Maintainer's Mac |
 | `just publish-macos v0.4.0` | Finish the project draft prepared by CI, including the DMG | Maintainer's Mac |
 | `just publish-macos main` | Ship a numbered Mac-only update from a successful main build | Maintainer's Mac |
@@ -80,56 +84,59 @@ that no extra file appears.
 
 ## 2. Build a movable app locally and in CI
 
-Use CMake/Ninja and the existing Conan recipes. Put macOS-specific resources
-and packaging code under `packaging/macos/`. Keep the bundle name and
-identifier stable across updates. The identifier is
-`com.paulgessinger.nodehammer`.
+For a local candidate, use an Apple silicon Mac with the development
+prerequisites, a checkout with project tags, Python 3.11+ and the
+[Emscripten SDK](../profiles/emscripten). Activate the SDK in Bash.
 
-```text
-Nodehammer.app/Contents/
-  Info.plist
-  MacOS/Nodehammer
-  Frameworks/Sparkle.framework/
-  Resources/Assets.car
-  Resources/nodehammer.icns
-  Resources/web/
-  Resources/licenses/
+```sh
+source ~/emsdk/emsdk_env.sh
+just app-candidate
 ```
 
-- Keep the [Icon Composer source](../branding/nodehammer.icon/icon.json)
-  compiled by `xcrun actool` in stage 1. Its two resources and the plist's
-  `CFBundleIconFile` and `CFBundleIconName` share the same icon name.
-  Include the project license,
-  [third-party notices](../cmake/ThirdPartyLicenses.cmake) and Sparkle's license.
-- Start by testing [the wheel's macOS 13.3 target](../pyproject.toml). Set
-  Conan `os.version`, `CMAKE_OSX_DEPLOYMENT_TARGET`, `actool`, the plist and
-  the update feed from one value. Verify the actual Mach-O minimum and run
-  on the oldest supported OS before advertising it.
-- Leave ROOT, DD4hep, Geant4 and GeoModel out of the first release app.
-  Disable `INSTALL_RPATH_USE_LINK_PATH` on the app, set its runpath to
-  `@executable_path/../Frameworks` and inspect staged load commands for
-  dependencies outside the app and the system. Test after moving the app.
-- [Publish](../src/viewer/publication.cpp) needs the matching web runtime.
-  Copy the complete `WebRuntime` install from a local `just wasm-release` or
-  the same CI run's `nodehammer-wasm32`. Pass the resource directory via
-  [`embedderDir`](../src/web/runtime_locator.cpp) so explicit overrides still
-  work. Check the runtime stamp, schema, version and files. A quick local
-  `just app` can omit the runtime and retain the existing runtime picker.
+This runs `just wasm-release`, builds and tests the native Release
+configuration, then runs [the packaging script](../scripts/package_macos_app.py).
+It writes two files to `build/app-candidate/`.
 
-Extend the [macOS job](../.github/workflows/ci.yml) to run the same staging
-and validation scripts. [Archive the app with `ditto`](https://sparkle-project.org/documentation/publishing/)
-to preserve framework symlinks and permissions. Record commit, tag if
-present, version, architecture, deployment target and archive digest
-alongside it. Upload as
-`macos-app-candidate-arm64`, outside the current `nodehammer-*` release glob.
-Keep it separate from the CLI/SDK archive that `web-runtime-merge` rewrites.
-No Developer ID, Apple API or Sparkle private key is needed for this job.
+- `Nodehammer.app.zip` contains a single `Nodehammer.app` with the icon,
+  embedded web viewer, project license and [dependency notices](../cmake/ThirdPartyLicenses.cmake).
+- `manifest.json` records the source commit, tag when present, tracked edits,
+  full and short versions, web schema, architecture, minimum OS and ZIP SHA-256.
+  Use a clean checkout for a candidate intended for signing.
+
+The [macOS CI job](../.github/workflows/ci.yml) builds the app in the same
+native configuration as the CLI. The job downloads `nodehammer-wasm32`
+from the same run and passes its installed runtime to the packaging script.
+The two output files travel together in the `macos-app-candidate-arm64`
+Actions artifact. Its name keeps it out of the `nodehammer-*` release glob
+and the CLI/SDK archive merge. This job needs no Apple or Sparkle credentials.
+
+### What the candidate checks
+
+- [The deployment target](../packaging/macos/deployment-target.txt) is 13.3,
+  matching [the wheel](../pyproject.toml). The [native build](../ci/build.sh)
+  passes it to Conan and CMake. The icon compiler and plist inherit it.
+  This is a build target. Test the oldest supported OS on a real installation
+  before announcing compatibility.
+- The version and schema in `Contents/Resources/web/nh_runtime.json` must
+  match the native app's plist. The script rejects incomplete or empty
+  resources, links and extra files such as an existing publication manifest.
+- The script signs the assembled app ad hoc, archives it with `ditto` and
+  unpacks it into a fresh directory. The [bundle check](../tests/viewer/check_macos_bundle.py)
+  verifies the signature, icon, document types, arm64 architecture, OS minimum,
+  dynamic libraries and framework search path. The app identifier is
+  `com.paulgessinger.nodehammer`. ROOT, DD4hep, Geant4 and GeoModel stay off.
+
+To test offline use, unpack the ZIP outside the checkout and open a project.
+Choose **Save and share > Publish package…**, select an empty output folder
+and leave **Web runtime folder** on automatic. [Publish](../src/viewer/publication.cpp)
+uses the runtime in the app. A selected folder or `NODEHAMMER_WEB_ASSETS`
+takes precedence via the [runtime locator](../src/web/runtime_locator.cpp).
 
 ## 3. Add Sparkle to the app
 
 Follow MFlow's `Mac/UpdateCheck.swift` and `Mac/Info.plist`. Pin a Sparkle 2
-binary distribution by version and checksum. Embed its framework in the
-app and use the matching signing tools locally. Keep one
+binary distribution by version and checksum. Embed its framework under
+`Contents/Frameworks`, include its license and use the matching signing tools locally. Keep one
 [`SPUStandardUpdaterController`](https://sparkle-project.org/documentation/)
 on the main thread. Add **Check for Updates…** to the existing app menu and
 offer daily checks. Enable production updates only during local release

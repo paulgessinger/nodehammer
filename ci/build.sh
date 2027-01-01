@@ -30,6 +30,12 @@ case "$kind" in
     # Here rather than per-leg in the workflow: `kind` already excludes the one
     # case it cannot apply to (Emscripten, where it is a hard CMake error).
     configure_extra=(-DNODEHAMMER_BUILD_SHARED=ON)
+    if [[ "$OSTYPE" == darwin* ]]; then
+      # The CLI, app and their static dependencies share one Release build.
+      minimum_os=$(<packaging/macos/deployment-target.txt)
+      conan_args+=(-s:h "os.version=$minimum_os")
+      configure_extra+=("-DCMAKE_OSX_DEPLOYMENT_TARGET=$minimum_os")
+    fi
     ;;
   wasm)
     conan_args=(

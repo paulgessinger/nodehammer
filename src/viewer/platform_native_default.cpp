@@ -20,6 +20,8 @@ struct Platform::Impl {
     std::vector<PlatformGestureEvent> gesture_events;
 };
 
+std::filesystem::path bundledWebRuntime() { return {}; }
+
 Platform::Platform(App &app) : impl_(std::make_unique<Impl>(app)) {}
 Platform::~Platform() = default;
 

@@ -43,6 +43,16 @@ app:
     cmake --install build/RelWithDebInfo --component Desktop --prefix "{{justfile_directory()}}/build/app"
     codesign --verify --strict build/app/Nodehammer.app
 
+# Build the same transferable Release app as CI. Activate emsdk first.
+[macos]
+app-candidate: wasm-release
+    ci/build.sh test wasm
+    ci/build.sh conan-install native -o viewer=True -s:h build_type=Release
+    ci/build.sh configure native --fresh -DNODEHAMMER_WITH_VIEWER=ON -DNODEHAMMER_BUILD_APP=ON
+    ci/build.sh build native
+    ci/build.sh test native -j14
+    python3 scripts/package_macos_app.py
+
 test:
     ctest --preset conan-relwithdebinfo --output-on-failure -j14
 

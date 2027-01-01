@@ -6,6 +6,16 @@ add_executable(nodehammer_app MACOSX_BUNDLE
 target_link_libraries(nodehammer_app PRIVATE nodehammer_viewer)
 nh_set_compiler_options(nodehammer_app)
 
+# Keep the source identity and web contract with the binary when it moves.
+# A development build from a source archive has no Git information.
+set(NH_APP_REVISION "")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+    execute_process(COMMAND git rev-parse HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE NH_APP_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY)
+endif()
+
 # When no deployment target is set, Apple Clang defaults to the selected SDK.
 set(NH_APP_MINIMUM_OS "${CMAKE_OSX_DEPLOYMENT_TARGET}")
 if(NOT NH_APP_MINIMUM_OS)

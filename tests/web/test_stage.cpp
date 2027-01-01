@@ -418,17 +418,19 @@ TEST_CASE("native and browser publishing agree on recording selection and archiv
                                    "legacy.NHPROJ"});
     const auto archive = project.serialize();
     const auto out = target.path() / "site";
-    CHECK_THROWS_WITH(viewer::publishNative(archive, out, path, selection, true, source.path()),
-                      Catch::Matchers::ContainsSubstring("Web runtime folder"));
+    const web::LadderInputs assets{.explicitDir = runtime.path()};
+    CHECK_THROWS_WITH(
+        viewer::publishNative(archive, out, path, selection, true,
+                              {.explicitDir = source.path(), .embedderDir = runtime.path()}),
+        Catch::Matchers::ContainsSubstring("Web runtime folder"));
     const auto eventsOnly = target.path() / "events-only";
-    viewer::publishNative({}, eventsOnly, path, selection, true, runtime.path());
+    viewer::publishNative({}, eventsOnly, path, selection, true, assets);
     const auto noProject = nlohmann::json::parse(readAll(eventsOnly / "nh_manifest.json"));
     CHECK_FALSE(noProject.contains("archive"));
     CHECK(noProject.at("events").at("source") == name);
-    CHECK_THROWS(
-        viewer::publishNative(archive, out, path, {.event_index = 4}, false, runtime.path()));
+    CHECK_THROWS(viewer::publishNative(archive, out, path, {.event_index = 4}, false, assets));
     CHECK(fs::is_empty(out));
-    viewer::publishNative(archive, out, path, selection, false, runtime.path());
+    viewer::publishNative(archive, out, path, selection, false, assets);
     const auto manifest = readAll(out / "nh_manifest.json");
     const auto site = nlohmann::json::parse(manifest);
     const auto archiveName = site.at("archive").get<std::string>();
@@ -443,7 +445,7 @@ TEST_CASE("native and browser publishing agree on recording selection and archiv
     CHECK_FALSE(fs::exists(out / "private.nhe"));
     CHECK(readAll(out / archiveName) ==
           std::string(reinterpret_cast<const char *>(archive.data()), archive.size()));
-    CHECK_THROWS(viewer::publishNative(archive, out, {}, {}, true, runtime.path()));
+    CHECK_THROWS(viewer::publishNative(archive, out, {}, {}, true, assets));
     CHECK(readAll(out / "nh_manifest.json") == manifest);
 }
 

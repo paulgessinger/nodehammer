@@ -194,6 +194,9 @@ jobs:
           conan profile detect --force
           cp ~/.conan2/profiles/default ./.conan-profile-snapshot
           conan --version >> ./.conan-profile-snapshot
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            cat packaging/macos/deployment-target.txt >> ./.conan-profile-snapshot
+          fi
 
       # Use exact configuration keys to avoid accumulating obsolete packages.
       # Bump the cache epoch (v3) if dependency/toolchain changes outside these inputs.
@@ -381,6 +384,34 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ startsWith(github.ref, 'refs/tags/') && 90 || 7 }}
 
+      # The macOS job already follows the web build via web-wheel. Keep this
+      # separate from the CLI/SDK archive rewritten by web-runtime-merge.
+      - name: Download the same run's web runtime for Nodehammer.app
+        if: runner.os == 'macOS'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nodehammer-wasm32
+          path: wasm-artifact
+
+      - name: Assemble and verify the macOS app candidate
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p wasm-runtime
+          tar xzf wasm-artifact/nodehammer-wasm32.tar.gz -C wasm-runtime
+          "$NH_PYTHON" scripts/package_macos_app.py --web-runtime wasm-runtime/share/nodehammer/web
+
+      - name: Upload the macOS app candidate
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-app-candidate-arm64
+          path: |
+            build/app-candidate/Nodehammer.app.zip
+            build/app-candidate/manifest.json
+          if-no-files-found: error
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/') && 90 || 7 }}
+
       # Keep a single macOS runner through the installed-wheel tests. Native
       # and abi3 builds share ccache, but use different build and Conan trees.
       - name: Build and test macOS wheel
@@ -413,7 +444,7 @@ jobs:
           - os: macos-26
             kind: native
             artifact-name: nodehammer-macos-aarch64
-            cmake-extra: ''
+            cmake-extra: -DNODEHAMMER_BUILD_APP=ON
             python-tests: true
     steps: *build-steps
 

@@ -49,6 +49,9 @@ std::unique_ptr<ProjectFs> makeEmptyBag();
 /// App-owned location reserved for a native interactive loose-file project.
 std::filesystem::path nativeRecoverySlot();
 
+/// The runtime shipped inside a desktop app, when the platform bundles one.
+std::filesystem::path bundledWebRuntime();
+
 /// Open a single batch from the system, native file picker or a window drop.
 void openNativeFiles(App &app, std::span<std::filesystem::path> files);
 #endif

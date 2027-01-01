@@ -54,6 +54,14 @@ ${_nh_rule}
                 file(READ "${NH_TPL_DIR}/${_nh_dir}/${_nh_file}" _nh_text)
                 string(STRIP "${_nh_text}" _nh_text)
                 string(APPEND _nh_body "${_nh_text}\n\n")
+
+                # A reused generators directory can still contain old dependency
+                # versions. Install exactly the files used to build the notices.
+                get_filename_component(_nh_parent "${_nh_dir}/${_nh_file}" DIRECTORY)
+                install(FILES "${NH_TPL_DIR}/${_nh_dir}/${_nh_file}"
+                    DESTINATION "${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/licenses/${_nh_parent}"
+                    COMPONENT Runtime
+                )
             endforeach()
         endif()
     endforeach()
@@ -66,13 +74,6 @@ file(WRITE "${NH_TPL_NOTICES}" "${_nh_body}")
 # same reason every other rule is — an untagged rule lands in Unspecified and is
 # omitted from every component-filtered install, which for licence texts would
 # be the one omission with consequences outside the build.
-install(DIRECTORY "${NH_TPL_DIR}/"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/licenses"
-    COMPONENT Runtime
-    FILES_MATCHING
-        PATTERN "*"
-        PATTERN "manifest.json" EXCLUDE
-)
 install(FILES "${NH_TPL_NOTICES}"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}"
     COMPONENT Runtime

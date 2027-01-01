@@ -24,6 +24,12 @@
     <string>${MACOSX_BUNDLE_ICON_FILE}</string>
     <key>LSMinimumSystemVersion</key>
     <string>${NH_APP_MINIMUM_OS}</string>
+    <key>NHSourceRevision</key>
+    <string>${NH_APP_REVISION}</string>
+    <key>NHVersion</key>
+    <string>${NODEHAMMER_VERSION}</string>
+    <key>NHWebRuntimeSchema</key>
+    <integer>${NH_WEB_RUNTIME_SCHEMA}</integer>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>CFBundleDocumentTypes</key>

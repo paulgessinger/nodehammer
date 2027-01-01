@@ -16,6 +16,7 @@
 #include "web/runtime_locator.hpp"
 
 #include "diagnostic_codes.hpp"
+#include "viewer/publication.hpp"
 
 #include <nodehammer/diagnostics.hpp>
 
@@ -30,6 +31,7 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -335,6 +337,42 @@ TEST_CASE("the embedder rung sits between the environment and the install tree",
                         nodehammer::Error);
     }
 }
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("native Publish uses the bundled runtime unless overridden",
+          "[web][runtime][publication]") {
+    const ScopedEnv clear("NODEHAMMER_WEB_ASSETS", std::nullopt);
+    TempDir bundled, alternative, target;
+    makeGoodRuntime(bundled);
+    makeGoodRuntime(alternative);
+    bundled.write("index.html", "bundled");
+    alternative.write("index.html", "override");
+    const std::string project = "snapshot";
+    auto publish = [&](const fs::path &picked = {}) {
+        nodehammer::viewer::publishNative(std::as_bytes(std::span{project}), target.path(), {}, {},
+                                          true,
+                                          {.explicitDir = picked, .embedderDir = bundled.path()});
+        std::string shell;
+        std::ifstream(target.path() / "index.html") >> shell;
+        return shell;
+    };
+
+    SECTION("the app can publish without a runtime selection") {
+        CHECK(publish() == "bundled");
+        for (const auto file : web::kRuntimeFiles) {
+            CHECK(fs::is_regular_file(target.path() / file));
+        }
+    }
+    SECTION("the environment can override the app") {
+        const ScopedEnv env("NODEHAMMER_WEB_ASSETS", alternative.path().string());
+        CHECK(publish() == "override");
+    }
+    SECTION("the picker wins over both defaults") {
+        const ScopedEnv env("NODEHAMMER_WEB_ASSETS", bundled.path().string());
+        CHECK(publish(alternative.path()) == "override");
+    }
+}
+#endif
 
 TEST_CASE("the install-tree rung is relative to the executable, not the cwd", "[web][runtime]") {
     // Rung 3 cannot be resolved in a test -- a test binary is not an install

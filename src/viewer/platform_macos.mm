@@ -477,6 +477,14 @@ void macPushMagnification(Platform::Impl &impl, NSMagnificationGestureRecognizer
     impl.gesture_events.push_back(event);
 }
 
+std::filesystem::path bundledWebRuntime() {
+    NSURL *url = [[NSBundle mainBundle] URLForResource:@"web" withExtension:nil];
+    if (const char *path = [url fileSystemRepresentation]) {
+        return path;
+    }
+    return {};
+}
+
 Platform::Platform(App &app) : impl_(std::make_unique<Impl>(app)) {}
 Platform::~Platform() = default;
 
