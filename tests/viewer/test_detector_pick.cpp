@@ -1,10 +1,13 @@
 #include <viewer/detector_pick.hpp>
 
-#include <tessellation/occurrence_nodes.hpp>
+#include <ir/semantic/flatbuffer.hpp>
+#include <scene_build.hpp>
+#include <viewer/detector_tree.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <filesystem>
 #include <limits>
 
 using namespace nodehammer;
@@ -200,7 +203,8 @@ TEST_CASE("Sensitive picking resolves original placements inside visible merged 
         source.logVols.at(module).daughters.push_back(
             {"same", sensor, glm::translate(glm::dmat4{1}, glm::dvec3{0, 0, z})});
     }
-    const tessellation::OccurrenceNodes nodes{source};
+    source.metadata.tagSets.push_back({{"sensitive", "true"}});
+    source.metadata.volumeTags[sensor] = 0;
     const auto owner = f.add(f.camera.target);
     const auto passive = f.add({5, 0, 4});
     auto &node = f.scene.nodes.at(owner);
@@ -210,15 +214,18 @@ TEST_CASE("Sensitive picking resolves original placements inside visible merged 
     f.scene.nodes.at(passive).sourceOrdinal = 0;
     CHECK(f.pick() == passive);
     auto pick = [&](bool hideOwner = false, bool baked = false) {
-        return f.picker.pickSensitive(
-            f.scene, f.camera, f.cfg, center, viewport, baked,
-            [&](const auto &n) { return !hideOwner || n.id != owner; },
-            [](std::uint64_t ordinal) { return ordinal != 0; }, source, nodes);
+        DetectorTree tree(std::make_shared<ir::render::Scene>(f.scene),
+                          std::make_shared<Scene>(source));
+        if (hideOwner) {
+            tree.toggle(tree.find(node));
+        }
+        return f.picker.pickSensitive(f.scene, f.camera, f.cfg, center, viewport, baked, tree);
     };
     CHECK(pick() == 2u);
     CHECK_FALSE(pick(true));
     node.mergedOrdinals = {1};
-    CHECK(pick() == 1u);
+    CHECK(pick() == 2u); // the nearer sensitive interior is excluded from rendering
+    CHECK_FALSE(pick(true));
     node.mergedOrdinals.clear();
     CHECK_FALSE(pick()); // no fabricated children for a replacement hull
     node.sourceOrdinal = 2;
@@ -250,17 +257,18 @@ TEST_CASE("A baked wedge exposes a pickable cap on a merged sensor", "[viewer][d
     source.logVols.emplace(module, LogicalVolume{module, "module", shape, material});
     source.logVols.emplace(sensor, LogicalVolume{sensor, "sensor", shape, material});
     source.logVols.at(module).daughters.push_back({"sensor", sensor, glm::dmat4{1}});
-    const tessellation::OccurrenceNodes nodes{source};
+    source.metadata.tagSets.push_back({{"sensitive", "true"}});
+    source.metadata.volumeTags[sensor] = 0;
     auto &node = f.scene.nodes.at(f.add(f.camera.target));
     node.worldTransform = glm::rotate(node.worldTransform, glm::radians(90.f), glm::vec3{0, 1, 0});
     node.mergedDescendants = true;
     node.mergedOrdinals = {1};
     node.sourceOrdinal = 0;
     f.cfg.boolean_cut = true; // remove +X,+Y
+    DetectorTree tree(std::make_shared<ir::render::Scene>(f.scene),
+                      std::make_shared<Scene>(source));
     auto pick = [&](bool baked) {
-        return f.picker.pickSensitive(
-            f.scene, f.camera, f.cfg, center, viewport, baked, {},
-            [](std::uint64_t ordinal) { return ordinal == 1; }, source, nodes);
+        return f.picker.pickSensitive(f.scene, f.camera, f.cfg, center, viewport, baked, tree);
     };
     // The front face is gone and the original back face is past the far plane.
     // Only the Boolean bake creates a visible cap on X=0.
@@ -279,4 +287,49 @@ TEST_CASE("A baked wedge exposes a pickable cap on a merged sensor", "[viewer][d
     f.cfg.cull = CullOverride::ForceNoCull;
     CHECK(pick(true) == 1u);
     CHECK_FALSE(pick(false));
+}
+
+TEST_CASE("ODD gas tubes remain selectable inside merged muon chambers",
+          "[viewer][detector_pick]") {
+    const auto fixtures = std::filesystem::path{NODEHAMMER_FIXTURES_DIR};
+    const auto path = fixtures.parent_path() / "odd.nhb.zst";
+    const auto source = std::make_shared<ir::semantic::Scene>(ir::semantic::readFlatbuffer(path));
+    const auto scene = pipeline::buildSceneFromPaths(fixtures / "configs/odd.toml", path).scene;
+    REQUIRE(scene);
+    REQUIRE(source->detector);
+    DetectorTree tree(scene, source);
+    DetectorPicker picker;
+    for (const auto *readout : {"MuonBarrelHits", "MuonEndcapHits"}) {
+        CAPTURE(readout);
+        const auto &entries = source->detector->readouts.at(readout);
+        REQUIRE_FALSE(entries.empty());
+        const auto ordinal = entries.front().ordinal;
+        const auto index = tree.find(ordinal);
+        REQUIRE(index != DetectorTree::none);
+        const auto &row = tree.rows().at(index);
+        REQUIRE(row.sensitive);
+        CHECK_FALSE(row.drawable);
+        REQUIRE(row.owner != DetectorTree::none);
+        tree.isolate(row.owner);
+
+        // Approach the gas from the side, avoiding the central wire hole.
+        const auto placement = tree.nodes()->geometryAt(ir::expanded::NodeId{ordinal + 1});
+        const auto shape = source->logVols.at(placement.volume).shapeId;
+        const auto &tube = std::get<ir::semantic::TubeShape>(source->shapes.at(shape).data);
+        Camera camera;
+        camera.target = glm::vec3{placement.world[3]};
+        camera.distance = static_cast<float>(tube.rMax) + 0.1f;
+        const auto axis = placement.world[2];
+        camera.yaw = static_cast<float>(std::atan2(axis.z, -axis.x));
+        auto pick = [&] {
+            return picker.pickSensitive(*scene, camera, {}, center, viewport, false, tree);
+        };
+        CHECK(pick() == ordinal);
+        tree.select(index, true);
+        CHECK(tree.hasOutline());
+        tree.toggle(row.owner);
+        CHECK(tree.rows().at(index).hidden);
+        CHECK_FALSE(pick());
+        tree.showAll();
+    }
 }

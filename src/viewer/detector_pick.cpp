@@ -1,8 +1,8 @@
 #include <viewer/detector_pick.hpp>
 
 #include <tessellation/boolean_tessellator.hpp>
-#include <tessellation/occurrence_nodes.hpp>
 #include <tessellation/primitive_tessellator.hpp>
+#include <viewer/detector_tree.hpp>
 #include <viewer/event_wedge.hpp>
 #include <viewer/pick_ray.hpp>
 #include <viewer/wire_lod.hpp>
@@ -308,22 +308,22 @@ DetectorPicker::pick(const ir::render::Scene &scene, const Camera &camera, const
 
 std::optional<std::uint64_t> DetectorPicker::pickSensitive(
     const ir::render::Scene &scene, const Camera &camera, const Config &cfg, glm::vec2 pixel,
-    glm::vec2 viewport, bool cut_ready, const Filter &visible,
-    const std::function<bool(std::uint64_t)> &sensitive, const ir::semantic::Scene &source,
-    const tessellation::OccurrenceNodes &sourceNodes, const RenderQualitySettings &quality,
-    glm::vec2 render_size, bool origin_top_left) {
-    if (!validPick(camera, pixel, viewport) || !sensitive) {
+    glm::vec2 viewport, bool cut_ready, const DetectorTree &tree,
+    const RenderQualitySettings &quality, glm::vec2 render_size, bool origin_top_left) {
+    if (!validPick(camera, pixel, viewport) || !tree.nodes()) {
         return {};
     }
+    const auto &source = *tree.source();
+    const auto &sourceNodes = *tree.nodes();
     if (source_ != &source) {
         source_ = &source;
         sensors_.clear();
     }
     const Filter accept = [&](const auto &node) {
-        return (!visible || visible(node)) &&
+        return !tree.hidden(node) &&
                (!node.mergedOrdinals.empty() ||
                 (node.sourceOrdinal && *node.sourceOrdinal < sourceNodes.size() &&
-                 sensitive(*node.sourceOrdinal)));
+                 tree.sensitive(*node.sourceOrdinal)));
     };
     Query query{*this,     camera,  cfg,         pixel,          viewport,
                 cut_ready, quality, render_size, origin_top_left};
@@ -339,8 +339,11 @@ std::optional<std::uint64_t> DetectorPicker::pickSensitive(
             result = node.sourceOrdinal;
             continue;
         }
-        // Only a merged owner under the cursor needs expansion. Its placement
-        // list excludes filtered/skipped descendants, even on a shared mesh.
+        // Only expand visible merges under the cursor. Use the source index
+        // so sensitive interiors need no render mesh of their own.
+        if (!node.sourceOrdinal) {
+            continue;
+        }
         // A merge does not retain per-contributor material IDs. Respect a
         // two-sided stack and keep front faces for ambiguous mixed groups.
         const bool cull =
@@ -350,8 +353,8 @@ std::optional<std::uint64_t> DetectorPicker::pickSensitive(
                  const auto material = scene.materials.find(binding.materialId);
                  return material == scene.materials.end() || !material->second.doubleSided;
              }));
-        for (const auto ordinal : node.mergedOrdinals) {
-            if (ordinal >= sourceNodes.size() || !sensitive(ordinal)) {
+        for (const auto ordinal : tree.mergedSensors(*node.sourceOrdinal)) {
+            if (ordinal >= sourceNodes.size()) {
                 continue;
             }
             const auto placement = sourceNodes.geometryAt(ir::expanded::NodeId{ordinal + 1});

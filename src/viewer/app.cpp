@@ -2022,14 +2022,9 @@ void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport, bool focus) {
     auto index = DetectorTree::none;
     try {
         if (pick_mode == PickMode::Sensitive) {
-            if (tree->nodes()) {
-                const auto hit = detector_picker.pickSensitive(
-                    active, camera, cfg, pixel, viewport, baked, visible,
-                    [&](std::uint64_t ordinal) { return tree->sensitive(ordinal); },
-                    *tree->source(), *tree->nodes(), quality, size, top);
-                if (hit) {
-                    index = tree->find(*hit);
-                }
+            if (const auto hit = detector_picker.pickSensitive(active, camera, cfg, pixel, viewport,
+                                                               baked, *tree, quality, size, top)) {
+                index = tree->find(*hit);
             }
         } else if (const auto hit = detector_picker.pick(active, camera, cfg, pixel, viewport,
                                                          baked, visible, quality, size, top)) {
@@ -2753,9 +2748,10 @@ void App::Impl::render(bool loading_screen) {
         if (draw_detector && geometry && geometry->hasOutline() &&
             !geometry->rows().at(geometry->selection()).hidden &&
             quality.debug_view != DebugView::Overdraw) {
-            // The inspected placement is geometry, independent of event clipping and visibility.
+            // Show the full selected sensor even when the wedge cuts through it.
+            // Passive placements still follow the detector cut.
             auto clipping = cfg;
-            clipping.event_full_azimuth = false;
+            clipping.event_full_azimuth = geometry->rows().at(geometry->selection()).sensitive;
             try {
                 geometry_outline.render(camera, view_proj, scene_rt.width, scene_rt.height,
                                         scene_rt.color_format, clipping, true, outline_scale);

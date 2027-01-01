@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -41,6 +42,8 @@ class DetectorTree {
     [[nodiscard]] std::size_t find(std::uint64_t ordinal) const;
     [[nodiscard]] std::size_t find(const ir::render::Node &node) const;
     [[nodiscard]] bool sensitive(std::uint64_t ordinal) const;
+    /// Sensitive descendants of a visible merge, including unmeshed readout volumes.
+    [[nodiscard]] std::span<const std::uint64_t> mergedSensors(std::uint64_t owner) const;
     [[nodiscard]] bool hasSensitive() const { return has_sensitive_; }
     [[nodiscard]] bool hidden(const ir::render::Node &node) const;
     [[nodiscard]] bool highlighted(const ir::render::Node &node) const;
@@ -74,6 +77,7 @@ class DetectorTree {
     std::size_t selection_{none};
     DetectorDetails details_;
     ankerl::unordered_dense::map<ir::render::NodeId, std::size_t> fallback_;
+    ankerl::unordered_dense::map<std::uint64_t, std::vector<std::uint64_t>> merged_sensors_;
     void buildSource();
     void buildRender();
     void recount();

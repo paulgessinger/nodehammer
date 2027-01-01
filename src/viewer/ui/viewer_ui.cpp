@@ -334,7 +334,9 @@ void renderExplore(UiState &state, const ViewerUiContext &ctx, const UiActions &
     }
     ImGui::Separator();
     ImGui::PushID(tab);
-    if (ImGui::BeginChild("##section", {0, -ImGui::GetFrameHeightWithSpacing()})) {
+    const bool detector = state.tab == ExploreTab::Detector;
+    const float footer = detector ? 0.f : ImGui::GetFrameHeightWithSpacing();
+    if (ImGui::BeginChild("##section", {0, -footer})) {
         switch (state.tab) {
         case ExploreTab::Project:
             renderProjectStatus(ctx);
@@ -350,13 +352,10 @@ void renderExplore(UiState &state, const ViewerUiContext &ctx, const UiActions &
     }
     ImGui::EndChild();
     ImGui::PopID();
-    const char *more = state.tab == ExploreTab::Events     ? "Event settings in Workspace"
-                       : state.tab == ExploreTab::Detector ? "Pick mode in Workspace"
-                                                           : "Project in Workspace";
-    if (ImGui::TextLink(more)) {
-        if (state.tab == ExploreTab::Detector) {
-            state.show_geometry = true;
-        } else if (state.tab == ExploreTab::Events) {
+    const bool events = state.tab == ExploreTab::Events;
+    if (!detector &&
+        ImGui::TextLink(events ? "Event settings in Workspace" : "Project in Workspace")) {
+        if (events) {
             state.show_events = true;
         } else {
             state.show_project = state.focus_project = true;
