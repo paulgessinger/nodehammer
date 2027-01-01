@@ -111,7 +111,7 @@ TEST_CASE("boolean tessellator: shared wedge keeps transforms local to each subt
     catalog.shapes[box] = {box, semantic::BoxShape{2, 2, 2}};
     catalog.shapes[wedge] = {wedge, semantic::TubeShape{0, 20, 5, 0, kPi / 2}};
     catalog.shapes[hole] = {hole, semantic::BoxShape{0.5, 0.5, 0.5}};
-    WedgeOperandCache cache{.wedge = wedge};
+    WedgeOperandCache cache{.wedge = wedge, .bySegments = {}};
     auto volume = [&](semantic::ShapeId right, double offset, int segments) {
         glm::dmat4 transform{1.};
         transform[3].x = offset;
