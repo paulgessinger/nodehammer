@@ -73,6 +73,7 @@ def source_identity(revision: str) -> dict:
     return {
         "commit": revision,
         "tag": tag,
+        "ci_run": int(os.environ["GITHUB_RUN_ID"]) if os.getenv("GITHUB_ACTIONS") else None,
         "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
     }
 

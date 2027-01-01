@@ -211,7 +211,8 @@ if(TARGET nodehammer_app AND Python3_Interpreter_FOUND)
                 "${nh_sparkle_SOURCE_DIR}")
     if(Python3_VERSION VERSION_GREATER_EQUAL 3.11)
         add_test(NAME macos_app_candidate_inputs
-            COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/viewer/test_macos_candidate.py")
+            COMMAND Python3::Interpreter -m unittest discover
+                    -s "${CMAKE_CURRENT_SOURCE_DIR}/viewer" -p "test_macos_*.py")
     endif()
 endif()
 

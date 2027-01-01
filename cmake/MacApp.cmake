@@ -1,9 +1,13 @@
 # The binary release contains the matching sign_update tool for local publication.
 # Keep both the download and the framework link exclusive to the app target.
-set(NH_SPARKLE_VERSION 2.11.2)
+set(_nh_sparkle_pin "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/sparkle.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_nh_sparkle_pin}")
+file(READ "${_nh_sparkle_pin}" _nh_sparkle_json)
+string(JSON NH_SPARKLE_VERSION GET "${_nh_sparkle_json}" version)
+string(JSON _nh_sparkle_hash GET "${_nh_sparkle_json}" sha256)
 FetchContent_Declare(nh_sparkle
     URL "https://github.com/sparkle-project/Sparkle/releases/download/${NH_SPARKLE_VERSION}/Sparkle-${NH_SPARKLE_VERSION}.tar.xz"
-    URL_HASH SHA256=5bf1bedbee125ed4de7fa2499969976ba5bd8e2a5bd0c2e3a6ad8757178ac528
+    URL_HASH SHA256=${_nh_sparkle_hash}
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(nh_sparkle)

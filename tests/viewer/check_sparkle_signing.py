@@ -6,44 +6,16 @@ import secrets
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
-SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from macos_updates import Build, Signer, field, verify_feed, write_feed
 
 
 def check(sparkle: Path, work: Path) -> None:
     seed = secrets.token_bytes(32)
     key = base64.b64encode(seed).decode("ascii") + "\n"
     signer = [sparkle / "bin" / "sign_update", "--ed-key-file", "-"]
-
-    def run(*args):
-        return subprocess.check_output([*signer, *args], input=key, text=True).strip()
-
-    update = work / "Nodehammer.dmg"
-    update.write_bytes(b"Nodehammer fixture")
-    signature = run("-p", update)
-    feed = work / "appcast.xml"
-    feed.write_text(
-        f"""<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="{SPARKLE}">
-  <channel><title>Nodehammer</title>
-  <sparkle:bundleIdentifier>com.paulgessinger.nodehammer</sparkle:bundleIdentifier>
-  <item>
-    <sparkle:version>43</sparkle:version>
-    <sparkle:shortVersionString>0.3.0</sparkle:shortVersionString>
-    <enclosure url="https://example.invalid/{update.name}" type="application/octet-stream"
-               length="{update.stat().st_size}" sparkle:edSignature="{signature}"/>
-  </item></channel>
-</rss>
-""",
-        encoding="utf-8",
-    )
-    run(feed)
-    run("--verify", feed)
-    enclosure = ET.parse(feed).find("channel/item/enclosure")
-    signature = enclosure.attrib[f"{{{SPARKLE}}}edSignature"]
-    run("--verify", update, signature)
 
     # Exercise the same public-key export as the maintainer, without using 1Password.
     swift = ["xcrun", "swift", "-module-cache-path", work / "module-cache"]
@@ -53,8 +25,31 @@ def check(sparkle: Path, work: Path) -> None:
     subprocess.run(export, input=key, text=True, check=True)
     subprocess.run(export, input=key, text=True, check=True)
     for invalid in (b"invalid", base64.b64encode(secrets.token_bytes(32))):
-        if subprocess.run(export, input=invalid, capture_output=True).returncode != 1:
+        if subprocess.run(export, input=invalid, capture_output=True, check=False).returncode != 1:
             sys.exit("Expected to reject an invalid or mismatched Sparkle key")
+
+    # Rehearse a stable project release, two previews, a promotion and a version bump.
+    signing = Signer(signer[0], key.encode(), public_key)
+    previous = []
+    feed = work / "appcast.xml"
+    for number, tag, preview, expected in (
+        (41, "v0.3.0", False, ["41"]),
+        (42, "macos-build-42", True, ["42", "41"]),
+        (43, "macos-build-43", True, ["43", "41"]),
+        (44, "macos-build-44", False, ["44"]),
+        (45, "v0.4.0", False, ["45"]),
+    ):
+        version = "0.4.0" if number == 45 else "0.3.0"
+        build = Build(tag, "a" * 40, number, version, preview, "b" * 64, "13.3")
+        update = work / build.filename
+        update.write_bytes(f"Nodehammer fixture {number}".encode())
+        write_feed(signing, build, work, "Changes & <script> ", previous)
+        previous = verify_feed(signing, build, work)
+        assert [e.findtext(field("version")) for e in previous] == expected
+        assert previous[-1].find(field("channel")) is None
+        assert "&lt;script&gt;" in previous[0].findtext("description")
+        assert previous[0].find("enclosure").get("url").endswith(f"/{tag}/{build.filename}")
+    signature = previous[0].find("enclosure").get(field("edSignature"))
 
     # Verify independently with only the exported public key.
     verify = """
@@ -74,7 +69,11 @@ def check(sparkle: Path, work: Path) -> None:
         altered = work / f"altered-{original.name}"
         altered.write_bytes(original.read_bytes().replace(b"Nodehammer", b"NodeHammer", 1))
         result = subprocess.run(
-            [*signer, "--verify", altered, *args], input=key, text=True, capture_output=True
+            [*signer, "--verify", altered, *args],
+            input=key,
+            text=True,
+            capture_output=True,
+            check=False,
         )
         if result.returncode != 1 or "failed to pass signing verification" not in result.stdout:
             sys.exit(f"Expected a signature failure for {altered.name}, got {result}")

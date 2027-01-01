@@ -1,10 +1,10 @@
 # Nodehammer desktop app and release plan
 
-**Stages 1 through 3 are implemented.** Use `just app` for development or
+**The app and release tooling are implemented.** Use `just app` for development or
 [`just app-candidate`](#2-build-a-movable-app-locally-and-in-ci) for a
 self-contained Release build. Both use an ad hoc signature, a placeholder
 build number of 1 and [Sparkle with checks disabled](#3-add-sparkle-to-the-app).
-Stage 4 covers local signing, notarization and publication.
+See the [maintainer commands](#maintainer-commands) for local signing, notarization and publication.
 
 For development, install the [native build prerequisites](../README.md#building),
 select Xcode 26 or later for `xcrun` and run these commands from the repository root.
@@ -37,8 +37,8 @@ number. CI prepares project drafts. A maintainer's Mac handles signing,
 notarization and final publication for both kinds of Mac build.
 
 Start with Apple silicon, matching the current macOS archive. Keep the CLI,
-SDK, wheels and web viewer available as they are today. The first three commands
-are in the [Justfile](../Justfile). The remaining commands are planned.
+SDK, wheels and web viewer available as they are today. The
+[Justfile](../Justfile) exposes the following commands.
 
 | Command | Result | Where it runs |
 | --- | --- | --- |
@@ -49,6 +49,7 @@ are in the [Justfile](../Justfile). The remaining commands are planned.
 | `just publish-macos v0.4.0` | Finish the project draft prepared by CI, including the DMG | Maintainer's Mac |
 | `just publish-macos main` | Ship a numbered Mac-only update from a successful main build | Maintainer's Mac |
 | `just publish-macos main --preview` | Ship an opt-in Mac prerelease | Maintainer's Mac |
+| `just recover-macos <tag>` | Repair the feed from the newest published release | Maintainer's Mac |
 
 ## 1. Make Finder launch the viewer
 
@@ -118,8 +119,8 @@ It writes two files to `build/app-candidate/`.
 - `Nodehammer.app.zip` contains a single `Nodehammer.app` with the icon,
   embedded web viewer, project license and [dependency notices](../cmake/ThirdPartyLicenses.cmake).
 - `manifest.json` records the source commit, tag when present, tracked edits,
-  full and short versions, web schema, Sparkle version, architecture, minimum OS
-  and ZIP SHA-256.
+  CI run ID when applicable, full and short versions, web schema, Sparkle
+  version, architecture, minimum OS and ZIP SHA-256.
   Use a clean checkout for a candidate intended for signing.
 
 The [macOS CI job](../.github/workflows/ci.yml) builds the app in the same
@@ -225,88 +226,155 @@ locks the tag and assets at publication, including on prereleases.
 | `macos-build-43` | 0.3.0 (43) | Mac-only release, latest flag off | Everyone |
 | `v0.4.0` | 0.4.0 (44) | All platforms, latest | Everyone |
 
+### Maintainer commands
+
+Use a clean, full checkout of `paulgessinger/nodehammer` on an Apple silicon
+Mac with Python 3.11+, Xcode, Git, `gh`, `op` and `asc`. The [publisher](../scripts/publish_macos.py)
+uses the checkout's release tools, even when signing an older candidate. Use
+a trusted revision of those tools. The fetch and push URLs for `origin`
+must both point to the project. Authenticate `gh` to read Actions and manage
+releases. Git needs permission to push the feed and the temporary lock branch.
+
+[Local signing](../scripts/macos_sign.py) follows MFlow's setup. The login
+keychain needs the Developer ID Application identity configured in the script
+and its private key. The **Private** vault needs the backed-up **Nodehammer
+Sparkle** key and the **App Store Connect** item with the fields `key-id`,
+`issuer-id` and `private-key`. Only the `asc` subprocesses receive the Apple
+credentials. The Sparkle seed travels over stdin. Neither credential goes to CI.
+
+**Start with a read-only check.** Use `--plan` to fetch the candidate,
+verify inputs and print the proposed build, source and digest. It never
+requests signing credentials, submits to Apple, or writes to GitHub.
+
+```sh
+just publish-macos main --plan
+just publish-macos main --preview --run 123456789 --plan
+just publish-macos v0.4.0 --plan
+```
+
+**Publish a Mac-only build.** Select a successful push run on main. Omitting
+`--run` picks the most recent successful run. Pinning the run ID ensures the
+source stays the same between a plan and publication. A preview can be
+promoted by running the stable command with the same run ID. The promotion
+gets its own higher build number and DMG.
+
+```sh
+just publish-macos main --preview --run 123456789
+just publish-macos main --run 123456789
+```
+
+**Finish a project release.** Push the normal stable version tag. Once its
+CI run succeeds, check the GitHub draft and edit the release notes there
+if needed. Use the following command to publish the complete release.
+
+```sh
+just publish-macos v0.4.0
+```
+
+**Build locally or separate notarization from publication.** To build and
+publish from a clean HEAD already on main, activate Emscripten as in
+[stage 2](#2-build-a-movable-app-locally-and-in-ci) and use
+`just publish-macos main --local`. For a project tag, check out that exact tag
+and use `--local` with the tagged command. The tag run's project inventory
+is still required. To stop after notarizing, choose one of these alternatives.
+
+```sh
+just notarize-app --run 123456789
+just notarize-app build/app-candidate
+just notarize-app --local
+```
+
+Use `--preview` for a preview or `--target v0.4.0` for a project build.
+Notarization reads release history and submits the DMG to Apple. It never
+reserves a number or writes to GitHub. To publish later, use the same run
+ID or `just publish-macos main --candidate build/app-candidate`. The publisher
+reuses the verified DMG only while the candidate, build number and release
+metadata still match. A changed number requires a newly signed and notarized
+image. Local results live under `build/macos-releases/<tag>/<number>-<candidate-sha256>/`.
+
 ### Keep project versions and Mac build numbers separate
 
-Use the numeric version of the most recent stable project tag in the selected
-commit's history for `CFBundleShortVersionString` and
-`sparkle:shortVersionString`. As in
-MFlow, use one increasing integer across previews, stable updates and
-version changes for `CFBundleVersion` and `sparkle:version`. Display both
-numbers and the source revision in About. The Mac-only tag points at the
-exact source commit. It falls outside the [`v*` workflow trigger](../.github/workflows/ci.yml)
-so a Mac update never publishes a Python version.
+The marketing version comes from the selected stable tag, or the most
+recent reachable stable tag for main. The [About panel](../src/desktop/main_macos.mm)
+shows the marketing version, build number and short source revision.
+`CFBundleVersion` and `sparkle:version` share one increasing integer. The
+full native version remains in `NHVersion` to match the web runtime.
 
-**Filter tags before creating the first Mac tag.** In a temporary repository,
-`macos-build-42` made [CMake](../cmake/Version.cmake) report `0.0.0` and
-setuptools-scm report `42`. Limit [Git describe](https://git-scm.com/docs/git-describe)
-to `--match 'v[0-9]*'` in CMake and configure the same match in
-[the native wheel](../pyproject.toml) and [the web wheel](../packaging/web/pyproject.toml).
-Use a [setuptools-scm configuration](https://setuptools-scm.readthedocs.io/latest/config/)
-supported by the declared build requirements. In a synthetic repository,
-the filtered lookups preserved both wheel versions and the native version
-on two stable tags, an RC and an intermediate commit after adding Mac tags.
-Keep that test in CI. Keep the native and WASM version strings intact for
-their runtime compatibility check.
+[CMake](../cmake/Version.cmake) and the [native](../pyproject.toml) and
+[web](../packaging/web/pyproject.toml) wheel configurations limit Git describe
+to `v[0-9]*`. The [version regression test](../ci/test_release_versions.py)
+checks both shared tags and intermediate commits. `macos-build-N` points to the
+exact source commit and falls outside the [CI workflow](../.github/workflows/ci.yml)
+tag trigger, so a Mac-only build never publishes a Python version.
 
-### Prepare a draft
+### What CI publishes
 
-- **Project release.** Push `vX.Y.Z` as today. CI builds and tests the
-  platform archives, WASM runtime, wheels, sdist and Mac candidate. After
-  `web-runtime-merge`, CI creates or resumes a draft with generated notes
-  and the usual public assets. The candidate stays in Actions. The GitHub
-  Release waits for the local command to add the signed DMG. Today's
-  tag-triggered PyPI publication remains independent and can finish earlier.
-- **Mac-only release.** Choose a successful main run or use `--local` to
-  build a clean commit already on main. The local command creates the draft
-  once it has assigned build N, targeting that SHA with the new tag
-  `macos-build-N`. Generate notes from the previous
-  relevant Mac release. A normal update uses `make_latest=false` to keep
-  the full project release prominent. Use `--preview` for a GitHub
-  prerelease and Sparkle preview. No project version bump is needed.
-- **Existing project prereleases** such as `v0.4.0rc1` can keep their
-  automated CI publication without a Mac app. Explicitly stage both
-  stable and prerelease uploads with `draft: true`. The
-  [pinned release action](https://github.com/softprops/action-gh-release/blob/v3.1.1/README.md#inputs)
-  otherwise publishes prereleases before uploading files. Verify the assets
-  and publish the RC draft by release ID. Use the previous project tag
-  explicitly when generating project notes so Mac tags do not shorten them.
+After the platform archives contain the web runtime,
+[the CI release job](../ci/project_release.py) creates or resumes a draft,
+generates notes from the previous project tag, and verifies every project
+upload by name, size and SHA-256. The Mac candidate stays in Actions.
 
-### Finish either Mac build with the same local command
+- **Stable project tags** leave a draft. CI writes the expected asset
+  hashes, release ID, source and tag into the `project-release-assets`
+  Actions artifact. The Mac publisher verifies these before publication.
+- **Project prereleases** such as `v0.4.0rc1` publish automatically by
+  draft ID after verification, with no Mac DMG. The existing tag-triggered
+  PyPI publication remains independent for both kinds of project tag.
+- **Reruns** leave published releases alone. CI can refresh its own draft
+  assets until Mac staging begins. It stops if an upload would race the
+  local publisher or change an inventory already used by a Mac build.
 
-1. **Check the inputs.** Resolve the source to a full commit SHA. For a
-   project draft it must match the project tag exactly. Use the corresponding
-   successful CI run or build that revision locally. Verify the repository,
-   source, candidate digest and matching web runtime. Reject PR artifacts
-   and any source older than the last build offered to the same audience.
-   Use release tools from the trusted checkout on the maintainer's Mac.
-2. **Assign the build number.** Start at 1. On subsequent releases take
-   one above the highest Mac build already issued, including project
-   releases, Mac-only tags and unfinished drafts. Record the chosen number,
-   source SHA and input digest in `macos-build.json` for retries. A matching
-   draft reuses its number. A standalone notarization run only proposes a
-   number until publication checks it again.
-   Serialize publishers and recheck the previous build before publishing.
-   Stamp the staged app copy with the build number and
-   [Sparkle public key](#set-up-the-signing-key-once) before signing.
-3. **Sign and notarize.** Adapt MFlow's `Scripts/publish-release.py`. Sign
-   Sparkle's nested helpers and XPC services, the framework, then the app
-   with [Developer ID Application, hardened runtime and timestamps](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
-   Preserve required helper entitlements. Use `--deep` for verification
-   only. Build and sign a DMG such as `Nodehammer-0.3.0-build43-arm64.dmg`
-   with an Applications shortcut. Submit [the outer DMG](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
-   using MFlow's local `op` and `asc` flow. Require acceptance, staple and
-   validate the ticket, then check Gatekeeper on the DMG and mounted app.
-4. **Sign the update.** Check the Sparkle key against the public key in the
-   bundle and pass it to `sign_update` via stdin. Sign the final stapled
-   bytes. [Generate and sign the appcast](https://sparkle-project.org/documentation/publishing/)
-   with the tag-specific DMG URL, length, signature, both versions, minimum
-   OS and embedded notes. Verify both signatures. Save the exact DMG, feed
-   and build manifest locally.
-5. **Publish once.** Upload the three files to the draft. Verify the tag,
-   source, release flags, complete asset list and digests, including the
-   CI artifacts for a project release. Publish the draft. Fetch and verify
-   the public DMG before advertising it to installed apps. CI reruns must
-   leave published releases alone. A correction gets a new build number.
+### What the local publisher verifies
+
+1. [Resolve the source](../scripts/macos_github.py) from the successful
+   push run in this repository, verify the Actions artifact digest and check
+   the candidate ZIP against its own manifest. A supplied CI directory is
+   rechecked against the original run. A locally built candidate must be
+   clean and match HEAD. Reject PR artifacts, mismatched project tags and
+   source revisions that would take installed users backwards.
+2. Acquire the temporary `macos-publish-lock` branch by creating a unique
+   commit only if the ref is absent. Under the lock, start at 1 or choose
+   the next number above all Mac tags, published DMGs and recorded drafts.
+   A matching draft reuses its number. Save the number, source SHA, version,
+   channel, tag, OS minimum and candidate digest in `macos-build.json`.
+3. Stamp a staged app copy with the versions and [public key](#set-up-the-signing-key-once).
+   Sign Sparkle's nested code, the framework and the app in that order with
+   [Developer ID, hardened runtime and timestamps](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+   Sign the disk image with its Applications shortcut. Submit the
+   [outer DMG](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+   for notarization, require acceptance, staple and validate the ticket.
+   Check Gatekeeper and verify the mounted app's signature and metadata.
+4. [Sign the final stapled DMG and appcast](../scripts/macos_updates.py)
+   using the checksum-pinned Sparkle tool from the trusted checkout's
+   dependency cache or a fresh verified download. Include embedded notes,
+   a version-specific download URL, the length and signature, both versions
+   and the OS minimum. Verify both signatures.
+5. For a Mac-only release, create a draft targeting the exact SHA. Attach
+   the record, DMG and signed feed to the selected draft. Recheck the release
+   history, source, flags and complete asset inventory before publishing by
+   ID. Only a stable project release requests GitHub's latest designation.
+6. Fetch the public DMG without credentials. Verify its digest, notarization,
+   signature, app identity and signed feed. Advance the update branch only
+   after these checks succeed. The lock is released on normal exit or error.
+
+### Retry after an interruption
+
+- **Before publication**, retry with the same run ID or local candidate.
+  If the first attempt used `--local`, retry with `--candidate build/app-candidate`
+  to reuse the same ZIP. A rebuild can change the digest even at the same
+  commit. Existing matching files are kept. A different input
+  digest, stale build number or conflicting upload stops publication.
+- **After publication**, run `just recover-macos macos-build-43` or
+  `just recover-macos v0.4.0` for the newest published Mac build. This
+  rechecks the public assets and repairs the feed without rebuilding,
+  resigning, notarizing or editing the release. Allow for the raw GitHub
+  cache to catch up. The command verifies the served bytes and refuses to
+  move a feed backwards.
+- **After a hard crash**, a lock may survive. Check that no publisher is
+  running and inspect `git ls-remote origin refs/heads/macos-publish-lock`.
+  Only remove that exact stale ref with
+  `git push --force-with-lease=refs/heads/macos-publish-lock:<observed-sha> origin :refs/heads/macos-publish-lock`.
+  The lease protects a newer publisher's lock.
 
 ### Let Sparkle discover each release
 

@@ -295,8 +295,10 @@ and run [`just app-candidate`](docs/desktop-app.md#2-build-a-movable-app-locally
 The ZIP and its build manifest go to `build/app-candidate/`. CI packages
 the same files as `macos-app-candidate-arm64`. Both builds include
 [Sparkle](docs/desktop-app.md#3-add-sparkle-to-the-app) with checks disabled.
-Local release preparation still needs to enable updates, sign with Developer ID
-and notarize the disk image.
+The [maintainer workflow](docs/desktop-app.md#maintainer-commands) enables
+updates, signs with Developer ID and notarizes the disk image locally.
+Stable GitHub releases wait in draft until `just publish-macos vX.Y.Z`
+verifies the CI assets and attaches the signed Mac build.
 
 To build the native executable with a co-shipped WASM runtime for `viewer serve`
 and `project publish`, activate Emscripten and build the bundle:

@@ -500,6 +500,11 @@ jobs:
         with:
           enable-cache: false
 
+      - name: Test release versions and GitHub draft handling
+        run: |
+          uv run --no-project --python 3.12 --with cmake --with 'setuptools-scm>=9.2' \
+            python -m unittest discover -s ci -p 'test_*release*.py' -v
+
       # Cheapest job on the tag path, so the tag is checked here against the
       # version the artifacts will claim: a mismatch fails in a minute rather
       # than after the wheel matrix -- or on PyPI, after the number is spent.
@@ -1088,56 +1093,42 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   release:
-    name: Create Release
-    # web-runtime-merge, not just build: it replaces the four platform
-    # archives in place, and without waiting for it this job races the
-    # overwrite and can publish the archive that carries no web runtime.
+    name: Stage project release
+    # Wait for the replacement archives with the embedded web runtime.
     needs: [build, wasm, macos, web-runtime-merge, wheels, sdist, web-wheel]
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-24.04
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
     steps:
-      - name: Download all binaries
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # Select the previous project tag for generated notes.
+          persist-credentials: false
+
+      - name: Download project artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: '{nodehammer-*,wheel-*,sdist}'
           path: artifacts
 
-      # Set `prerelease` explicitly. Our tags follow PEP 440 like
-      # the PyPI versions (v1.2.0, v1.2.0rc1), so a final release is exactly
-      # three dot-separated numbers -- anything trailing (rc/a/b/dev/post) is a
-      # pre-release.
-      - name: Classify tag
-        id: tag
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Verify draft assets and publish project prereleases
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/project_release.py
 
-      # Explicit globs, not `artifacts/**/*`: `download-artifact` with no
-      # pattern pulls *every* artifact of the run, and the five `bench-*` ones
-      # each hold a file named `bench.json`. Uploaded concurrently under one
-      # asset name they race on the overwrite path -- one deletes the asset
-      # another is updating, which 404s and fails the job (and leaves no
-      # bench.json attached at all). Anything not listed here stays out.
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+      # Stable drafts wait for the maintainer's signed Mac build. Keep the
+      # exact checksums in Actions for an independent check before publication.
+      - name: Save stable release inventory
+        if: steps.stage.outputs.inventory != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: |
-            artifacts/nodehammer-*/*
-            artifacts/wheel-*/*
-            artifacts/sdist/*
-          generate_release_notes: true
-          prerelease: ${{ steps.tag.outputs.prerelease }}
-          # Publish, never leave a draft behind. The action stages a full
-          # release as a draft and flips it live only after every asset is up,
-          # so a failed upload leaves nothing half-visible -- but it also means
-          # a *failed* job leaves the draft sitting there, which is what
-          # v1.2.0rc1 did until it was published by hand.
-          draft: false
+          name: project-release-assets
+          path: ${{ steps.stage.outputs.inventory }}
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 90
 
   lcg:
     name: Key4hep detector coverage (DD4hep/TGeo/GeoModel/GDML)

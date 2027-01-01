@@ -43,6 +43,19 @@
     }
 }
 
+- (void)nodehammerAbout:(id)sender {
+    NSString *revision = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NHSourceRevision"];
+    if (!revision.length) {
+        [NSApp orderFrontStandardAboutPanel:sender];
+        return;
+    }
+    // AppKit already displays the marketing version and build number together.
+    NSString *shortSHA = [revision substringToIndex:MIN(revision.length, 12u)];
+    NSString *source = [NSString stringWithFormat:@"Commit %@", shortSHA];
+    NSAttributedString *credits = [[[NSAttributedString alloc] initWithString:source] autorelease];
+    [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionCredits : credits}];
+}
+
 @end
 
 namespace {
@@ -56,9 +69,7 @@ void installMenu() {
         return menu;
     };
     NSMenu *app = addMenu(@"Nodehammer");
-    [app addItemWithTitle:@"About Nodehammer"
-                   action:@selector(orderFrontStandardAboutPanel:)
-            keyEquivalent:@""];
+    [app addItemWithTitle:@"About Nodehammer" action:@selector(nodehammerAbout:) keyEquivalent:@""];
     nodehammer::desktop::installUpdateMenu(app);
     [app addItem:[NSMenuItem separatorItem]];
     [app addItemWithTitle:@"Hide Nodehammer" action:@selector(hide:) keyEquivalent:@"h"];

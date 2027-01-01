@@ -58,6 +58,23 @@ app-candidate: wasm-release
     ci/build.sh test native -j14
     python3 scripts/package_macos_app.py
 
+# Prepare a local stapled DMG without writing to GitHub.
+[macos]
+[positional-arguments]
+notarize-app *args:
+    python3 scripts/publish_macos.py notarize "$@"
+
+# Finish a stable project draft or publish a numbered build from main.
+[macos]
+[positional-arguments]
+publish-macos *args:
+    python3 scripts/publish_macos.py publish "$@"
+
+# Re-advertise a verified release after an interrupted feed push.
+[macos]
+recover-macos tag:
+    python3 scripts/publish_macos.py recover {{quote(tag)}}
+
 test:
     ctest --preset conan-relwithdebinfo --output-on-failure -j14
 
