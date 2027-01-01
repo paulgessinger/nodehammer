@@ -293,8 +293,10 @@ is signed ad hoc and has no automatic updates.
 For an Apple silicon app with the web runtime included, activate Emscripten
 and run [`just app-candidate`](docs/desktop-app.md#2-build-a-movable-app-locally-and-in-ci).
 The ZIP and its build manifest go to `build/app-candidate/`. CI packages
-the same files as `macos-app-candidate-arm64`. These builds still need
-Developer ID signing and notarization before distribution.
+the same files as `macos-app-candidate-arm64`. Both builds include
+[Sparkle](docs/desktop-app.md#3-add-sparkle-to-the-app) with checks disabled.
+Local release preparation still needs to enable updates, sign with Developer ID
+and notarize the disk image.
 
 To build the native executable with a co-shipped WASM runtime for `viewer serve`
 and `project publish`, activate Emscripten and build the bundle:

@@ -1,4 +1,5 @@
 #include "launch.hpp"
+#import "updates_macos.h"
 
 #include <viewer/app.hpp>
 #import <viewer/sokol_macos_delegate.h>
@@ -58,6 +59,7 @@ void installMenu() {
     [app addItemWithTitle:@"About Nodehammer"
                    action:@selector(orderFrontStandardAboutPanel:)
             keyEquivalent:@""];
+    nodehammer::desktop::installUpdateMenu(app);
     [app addItem:[NSMenuItem separatorItem]];
     [app addItemWithTitle:@"Hide Nodehammer" action:@selector(hide:) keyEquivalent:@"h"];
     [app addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];

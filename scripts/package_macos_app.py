@@ -85,7 +85,7 @@ def package(work: Path, web: Path | None) -> None:
     minimum_os = (ROOT / "packaging/macos/deployment-target.txt").read_text().strip()
     install(native, "Desktop", work)
     app = work / "Nodehammer.app"
-    subprocess.run(["codesign", "--verify", "--strict", app], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     manifest = source_identity(info["NHSourceRevision"])
     version = info["NHVersion"]
@@ -143,12 +143,14 @@ def package(work: Path, web: Path | None) -> None:
 
     with archive.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    sparkle = moved / "Contents/Frameworks/Sparkle.framework/Resources/Info.plist"
     manifest.update(
         version=version,
         short_version=short_version,
         architecture=ARCH,
         minimum_macos=minimum_os,
         web_schema=schema,
+        sparkle_version=plistlib.loads(sparkle.read_bytes())["CFBundleShortVersionString"],
         archive=archive.name,
         sha256=digest,
     )

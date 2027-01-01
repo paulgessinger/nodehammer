@@ -41,7 +41,12 @@ app:
     {{configure_native_incremental_cmd}} -DNODEHAMMER_BUILD_APP=ON
     cmake --build --preset conan-relwithdebinfo --target nodehammer_app
     cmake --install build/RelWithDebInfo --component Desktop --prefix "{{justfile_directory()}}/build/app"
-    codesign --verify --strict build/app/Nodehammer.app
+    codesign --verify --deep --strict build/app/Nodehammer.app
+
+# Run once, after saving the dedicated signing key in 1Password.
+[macos]
+sparkle-public-key:
+    op read --cache=false 'op://Private/Nodehammer Sparkle/password' | xcrun swift scripts/sparkle_public_key.swift packaging/macos/sparkle-ed25519.pub
 
 # Build the same transferable Release app as CI. Activate emsdk first.
 [macos]

@@ -1,11 +1,42 @@
 """Check the built app as Finder sees it, without opening a window."""
 
+from __future__ import annotations
+
 import argparse
 import os
 import plistlib
 import subprocess
 import sys
 from pathlib import Path
+
+FEED = "https://raw.githubusercontent.com/paulgessinger/nodehammer/appcast/appcast.xml"
+
+
+def check_sparkle(contents: Path, executable: Path, expected_version: str | None) -> None:
+    framework = contents / "Frameworks/Sparkle.framework"
+    current = framework / "Versions/Current"
+    if not current.is_symlink() or not current.resolve().is_relative_to(framework.resolve()):
+        sys.exit("Missing or external Sparkle framework version")
+    info = plistlib.loads((current / "Resources/Info.plist").read_bytes())
+    if info["CFBundleIdentifier"] != "org.sparkle-project.Sparkle":
+        sys.exit("Unexpected updater framework identifier")
+    if expected_version and info["CFBundleShortVersionString"] != expected_version:
+        sys.exit(f"Expected Sparkle {expected_version}, found {info['CFBundleShortVersionString']}")
+    libraries = subprocess.check_output(["otool", "-L", executable], text=True)
+    if f"@rpath/Sparkle.framework/Versions/{current.resolve().name}/Sparkle " not in libraries:
+        sys.exit("App is not linked to the embedded Sparkle framework")
+    for name in (
+        "Sparkle",
+        "Autoupdate",
+        "Updater.app/Contents/MacOS/Updater",
+        "XPCServices/Installer.xpc/Contents/MacOS/Installer",
+        "XPCServices/Downloader.xpc/Contents/MacOS/Downloader",
+    ):
+        path = current / name
+        if not path.is_file() or not os.access(path, os.X_OK):
+            sys.exit(f"Missing or non-executable Sparkle component: {path}")
+    if not (contents / "Resources/Sparkle-LICENSE").stat().st_size:
+        sys.exit("Empty Sparkle license")
 
 
 def check_macho(executable: Path, arch: str, minimum_os: str) -> None:
@@ -41,7 +72,7 @@ def check_macho(executable: Path, arch: str, minimum_os: str) -> None:
         sys.exit(f"External or missing Mach-O dependency: {name}")
 
 
-def check(app: Path, version: str, arch=None, minimum_os=None) -> None:
+def check(app: Path, version: str, arch=None, minimum_os=None, sparkle_version=None) -> None:
     contents = app / "Contents"
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     expected = {
@@ -50,7 +81,16 @@ def check(app: Path, version: str, arch=None, minimum_os=None) -> None:
         "CFBundleExecutable": "Nodehammer",
         "CFBundleShortVersionString": version,
         "CFBundleIconName": "nodehammer",
+        "SUFeedURL": FEED,
+        "SURequireSignedFeed": True,
+        "SURequireFeedBundleIdentifier": True,
+        "SUVerifyUpdateBeforeExtraction": True,
+        "SUAllowsPackageUpdates": False,
+        "SUEnableAutomaticChecks": True,
+        "SUScheduledCheckInterval": 86400,
     }
+    if "SUPublicEDKey" in info:
+        sys.exit("Development builds and CI candidates must have updates disabled")
     if minimum_os is not None:
         expected["LSMinimumSystemVersion"] = minimum_os
     for key, value in expected.items():
@@ -60,6 +100,7 @@ def check(app: Path, version: str, arch=None, minimum_os=None) -> None:
     executable = contents / "MacOS" / info["CFBundleExecutable"]
     if not executable.is_file() or not os.access(executable, os.X_OK):
         sys.exit(f"Missing or non-executable app binary: {executable}")
+    check_sparkle(contents, executable, sparkle_version)
     if arch is not None and minimum_os is not None:
         check_macho(executable, arch, minimum_os)
     if info["CFBundleIconFile"] not in ("nodehammer", "nodehammer.icns"):
@@ -86,7 +127,7 @@ def check(app: Path, version: str, arch=None, minimum_os=None) -> None:
     if exported != types or handlers != types.keys():
         sys.exit(f"Unexpected document associations: {exported=}, {handlers=}")
 
-    subprocess.run(["codesign", "--verify", "--strict", app], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
 
 
 if __name__ == "__main__":
@@ -95,7 +136,8 @@ if __name__ == "__main__":
     parser.add_argument("version")
     parser.add_argument("--arch")
     parser.add_argument("--minimum-os")
+    parser.add_argument("--sparkle-version")
     args = parser.parse_args()
     if bool(args.arch) != bool(args.minimum_os):
         parser.error("candidate checks require both --arch and --minimum-os")
-    check(args.app, args.version, args.arch, args.minimum_os)
+    check(args.app, args.version, args.arch, args.minimum_os, args.sparkle_version)

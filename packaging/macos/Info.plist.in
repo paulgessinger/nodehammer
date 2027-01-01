@@ -30,6 +30,21 @@
     <string>${NODEHAMMER_VERSION}</string>
     <key>NHWebRuntimeSchema</key>
     <integer>${NH_WEB_RUNTIME_SCHEMA}</integer>
+    <!-- Only local release preparation inserts SUPublicEDKey and starts Sparkle. -->
+    <key>SUFeedURL</key>
+    <string>https://raw.githubusercontent.com/paulgessinger/nodehammer/appcast/appcast.xml</string>
+    <key>SURequireSignedFeed</key>
+    <true/>
+    <key>SURequireFeedBundleIdentifier</key>
+    <true/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
+    <key>SUAllowsPackageUpdates</key>
+    <false/>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>CFBundleDocumentTypes</key>

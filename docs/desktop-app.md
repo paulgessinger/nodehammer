@@ -1,9 +1,10 @@
 # Nodehammer desktop app and release plan
 
-**Stages 1 and 2 are implemented.** Use `just app` for development or
+**Stages 1 through 3 are implemented.** Use `just app` for development or
 [`just app-candidate`](#2-build-a-movable-app-locally-and-in-ci) for a
 self-contained Release build. Both use an ad hoc signature, a placeholder
-build number of 1 and no updater. Stages 3 and 4 cover Sparkle and distribution.
+build number of 1 and [Sparkle with checks disabled](#3-add-sparkle-to-the-app).
+Stage 4 covers local signing, notarization and publication.
 
 For development, install the [native build prerequisites](../README.md#building),
 select Xcode 26 or later for `xcrun` and run these commands from the repository root.
@@ -36,13 +37,14 @@ number. CI prepares project drafts. A maintainer's Mac handles signing,
 notarization and final publication for both kinds of Mac build.
 
 Start with Apple silicon, matching the current macOS archive. Keep the CLI,
-SDK, wheels and web viewer available as they are today. The first two commands
+SDK, wheels and web viewer available as they are today. The first three commands
 are in the [Justfile](../Justfile). The remaining commands are planned.
 
 | Command | Result | Where it runs |
 | --- | --- | --- |
 | `just app` | Runnable `build/app/Nodehammer.app` with an ad hoc signature and updates disabled | Local Mac |
 | `just app-candidate` | Tested Release bundle, bundled web runtime and build manifest | Local Mac, same packaging script in CI |
+| `just sparkle-public-key` | Export or verify the public key from the dedicated 1Password item | Maintainer's Mac |
 | `just notarize-app <candidate>` | Numbered, verified and stapled DMG, with no GitHub writes | Maintainer's Mac |
 | `just publish-macos v0.4.0` | Finish the project draft prepared by CI, including the DMG | Maintainer's Mac |
 | `just publish-macos main` | Ship a numbered Mac-only update from a successful main build | Maintainer's Mac |
@@ -82,6 +84,22 @@ Open a recording privately and check that it stays out of the project.
 Save a PNG outside the checkout, then cancel another export and check
 that no extra file appears.
 
+### Follow-up for Finder document icons
+
+Start with `.nhproj`. These are proposed Finder Kind labels and artwork.
+
+| Extension | Kind | Artwork |
+| --- | --- | --- |
+| `.nhproj` | Nodehammer Project | Full-color Nodehammer logo |
+| `.nhb` | Nodehammer Geometry | Blue geometry symbol |
+| `.nhe` | Nodehammer Events | Orange particle tracks |
+
+Update the existing document declarations in [Info.plist.in](../packaging/macos/Info.plist.in)
+and bundle the artwork in `Nodehammer.app`. Consider Apple's
+[native document icons](https://developer.apple.com/documentation/bundleresources/information-property-list/utexportedtypedeclarations/uttypeicons)
+with a folded-paper outline, badge and extension label. Verify all three
+Kind labels and icons in Finder on the supported macOS versions.
+
 ## 2. Build a movable app locally and in CI
 
 For a local candidate, use an Apple silicon Mac with the development
@@ -100,7 +118,8 @@ It writes two files to `build/app-candidate/`.
 - `Nodehammer.app.zip` contains a single `Nodehammer.app` with the icon,
   embedded web viewer, project license and [dependency notices](../cmake/ThirdPartyLicenses.cmake).
 - `manifest.json` records the source commit, tag when present, tracked edits,
-  full and short versions, web schema, architecture, minimum OS and ZIP SHA-256.
+  full and short versions, web schema, Sparkle version, architecture, minimum OS
+  and ZIP SHA-256.
   Use a clean checkout for a candidate intended for signing.
 
 The [macOS CI job](../.github/workflows/ci.yml) builds the app in the same
@@ -134,20 +153,62 @@ takes precedence via the [runtime locator](../src/web/runtime_locator.cpp).
 
 ## 3. Add Sparkle to the app
 
-Follow MFlow's `Mac/UpdateCheck.swift` and `Mac/Info.plist`. Pin a Sparkle 2
-binary distribution by version and checksum. Embed its framework under
-`Contents/Frameworks`, include its license and use the matching signing tools locally. Keep one
-[`SPUStandardUpdaterController`](https://sparkle-project.org/documentation/)
-on the main thread. Add **Check for Updates…** to the existing app menu and
-offer daily checks. Enable production updates only during local release
-preparation. An update restart must respect the viewer's unsaved-project prompt.
+The [app target](../cmake/MacApp.cmake) downloads the
+[Sparkle 2.11.2 binary release](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.2)
+and verifies its SHA-256. Only the app links Sparkle. The bundle contains
+`Contents/Frameworks/Sparkle.framework` with its signed helpers and
+`Contents/Resources/Sparkle-LICENSE`. The matching signing tools stay in
+`build/Release/_deps/nh_sparkle-src/bin/` after a local candidate build.
 
-Use a dedicated, backed-up nodehammer Ed25519 key in 1Password. Commit only
-`SUPublicEDKey` and the public feed URL. Enable
-[`SURequireSignedFeed` and `SUVerifyUpdateBeforeExtraction`](https://sparkle-project.org/documentation/customization/).
-Keep the initial Developer ID app outside the App Sandbox so existing file
-access and watchers continue to work. MFlow's Share extension and sandbox
-entitlements serve different needs.
+Following MFlow's `Mac/UpdateCheck.swift`, the [app menu](../src/desktop/updates_macos.mm)
+uses one [standard updater controller](https://sparkle-project.org/documentation/)
+on the main thread. Development apps and CI candidates omit `SUPublicEDKey`.
+**Check for Updates…** stays disabled and the app never starts the updater,
+even if an installed release previously enabled automatic checks.
+
+In a release, **Check for Updates…** checks immediately. **Automatically Check
+for Updates** defaults to daily checks. **Include Preview Updates** opts in
+to the `preview` channel alongside stable releases. Both settings persist.
+Sparkle uses normal app termination on restart, which goes through the
+[viewer's unsaved-project prompt](../src/viewer/platform_macos.mm). The app
+stays outside the App Sandbox to preserve file access and watchers.
+
+### Set up the signing key once
+
+The [public key](../packaging/macos/sparkle-ed25519.pub) is already provisioned.
+On a new maintainer's Mac, use the existing **Nodehammer Sparkle** item in the
+**Private** 1Password vault and run `just sparkle-public-key` to verify it.
+Never regenerate the key for a new version, build or machine.
+
+For initial setup only, create a **Password** item, pause clipboard history
+and generate a dedicated Ed25519 seed.
+
+```sh
+openssl rand -base64 32 | tr -d '\n' | pbcopy
+```
+
+Paste into the password field, save the item and clear the clipboard with
+`pbcopy </dev/null`. Keep a secure backup. Losing this key can prevent
+existing installations from updating.
+
+With the 1Password CLI signed in, run `just sparkle-public-key`. It pipes
+`op://Private/Nodehammer Sparkle/password` directly to
+[CryptoKit](../scripts/sparkle_public_key.swift). Commit only the resulting
+`packaging/macos/sparkle-ed25519.pub`. Repeating the command verifies the
+existing file and refuses to replace a different key. CI never runs this recipe.
+
+During local release preparation, insert the public file's trimmed text as
+`SUPublicEDKey` in the staged copy's `Contents/Info.plist` alongside its build
+number, before Developer ID signing. The [plist template](../packaging/macos/Info.plist.in)
+requires a [signed feed and verification before extraction](https://sparkle-project.org/documentation/customization/).
+The appcast's `<channel>` must include
+`<sparkle:bundleIdentifier>com.paulgessinger.nodehammer</sparkle:bundleIdentifier>`.
+Only the public key and [feed URL](#let-sparkle-discover-each-release) ship.
+
+With the app enabled, `just test` runs the [bundle check](../tests/viewer/check_macos_bundle.py)
+and a [signing test](../tests/viewer/check_sparkle_signing.py). The latter uses
+a disposable key to sign a fixture download and appcast, verifies both and
+rejects modified copies. It needs neither 1Password nor a live feed.
 
 ## 4. One immutable release per distributed build
 
@@ -225,7 +286,8 @@ their runtime compatibility check.
    draft reuses its number. A standalone notarization run only proposes a
    number until publication checks it again.
    Serialize publishers and recheck the previous build before publishing.
-   Stamp a staged app copy before signing.
+   Stamp the staged app copy with the build number and
+   [Sparkle public key](#set-up-the-signing-key-once) before signing.
 3. **Sign and notarize.** Adapt MFlow's `Scripts/publish-release.py`. Sign
    Sparkle's nested helpers and XPC services, the framework, then the app
    with [Developer ID Application, hardened runtime and timestamps](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).

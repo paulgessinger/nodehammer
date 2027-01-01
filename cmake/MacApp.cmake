@@ -1,9 +1,21 @@
+# The binary release contains the matching sign_update tool for local publication.
+# Keep both the download and the framework link exclusive to the app target.
+set(NH_SPARKLE_VERSION 2.11.2)
+FetchContent_Declare(nh_sparkle
+    URL "https://github.com/sparkle-project/Sparkle/releases/download/${NH_SPARKLE_VERSION}/Sparkle-${NH_SPARKLE_VERSION}.tar.xz"
+    URL_HASH SHA256=5bf1bedbee125ed4de7fa2499969976ba5bd8e2a5bd0c2e3a6ad8757178ac528
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(nh_sparkle)
+set(_nh_sparkle_framework "${nh_sparkle_SOURCE_DIR}/Sparkle.framework")
+
 # Keep the GUI entry point and Finder resources out of the CLI and SDK.
 add_executable(nodehammer_app MACOSX_BUNDLE
     src/desktop/main_macos.mm
+    src/desktop/updates_macos.mm
     src/desktop/launch.cpp
 )
-target_link_libraries(nodehammer_app PRIVATE nodehammer_viewer)
+target_link_libraries(nodehammer_app PRIVATE nodehammer_viewer "${_nh_sparkle_framework}")
 nh_set_compiler_options(nodehammer_app)
 
 # Keep the source identity and web contract with the binary when it moves.
@@ -61,8 +73,16 @@ set_target_properties(nodehammer_app PROPERTIES
 # The signature covers resources and metadata too. Re-sign after icon-only
 # and plist-only changes, even when the C++ objects have not changed.
 set_property(TARGET nodehammer_app APPEND PROPERTY LINK_DEPENDS
+    "${_nh_sparkle_framework}/Sparkle" "${nh_sparkle_SOURCE_DIR}/LICENSE"
     ${_nh_app_resources} "$<TARGET_BUNDLE_CONTENT_DIR:nodehammer_app>/Info.plist")
+# Preserve the versioned symlinks and the upstream signatures of the nested
+# helpers. Start fresh so a framework upgrade cannot leave stale files behind.
+set(_nh_embedded_sparkle "$<TARGET_BUNDLE_CONTENT_DIR:nodehammer_app>/Frameworks/Sparkle.framework")
 add_custom_command(TARGET nodehammer_app POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_nh_embedded_sparkle}"
+    COMMAND ditto "${_nh_sparkle_framework}" "${_nh_embedded_sparkle}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${nh_sparkle_SOURCE_DIR}/LICENSE"
+        "$<TARGET_BUNDLE_CONTENT_DIR:nodehammer_app>/Resources/Sparkle-LICENSE"
     COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:nodehammer_app>"
     VERBATIM
 )
