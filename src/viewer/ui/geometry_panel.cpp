@@ -255,21 +255,20 @@ void renderHierarchy(UiState &state, const ViewerUiContext &ctx, const UiActions
         ImGui::TextDisabled(ctx.scene_uploaded ? "No geometry available" : "Loading geometry...");
         return;
     }
-    if (state.mode == DesktopMode::Advanced) {
-        heading("Pick mode");
-        int mode = static_cast<int>(*ctx.pick_mode);
-        constexpr const char *options[] = {"Auto", "Detector", "Sensitive"};
-        ImGui::BeginGroup();
-        if (segmented("pick", mode, std::span(options).first(tree->hasSensitive() ? 3 : 2))) {
-            *ctx.pick_mode = static_cast<PickMode>(mode);
-        }
-        ImGui::EndGroup();
-        ImGui::SetItemTooltip(
-            "Auto picks events even through material. Detector picks the visible surface.\n%s",
-            tree->hasSensitive() ? "Sensitive looks through passive material."
-                                 : "No sensitive placements identified in this geometry.");
-        ImGui::Separator();
+    heading("Pick mode");
+    int mode = static_cast<int>(*ctx.pick_mode);
+    constexpr const char *options[] = {"Auto", "Detector", "Sensitive"};
+    ImGui::BeginGroup();
+    if (segmented("pick", mode, std::span(options).first(tree->hasSensitive() ? 3 : 2))) {
+        *ctx.pick_mode = static_cast<PickMode>(mode);
     }
+    ImGui::EndGroup();
+    ImGui::SetItemTooltip(
+        "Auto picks events even through material. Detector picks the visible surface.\n%s",
+        tree->hasSensitive() ? "Sensitive looks through passive material."
+                             : "No sensitive placements identified in this geometry.");
+    ImGui::Separator();
+
     const auto &style = ImGui::GetStyle();
     const float show_width = ImGui::CalcTextSize("Show all").x + 2.f * style.FramePadding.x;
     const float buttons_width = ImGui::GetFrameHeight() + style.ItemSpacing.x + show_width;

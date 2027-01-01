@@ -124,7 +124,7 @@ void main() {
     if (coverage <= cut_end.z) {
         discard;
     }
-    vec3 color = mix(vec3(0.01, 1.6, 1.25), vec3(2.5, 0.65, 0.015), v_style.y);
+    vec3 color = mix(vec3(0.01, 0.95, 0.90), vec3(1.0, 0.65, 0.015), v_style.y);
     frag_color = vec4(color, coverage);
 }
 @end

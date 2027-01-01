@@ -350,6 +350,8 @@ struct App::Impl {
     SceneRenderer *active_renderer{}; ///< last renderer drawn; for UI stats
     SceneRenderTarget scene_rt;
     SceneRenderTarget xray_rt;
+    ColorRenderTarget display_rt;
+    bool display_ready{};
     // AO targets, all sized to ao_resolution_scale of the *scaled* scene
     // resolution (coupled to the depth buffer the GTAO pass reads — computing AO
     // at a different resolution than its source depth quantizes it to the
@@ -357,11 +359,7 @@ struct App::Impl {
     //
     // `ao_rt_raw` is the GTAO output (transient; only allocated when denoise is
     // on, since denoise reads it and writes the final target). `ao_rt` holds
-    // this frame's final AO (denoised, or raw when denoise is off) and is
-    // consumed *this same frame* by the composite pass — no ping-pong or
-    // frame-late history, because the composite runs after the AO pass. AO is
-    // recomputed every rendered frame so it tracks the geometry as the camera
-    // moves. `ao_valid` gates the composite sample until the first AO write.
+    // this frame's final AO, sampled while resolving detector color.
     AoRenderTarget ao_rt_raw;
     AoRenderTarget ao_rt;
     bool ao_valid{false};
@@ -669,7 +667,7 @@ struct App::Impl {
     // backend pixel formats. Fed to DynamicRenderScale, which owns the
     // memory-budget clamp arithmetic (the GPU-format part stays here; the pure
     // math moved into the controller).
-    [[nodiscard]] float sceneTargetBytesPerScenePx(bool xray) const;
+    [[nodiscard]] float sceneTargetBytesPerScenePx(bool xray, bool display) const;
     void ensureSceneTarget(uint32_t width, uint32_t height);
     void syncBrowserUrl() const;
     void addProjectPath(const std::filesystem::path &path);
@@ -2022,14 +2020,9 @@ void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport, bool focus) {
     auto index = DetectorTree::none;
     try {
         if (pick_mode == PickMode::Sensitive) {
-            if (tree->nodes()) {
-                const auto hit = detector_picker.pickSensitive(
-                    active, camera, cfg, pixel, viewport, baked, visible,
-                    [&](std::uint64_t ordinal) { return tree->sensitive(ordinal); },
-                    *tree->source(), *tree->nodes(), quality, size, top);
-                if (hit) {
-                    index = tree->find(*hit);
-                }
+            if (const auto hit = detector_picker.pickSensitive(active, camera, cfg, pixel, viewport,
+                                                               baked, *tree, quality, size, top)) {
+                index = tree->find(*hit);
             }
         } else if (const auto hit = detector_picker.pick(active, camera, cfg, pixel, viewport,
                                                          baked, visible, quality, size, top)) {
@@ -2240,7 +2233,7 @@ void App::Impl::ensureSceneTarget(uint32_t width, uint32_t height) {
     }
 }
 
-float App::Impl::sceneTargetBytesPerScenePx(bool xray) const {
+float App::Impl::sceneTargetBytesPerScenePx(bool xray, bool display) const {
     // Per-pixel byte cost of the resolution-scaling offscreen targets — the
     // GPU-format-dependent input to DynamicRenderScale's memory-budget clamp.
     // The targets that grow with resolution are scene color + scene depth (full
@@ -2275,6 +2268,9 @@ float App::Impl::sceneTargetBytesPerScenePx(bool xray) const {
     if (xray) {
         // The nearest event surface uses a second color/depth pair at scene resolution.
         bytes_per_scene_px *= 2.f;
+    }
+    if (display) {
+        bytes_per_scene_px += bytes_per_pixel(color_fmt);
     }
     if (quality.enable_ao && aoSupported()) {
         const float ao_scale = std::clamp(quality.ao_resolution_scale, 0.25f, 1.0f);
@@ -2478,6 +2474,11 @@ void App::Impl::render(bool loading_screen) {
     const bool draw_xray = draw_detector && (draw_events || draw_outlines) &&
                            (cfg.event_xray == EventXray::All ||
                             (cfg.event_xray == EventXray::Selected && events.current.selection));
+    const bool draw_geometry_outline = draw_detector && geometry && geometry->hasOutline() &&
+                                       !geometry->rows().at(geometry->selection()).hidden &&
+                                       quality.debug_view != DebugView::Overdraw;
+    const bool overlays = draw_events || draw_outlines || draw_geometry_outline;
+    const bool resolve_display = overlays && quality.debug_view == DebugView::Off;
     const DynamicRenderScale::Inputs dyn_inputs{
         .frame_ms = frame_interval_ms,
         .now_seconds = now,
@@ -2487,7 +2488,7 @@ void App::Impl::render(bool loading_screen) {
         .fb_w = fb_width,
         .fb_h = fb_height,
         .limits = {static_cast<std::uint32_t>(sg_query_limits().max_image_size_2d)},
-        .bytes_per_scene_px = sceneTargetBytesPerScenePx(draw_xray),
+        .bytes_per_scene_px = sceneTargetBytesPerScenePx(draw_xray, resolve_display),
         .bytes_per_history_px = request_aa ? (format == SG_PIXELFORMAT_RGBA16F ? 8.f : 4.f) : 0.f,
     };
     const float render_scale = dyn_scale_.update(quality, cam_snapshot, dyn_inputs);
@@ -2580,7 +2581,21 @@ void App::Impl::render(bool loading_screen) {
     // is the only timing that sees past sokol_app's uninstrumented Present().
     gpu_pass_timer_.beginFrame();
 
+    const AoRenderTarget empty_ao{};
+    const auto draw_composite = [&](CompositePass::Stage stage, int sample = 0) {
+        const bool resolve = stage == CompositePass::Stage::BeforeOverlays;
+        composite.draw(scene_rt, ao_valid ? ao_rt : empty_ao, ao_pass, quality, camera.near_plane,
+                       camera.far_plane, scene_renderer.iblPrefilterView(),
+                       scene_renderer.iblCubeSampler(), glm::inverse(view_proj), camera.eye(),
+                       sample, resolve ? CollisionLight{} : collision.project(view_proj, aspect),
+                       stage, display_rt.color_texture_view);
+    };
+
     if (frame.render_scene) {
+        display_ready = false;
+        if (!resolve_display) {
+            display_rt.destroy();
+        }
         // Only the visible renderer needs shadow maps as we switch between
         // the live cut preview and the baked geometry.
         if (active_renderer && (active_renderer != &renderer || !draw_detector)) {
@@ -2731,88 +2746,13 @@ void App::Impl::render(bool loading_screen) {
             }
         }
 
-        // Only detector depth participates in the X-ray comparison. Normal
-        // draws below still own all event fragments in front of the detector.
-        if (draw_xray && xray_error.empty()) {
-            try {
-                blit_pass_.drawXray(xray_rt);
-            } catch (const std::exception &error) {
-                xray_error = error.what();
-            }
-        }
-        std::string render_error;
-        if (draw_events) {
-            try {
-                event_renderer.render(events.current, camera, view_proj, scene_rt.color_format, cfg,
-                                      event_height, EventRenderer::Target::Scene, collision);
-            } catch (const std::exception &error) {
-                render_error = error.what();
-            }
-        }
-        std::string geometry_error;
-        if (draw_detector && geometry && geometry->hasOutline() &&
-            !geometry->rows().at(geometry->selection()).hidden &&
-            quality.debug_view != DebugView::Overdraw) {
-            // The inspected placement is geometry, independent of event clipping and visibility.
-            auto clipping = cfg;
-            clipping.event_full_azimuth = false;
-            try {
-                geometry_outline.render(camera, view_proj, scene_rt.width, scene_rt.height,
-                                        scene_rt.color_format, clipping, true, outline_scale);
-            } catch (const std::exception &error) {
-                geometry_error = error.what();
-            }
-        }
-        std::string outline_error;
-        if (draw_outlines) {
-            try {
-                outline_renderer.render(camera, view_proj, scene_rt.width, scene_rt.height,
-                                        scene_rt.color_format, cfg, cfg.event_outline_xray,
-                                        outline_scale);
-            } catch (const std::exception &error) {
-                outline_error = error.what();
-            }
-        }
+        // Run GTAO and its bilateral filter on detector depth alone.
+        const bool ao_active = quality.enable_ao && quality.debug_view == DebugView::Off &&
+                               ao_rt.color.id != SG_INVALID_ID && draw_detector &&
+                               (!quality.enable_ao_denoise || ao_rt_raw.color.id != SG_INVALID_ID);
         sg_end_pass();
         gpu_pass_timer_.stamp("scene");
-        if (!xray_error.empty()) {
-            cfg.event_xray = EventXray::Off;
-            ++scene_revision_;
-            notifications.error(std::format("X-ray unavailable: {}", xray_error));
-            std::println(stderr, "viewer: X-ray unavailable: {}", xray_error);
-            if (bench_pending_ || bench_ || startup_screenshot_pending || exporter_.active()) {
-                event_render_failed = true;
-                sapp_quit();
-            }
-        }
-        if (!geometry_error.empty()) {
-            geometry_outline.clear();
-            geometry->outline = {};
-            geometry_dirty = true;
-            notifications.error(std::format("Geometry outline: {}", geometry_error));
-        }
-        if (!outline_error.empty()) {
-            outlineError(outline_error);
-        }
-        if (!render_error.empty()) {
-            eventError(render_error);
-        }
-
-        // Pass 2 (optional) — GTAO, then an optional bilateral denoise, landing
-        // this frame's final AO in `ao_rt`. Skipped entirely when AO is disabled
-        // or a depth-debug view is active.
-        //
-        // With denoise on: GTAO writes ao_rt_raw, then the denoise reads raw +
-        // scene depth and writes ao_rt. With denoise off: GTAO writes ao_rt
-        // directly (no raw needed). The composite (below, same frame) samples
-        // ao_rt — current-frame, no lag.
-        //
-        // AO is recomputed every rendered frame so it tracks the geometry as the
-        // camera moves. We do NOT freeze it during motion — a frozen
-        // screen-space AO smears across the moving geometry (ghosting).
-        const bool ao_active = quality.enable_ao && quality.debug_view == DebugView::Off &&
-                               ao_rt.color.id != SG_INVALID_ID && scene_uploaded &&
-                               (!quality.enable_ao_denoise || ao_rt_raw.color.id != SG_INVALID_ID);
+        ao_valid = false;
         if (ao_active) {
             // GTAO target: the raw scratch when we'll denoise, else ao_rt directly.
             AoRenderTarget &gtao_target = quality.enable_ao_denoise ? ao_rt_raw : ao_rt;
@@ -2837,8 +2777,102 @@ void App::Impl::render(bool loading_screen) {
                 gpu_pass_timer_.stamp("denoise");
             }
 
-            // ao_rt now holds this frame's final AO; the composite below reads it.
             ao_valid = true;
+        }
+
+        // Resolve the sky, AO and exposure before events can change the depth
+        // used for sky classification. Keep FXAA after all overlay blending.
+        if (resolve_display && composite.prepareDisplay(scene_rt.color_format) &&
+            (display_rt.matches(want_w, want_h, scene_rt.color_format) ||
+             display_rt.create(want_w, want_h, scene_rt.color_format, "detector_display"))) {
+            sg_pass pass{};
+            pass.label = "detector_display";
+            pass.action.colors[0].load_action = SG_LOADACTION_DONTCARE;
+            pass.attachments = display_rt.passAttachments();
+            sg_begin_pass(&pass);
+            draw_composite(CompositePass::Stage::BeforeOverlays);
+            sg_end_pass();
+            display_ready = true;
+        }
+        if (overlays) {
+            // Reuse detector depth for X-ray and visible event tests. Debug
+            // views and allocation failure retain the original scene target.
+            auto resume = scene_pass;
+            resume.label = "overlays";
+            if (display_ready) {
+                resume.attachments.colors[0] = display_rt.color_attachment_view;
+            }
+            resume.action.colors[0].load_action = SG_LOADACTION_LOAD;
+            resume.action.depth.load_action = SG_LOADACTION_LOAD;
+            sg_begin_pass(&resume);
+        }
+
+        // Only detector depth participates in the X-ray comparison. Normal
+        // draws below still own all event fragments in front of the detector.
+        if (draw_xray && xray_error.empty()) {
+            try {
+                blit_pass_.drawXray(xray_rt);
+            } catch (const std::exception &error) {
+                xray_error = error.what();
+            }
+        }
+        std::string render_error;
+        if (draw_events) {
+            try {
+                event_renderer.render(events.current, camera, view_proj, scene_rt.color_format, cfg,
+                                      event_height, EventRenderer::Target::Scene, collision);
+            } catch (const std::exception &error) {
+                render_error = error.what();
+            }
+        }
+        std::string geometry_error;
+        if (draw_geometry_outline) {
+            // Show the full selected sensor even when the wedge cuts through it.
+            // Passive placements still follow the detector cut.
+            auto clipping = cfg;
+            clipping.event_full_azimuth = geometry->rows().at(geometry->selection()).sensitive;
+            try {
+                geometry_outline.render(camera, view_proj, scene_rt.width, scene_rt.height,
+                                        scene_rt.color_format, clipping, true, outline_scale);
+            } catch (const std::exception &error) {
+                geometry_error = error.what();
+            }
+        }
+        std::string outline_error;
+        if (draw_outlines) {
+            try {
+                outline_renderer.render(camera, view_proj, scene_rt.width, scene_rt.height,
+                                        scene_rt.color_format, cfg, cfg.event_outline_xray,
+                                        outline_scale);
+            } catch (const std::exception &error) {
+                outline_error = error.what();
+            }
+        }
+        if (overlays) {
+            sg_end_pass();
+            gpu_pass_timer_.stamp("overlays");
+        }
+        if (!xray_error.empty()) {
+            cfg.event_xray = EventXray::Off;
+            ++scene_revision_;
+            notifications.error(std::format("X-ray unavailable: {}", xray_error));
+            std::println(stderr, "viewer: X-ray unavailable: {}", xray_error);
+            if (bench_pending_ || bench_ || startup_screenshot_pending || exporter_.active()) {
+                event_render_failed = true;
+                sapp_quit();
+            }
+        }
+        if (!geometry_error.empty()) {
+            geometry_outline.clear();
+            geometry->outline = {};
+            geometry_dirty = true;
+            notifications.error(std::format("Geometry outline: {}", geometry_error));
+        }
+        if (!outline_error.empty()) {
+            outlineError(outline_error);
+        }
+        if (!render_error.empty()) {
+            eventError(render_error);
         }
     } else {
         // Reuse the scene targets or a completed progressive image.
@@ -2853,20 +2887,8 @@ void App::Impl::render(bool loading_screen) {
     // submission cost (encode_ms) from the GPU-bound stall (present_ms).
     const uint64_t present_start = stm_now();
 
-    // Composite samples this frame's final AO (ao_rt) for its scalar multiply.
-    // When no AO has been written (AO off, first frame, or a resize), an empty
-    // target makes composite's `ao_on` check fall back to its 1×1 white dummy.
-    // Sourced from a persistent member so this works for a cached scene too.
-    const AoRenderTarget composite_ao_empty{};
-    const AoRenderTarget &composite_ao_target = ao_valid ? ao_rt : composite_ao_empty;
-
-    const auto draw_composite = [&](int sample = 0) {
-        composite.draw(scene_rt, composite_ao_target, ao_pass, quality, camera.near_plane,
-                       camera.far_plane, scene_renderer.iblPrefilterView(),
-                       scene_renderer.iblCubeSampler(), glm::inverse(view_proj), camera.eye(),
-                       sample, collision.project(view_proj, aspect));
-    };
-
+    const auto final_stage =
+        display_ready ? CompositePass::Stage::AfterOverlays : CompositePass::Stage::Scene;
     // Blend only the finished scene, including tone mapping and optional FXAA.
     // The UI is drawn later, so text and cursor movement never enter history.
     if (frame.sample > 0) {
@@ -2878,7 +2900,7 @@ void App::Impl::render(bool loading_screen) {
         pass.attachments = aa_history_.passAttachments();
         pass.label = "progressive_aa_pass";
         sg_begin_pass(&pass);
-        draw_composite(frame.sample);
+        draw_composite(final_stage, frame.sample);
         sg_end_pass();
     }
 
@@ -2894,7 +2916,7 @@ void App::Impl::render(bool loading_screen) {
     if (frame.use_history) {
         blit_pass_.draw(aa_history_.color_texture_view);
     } else {
-        draw_composite();
+        draw_composite(final_stage);
     }
     ImGui_ImplSokol_Draw();
     sg_end_pass();
@@ -2914,7 +2936,7 @@ void App::Impl::render(bool loading_screen) {
         export_pass.attachments = exporter_.outTarget().passAttachments();
         export_pass.label = "export_pass";
         sg_begin_pass(&export_pass);
-        draw_composite();
+        draw_composite(final_stage);
         sg_end_pass();
         gpu_pass_timer_.stamp("export");
     }
@@ -2942,7 +2964,7 @@ void App::Impl::render(bool loading_screen) {
         grab_pass.attachments = bench_grab_rt_.passAttachments();
         grab_pass.label = "bench_grab_pass";
         sg_begin_pass(&grab_pass);
-        draw_composite();
+        draw_composite(final_stage);
         sg_end_pass();
         bench_capture_issued_ = true;
     }
@@ -5242,6 +5264,7 @@ void App::Impl::onCleanup() {
     bench_grab_rt_.destroy();
     bench_readback_.reset();
     scene_rt.destroy();
+    display_rt.destroy();
     xray_rt.destroy();
     event_renderer.release();
     outline_renderer.release();

@@ -156,8 +156,7 @@ sg_pipeline OutlineRenderer::ensurePipeline(sg_pixel_format color_format, Pass p
         attr.format = SG_VERTEXFORMAT_FLOAT4;
         attr.offset = static_cast<int>(i * sizeof(glm::vec4));
     }
-    // Scene compositing uses depth to identify the sky. The X-ray pass
-    // needs the nearest event depth to compare with the detector.
+    // The X-ray pass needs the nearest event depth to compare with the detector.
     desc.depth.write_enabled = true;
     desc.depth.compare = pass == Pass::Overlay ? SG_COMPAREFUNC_ALWAYS
                          : useReversedZ()      ? SG_COMPAREFUNC_GREATER_EQUAL

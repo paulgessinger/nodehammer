@@ -6,11 +6,9 @@
 #include <functional>
 #include <optional>
 
-namespace nodehammer::tessellation {
-class OccurrenceNodes;
-}
-
 namespace nodehammer::viewer {
+
+class DetectorTree;
 
 /// Clicks are in top-left viewport coordinates. Pass the offscreen target
 /// dimensions and its fragment origin for wire and hull LOD sampling.
@@ -26,14 +24,12 @@ class DetectorPicker {
          const RenderQualitySettings &quality = {}, glm::vec2 render_size = {},
          bool origin_top_left = true);
 
-    /// Return the original placement ordinal, testing only contributors of a
-    /// visible merge. The source and occurrence index must belong together.
-    [[nodiscard]] std::optional<std::uint64_t> pickSensitive(
-        const ir::render::Scene &scene, const Camera &camera, const Config &cfg, glm::vec2 pixel,
-        glm::vec2 viewport, bool cut_ready, const Filter &visible,
-        const std::function<bool(std::uint64_t)> &sensitive, const ir::semantic::Scene &source,
-        const tessellation::OccurrenceNodes &sourceNodes, const RenderQualitySettings &quality = {},
-        glm::vec2 render_size = {}, bool origin_top_left = true);
+    /// Resolve sensitive source placements inside visible merged geometry.
+    [[nodiscard]] std::optional<std::uint64_t>
+    pickSensitive(const ir::render::Scene &scene, const Camera &camera, const Config &cfg,
+                  glm::vec2 pixel, glm::vec2 viewport, bool cut_ready, const DetectorTree &tree,
+                  const RenderQualitySettings &quality = {}, glm::vec2 render_size = {},
+                  bool origin_top_left = true);
 
     /// Local bounds shared by instances. Clear caches when retiring a scene.
     [[nodiscard]] std::optional<MeshBounds> bounds(const ir::render::Scene &scene,

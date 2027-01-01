@@ -113,10 +113,29 @@ void CompositePass::initialize() {
     initialized_ = true;
 }
 
+bool CompositePass::prepareDisplay(sg_pixel_format format) {
+    if (format != display_format_) {
+        sg_destroy_pipeline(display_pipeline_);
+        sg_pipeline_desc desc{};
+        desc.shader = shader_;
+        desc.layout.attrs[ATTR_composite_composite_a_pos].format = SG_VERTEXFORMAT_FLOAT2;
+        desc.depth.pixel_format = SG_PIXELFORMAT_NONE;
+        desc.colors[0].pixel_format = format;
+        desc.sample_count = 1;
+        desc.label = "detector_display";
+        display_pipeline_ = sg_make_pipeline(&desc);
+        display_format_ = format;
+    }
+    return sg_query_pipeline_state(display_pipeline_) == SG_RESOURCESTATE_VALID;
+}
+
 void CompositePass::release() {
     if (!initialized_) {
         return;
     }
+    sg_destroy_pipeline(display_pipeline_);
+    display_pipeline_ = {};
+    display_format_ = SG_PIXELFORMAT_NONE;
     if (pipeline_.id != SG_INVALID_ID) {
         sg_destroy_pipeline(pipeline_);
         pipeline_ = sg_pipeline{};
@@ -141,26 +160,30 @@ void CompositePass::draw(const SceneRenderTarget &scene_target, const AoRenderTa
                          const AoPass &ao_pass, const RenderQualitySettings &quality,
                          float near_plane, float far_plane, sg_view background_env,
                          sg_sampler env_sampler, const glm::mat4 &inv_view_proj,
-                         const glm::vec3 &camera_pos, int accumulation_sample,
-                         CollisionLight light) {
+                         const glm::vec3 &camera_pos, int accumulation_sample, CollisionLight light,
+                         Stage stage, sg_view display) {
     const bool accumulating = accumulation_sample > 0;
     if (!initialized_ || scene_target.color.id == SG_INVALID_ID ||
         (accumulating && accumulation_format_ == SG_PIXELFORMAT_NONE)) {
         return;
     }
 
-    sg_apply_pipeline(accumulating ? accumulation_pipeline_ : pipeline_);
+    const bool resolve = stage == Stage::BeforeOverlays;
+    const bool resolved = stage == Stage::AfterOverlays;
+    sg_apply_pipeline(resolve        ? display_pipeline_
+                      : accumulating ? accumulation_pipeline_
+                                     : pipeline_);
 
     // AO binding: real AO target view+sampler when AO is on, AoPass's 1×1
     // white dummy otherwise. Keeping the binding always-valid avoids a
     // second composite pipeline variant.
-    const bool ao_on = quality.enable_ao && ao_target.color.id != SG_INVALID_ID;
+    const bool ao_on = !resolved && quality.enable_ao && ao_target.color.id != SG_INVALID_ID;
     const sg_view ao_view = ao_on ? ao_target.color_texture_view : ao_pass.dummyView();
     const sg_sampler ao_sampler = ao_on ? ao_target.sampler : ao_pass.dummySampler();
 
     sg_bindings bind{};
     bind.vertex_buffers[0] = vbuf_;
-    bind.views[VIEW_composite_scene_color] = scene_target.color_texture_view;
+    bind.views[VIEW_composite_scene_color] = resolved ? display : scene_target.color_texture_view;
     bind.views[VIEW_composite_scene_depth] = scene_target.depth_texture_view;
     bind.views[VIEW_composite_ao_map] = ao_view;
     bind.views[VIEW_composite_background_env] = background_env;
@@ -184,7 +207,7 @@ void CompositePass::draw(const SceneRenderTarget &scene_target, const AoRenderTa
     const float inv_h =
         (scene_target.height > 0) ? 1.0f / static_cast<float>(scene_target.height) : 0.0f;
     const auto fxaa = quality.compositeFxaa(accumulating);
-    params.fxaa_params[0] = fxaa.enabled ? 1.0f : 0.0f;
+    params.fxaa_params[0] = !resolve && fxaa.enabled ? 1.0f : 0.0f;
     params.fxaa_params[1] = inv_w;
     params.fxaa_params[2] = inv_h;
     params.fxaa_params[3] = accumulating ? 1.0f / static_cast<float>(accumulation_sample) : 1.0f;
@@ -224,7 +247,7 @@ void CompositePass::draw(const SceneRenderTarget &scene_target, const AoRenderTa
     }
     params.tonemap_params[0] = exposure;
     params.tonemap_params[1] = tm_mode;
-    params.tonemap_params[2] = 0.0f;
+    params.tonemap_params[2] = resolved ? 1.f : 0.f;
     params.tonemap_params[3] = 0.0f;
 
     // AO is applied here, current-frame: a single scalar multiply on the AO

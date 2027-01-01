@@ -130,7 +130,7 @@ void main() {
         rgb += (1.0 - smoothstep(0.85, 1.0, pulse.y)) * onset *
                (trail * 1.4 * v_color.rgb + wave * wave * vec3(1.3, 1.6, 2.0));
     }
-    frag_color = vec4(rgb, v_color.a);
+    frag_color = vec4(clamp(rgb, 0.0, 1.0), v_color.a);
 }
 @end
 

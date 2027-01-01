@@ -188,8 +188,7 @@ sg_pipeline EventRenderer::ensurePipeline(sg_pixel_format color_format, bool ble
         attribute.offset = static_cast<int>(i * sizeof(glm::vec4));
     }
     desc.index_type = SG_INDEXTYPE_UINT32;
-    // The composite pass identifies background by clear depth. Blended
-    // event objects over empty space must leave depth too, like outlines.
+    // Keep event-to-event occlusion and the nearest surface for X-ray.
     desc.depth.write_enabled = true;
     desc.depth.compare = useReversedZ() ? SG_COMPAREFUNC_GREATER_EQUAL : SG_COMPAREFUNC_LESS_EQUAL;
     desc.cull_mode = SG_CULLMODE_NONE;

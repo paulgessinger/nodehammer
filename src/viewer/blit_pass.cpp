@@ -133,7 +133,7 @@ void BlitPass::drawXray(const SceneRenderTarget &src) {
         desc.layout.buffers[0].stride = sizeof(float) * 2;
         desc.layout.attrs[ATTR_blit_xray_a_pos].format = SG_VERTEXFORMAT_FLOAT2;
         // Strict complement of the ordinary depth test. Preserve the detector
-        // depth for subsequent visible geometry, AO and sky classification.
+        // depth for subsequent visible geometry.
         desc.depth.write_enabled = false;
         desc.depth.compare = useReversedZ() ? SG_COMPAREFUNC_LESS : SG_COMPAREFUNC_GREATER;
         desc.colors[0].pixel_format = src.color_format;

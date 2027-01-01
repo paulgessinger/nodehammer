@@ -15,6 +15,10 @@ detector cut** to apply the same cut to event objects, sensor outlines and
 picking. Native `open`, `shot` and `bench` accept `--event-follow-cut` for
 this behavior. `--event-full-azimuth` explicitly selects the default.
 
+Detector exposure, contrast, saturation, tone mapping and ambient occlusion
+leave event colors and sensor outlines unchanged. Transparent overlays and
+antialiased edges still blend with the detector or sky behind them.
+
 ## Play a collision
 
 Choose **Play collision** in **Events** to animate the current event. Rotate
@@ -183,16 +187,24 @@ The Workspace inspector shows the placement path and, when available, the logica
 volume, material, shape, position, tags and readout IDs. If the detector
 supplies an [ID layout](event-catalog.md#describing-element-ids), the
 inspector shows the named fields below the exact ID. Click a value to copy
-it. **Pick** controls what a scene click selects.
+it.
+
+Choose **Pick mode** in **Explore → Detector** or **Workspace → Geometry**
+to control what a scene click selects.
 
 - **Auto** tries event objects first, even through material, then the detector.
 - **Detector** picks the nearest visible detector surface, ignoring events.
 - **Sensitive** looks through passive material for the nearest sensor. It
-  requires sensitivity tags or a detector catalog.
+  requires sensitivity tags or a detector catalog. Inside a visible merged
+  chamber, you can pick sensitive volumes even when the config omits their
+  meshes. For example, click an ODD muon tube to inspect the gas inside it.
+  If the config also omits an untagged parent, the viewer needs a catalog
+  entry to find the sensor inside that filtered branch.
 
-Detector picks respect the wedge and hidden branches. If a Boolean cut
-falls back to a bounding box, **Sensitive** can differ from what you see
-because it tests the original sensor inside a merged mesh.
+Detector picks respect the wedge and hidden branches. Once you select a sensor,
+its orange outline shows the entire sensor, including the part inside the cut.
+If a Boolean cut falls back to a bounding box, **Sensitive** can differ from
+what you see because it tests the original sensor inside a merged mesh.
 
 You can hide individual placements with an eye. A lock means the renderer
 merged that part into a larger mesh. You can still inspect a retained
@@ -234,7 +246,7 @@ are merged. For compatibility, `--event-outline-xray` still reveals only
 outlines and cannot be combined with `--event-xray`. The X-ray control shows
 **Outlines only** until you choose a mode. Click a hit or select an event
 row to highlight a sensor. To pick the sensor itself,
-show **Detector** and choose **Sensitive** in [Geometry](#inspect-and-hide-detector-parts).
+show **Detector** and set [Pick mode](#inspect-and-hide-detector-parts) to **Sensitive**.
 
 The synthetic hits use real DD4hep pixel IDs from the bundled ODD catalog.
 Outlines require the matching detector revision and scale. Recompressing
