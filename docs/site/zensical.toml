@@ -12,3 +12,7 @@ nav = [
   { "Overview" = "overview.md" },
   { "Detector catalog" = "catalog.md" },
 ]
+
+[project.theme]
+logo = "assets/icon.svg"
+favicon = "assets/icon.svg"

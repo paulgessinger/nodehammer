@@ -72,7 +72,8 @@ class GalleryLinks(HTMLParser):
 
 
 def check_gallery(site: Path, results: dict) -> None:
-    for path in ("overview.html", "catalog.html", "gallery/logo.png",
+    for path in ("overview.html", "catalog.html", "assets/logo.svg",
+                 "assets/logo-dark.svg", "assets/icon.svg",
                  "gallery/gallery.css", "gallery/gallery.js"):
         if not (site / path).is_file():
             fail(f"missing gallery dependency: {path}")

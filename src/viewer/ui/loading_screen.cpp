@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 
 namespace nodehammer::viewer::ui {
 namespace {
@@ -69,24 +70,51 @@ void drawChamber(UiState &state, bool still) {
     }
 }
 
-// Match the six curved spokes of the web shell's nodehammer mark.
+// The mark from docs/assets/icon.svg, which the web shell inlines. Lengths are
+// in that file's units, relative to the center of the hexagon.
 void drawBrand() {
     auto *draw = ImGui::GetWindowDrawList();
     const auto p = ImGui::GetCursorScreenPos();
-    const ImVec2 center{p.x + 13.f, p.y + 14.f};
-    constexpr auto mint = IM_COL32(120, 214, 198, 255);
-    constexpr std::array<ImVec2, 6> corners{
-        {{0, -13}, {11.25f, -6.5f}, {11.25f, 6.5f}, {0, 13}, {-11.25f, 6.5f}, {-11.25f, -6.5f}}};
-    for (const auto &v : corners) {
-        const ImVec2 tip{center.x + v.x, center.y + v.y};
-        const ImVec2 bend{center.x + .73f * v.x + .4f * v.y, center.y + .73f * v.y - .4f * v.x};
-        draw->AddBezierQuadratic(tip, bend, center, mint, 1.5f);
+    constexpr float scale = 29.f / 852.f;
+    constexpr float pi = std::numbers::pi_v<float>;
+    const ImVec2 center{p.x + 13.f, p.y + 14.5f};
+    const auto polar = [&](float radius, float angle) {
+        return ImVec2{center.x + scale * radius * std::cos(angle),
+                      center.y + scale * radius * std::sin(angle)};
+    };
+
+    const auto hexagon = [&](float corner_distance, float corner_radius, ImU32 color) {
+        for (int i = 0; i < 6; ++i) {
+            const float angle = (static_cast<float>(i) - 1.5f) * pi / 3.f;
+            draw->PathArcTo(polar(corner_distance, angle), scale * corner_radius, angle - pi / 6.f,
+                            angle + pi / 6.f);
+        }
+        draw->PathFillConvex(color);
+    };
+    hexagon(336.f, 90.f, IM_COL32(54, 68, 143, 255));
+    hexagon(186.7f, 60.f, IM_COL32(110, 130, 224, 255));
+
+    // Each track is an arc of radius 232 from the vertex to a hit at distance 312.
+    constexpr float track_radius = 232.f;
+    constexpr float hit_distance = 312.f;
+    constexpr float node_radius = 72.f;
+    // ImGui picks segment counts for 1x displays; these stay round on high-DPI ones.
+    constexpr int segments = 12;
+    const float half_sweep = std::asin(hit_distance / (2.f * track_radius));
+    constexpr std::array colors{IM_COL32(255, 146, 51, 255), IM_COL32(240, 66, 159, 255),
+                                IM_COL32(53, 203, 239, 255)};
+    float hit_angle = -pi / 2.f;
+    for (const auto color : colors) {
+        const float normal = hit_angle + pi / 2.f;
+        draw->PathArcTo(polar(track_radius, normal + pi + half_sweep), scale * track_radius,
+                        normal + half_sweep, normal - half_sweep, segments);
+        draw->PathStroke(color, ImDrawFlags_None, scale * 62.f);
+        draw->AddCircleFilled(polar(hit_distance, hit_angle), scale * node_radius, color,
+                              2 * segments);
+        hit_angle += 2.f * pi / 3.f;
     }
-    for (const auto &v : corners) {
-        draw->PathLineTo({center.x + v.x, center.y + v.y});
-    }
-    draw->PathStroke(mint, ImDrawFlags_Closed, 1.5f);
-    ImGui::Dummy({26, 28});
+    draw->AddCircleFilled(center, scale * node_radius, IM_COL32_WHITE, 2 * segments);
+    ImGui::Dummy({26, 29});
     ImGui::SameLine(0, 8);
     heading("nodehammer");
 }
