@@ -19,6 +19,11 @@ import macos_sign as signing
 from package_macos_app import NOTICES, RUNTIME_FILES
 
 
+def notary_response(status):
+    data = {"id": "submission", "attributes": {"status": status}}
+    return subprocess.CompletedProcess([], 0, json.dumps({"data": data}))
+
+
 class Candidate(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -105,12 +110,15 @@ class Candidate(unittest.TestCase):
             with self.assertRaises(ValueError):
                 signing.verify_candidate(self.root)
 
-    @patch.object(signing, "_notarize")
+    @patch.object(signing.time, "sleep")
+    @patch.object(signing, "_notary_env", return_value={})
     @patch.object(signing, "_run")
-    def test_sign_inside_out_and_validate_stapled_output(self, run, notarize):
+    def test_sign_inside_out_and_validate_stapled_output(self, run, _env, sleep):
         signed = []
 
-        def simulate(*args):
+        def simulate(*args, **kwargs):
+            if args[0] == "asc":
+                return notary_response("In Progress" if args[3] == "submit" else "Accepted")
             if args[0] == "codesign" and "--sign" in args:
                 self.assertNotIn("--deep", args)
                 self.assertIn("--timestamp", args)
@@ -126,12 +134,15 @@ class Candidate(unittest.TestCase):
                 self.payload = args[args.index("-srcfolder") + 1]
                 args[-1].write_bytes(b"image")
             if args[:3] == ("xcrun", "stapler", "staple"):
-                notarize.assert_called_once_with(args[-1])
+                self.assertFalse(self.output.exists())
+                self.assertEqual(args[-1].read_bytes(), b"image")
                 args[-1].write_bytes(b"stapled")
             if args[:2] == ("hdiutil", "attach"):
                 self.assertIn("-readonly", args)
                 self.assertEqual(args[-1].read_bytes(), b"stapled")
                 shutil.copytree(self.payload, args[-2], symlinks=True, dirs_exist_ok=True)
+            if args[:2] == ("hdiutil", "detach") and not sleep.called:
+                raise subprocess.CalledProcessError(1, args)
 
         run.side_effect = simulate
         # On an RC, the Mac version stays at the last stable release while the
@@ -154,8 +165,76 @@ class Candidate(unittest.TestCase):
             hashlib.sha256(self.archive.read_bytes()).hexdigest(), self.manifest["sha256"]
         )
         self.assertEqual(run.call_args.args[:2], ("hdiutil", "detach"))
+        sleep.assert_called_once_with(1)
+        self.assertFalse((self.root / "unverified").exists())
         with self.assertRaises(FileExistsError):
             signing.make_dmg(self.root, self.output, version="0.3.0", build=44)
+
+    @patch.object(signing.time, "sleep")
+    @patch.object(signing, "_notary_env", return_value={})
+    @patch.object(signing, "_run")
+    def test_resume_same_submission_after_timeout_stapling_and_detach_errors(
+        self, run, _env, sleep
+    ):
+        pending = self.root / "unverified"
+        saved = pending / self.output.name
+        commands = []
+        failure = "timeout"
+
+        def simulate(*args, **kwargs):
+            if args[:2] == ("hdiutil", "create"):
+                shutil.copytree(
+                    args[args.index("-srcfolder") + 1], self.root / "mounted", symlinks=True
+                )
+                args[-1].write_bytes(b"signed")
+            if args[0] == "asc":
+                commands.append(args[3])
+                if args[3] == "submit":
+                    self.assertEqual(args[5], saved)
+                    return notary_response("In Progress")
+                self.assertEqual(args[4:6], ("--id", "submission"))
+                return notary_response("In Progress" if failure == "timeout" else "Accepted")
+            if args[:3] == ("xcrun", "stapler", "staple"):
+                self.assertEqual(args[-1].read_bytes(), b"signed")
+                args[-1].write_bytes(b"stapled")
+                if failure == "staple":
+                    raise subprocess.CalledProcessError(1, args)
+            if args[:2] == ("hdiutil", "attach"):
+                shutil.copytree(self.root / "mounted", args[-2], symlinks=True, dirs_exist_ok=True)
+            if args[:2] == ("hdiutil", "detach") and failure == "detach":
+                raise subprocess.CalledProcessError(1, args)
+
+        run.side_effect = simulate
+
+        def attempt(build=43):
+            signing.make_dmg(
+                self.root, self.output, version="0.3.0", build=build, expected=self.manifest
+            )
+
+        with (
+            patch.object(signing.time, "monotonic", side_effect=[0, 1801]),
+            self.assertRaises(TimeoutError),
+        ):
+            attempt()
+        self.assertEqual(json.loads((pending / "submission.json").read_bytes())["id"], "submission")
+        self.assertFalse(self.output.exists())
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            attempt(build=44)
+        saved.write_bytes(b"modified")
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            attempt()
+        saved.write_bytes(b"signed")
+        for failure in ("staple", "detach"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                attempt()
+            self.assertEqual(saved.read_bytes(), b"signed")
+            self.assertFalse(self.output.exists())
+        self.assertEqual(sleep.call_count, 2)
+        failure = None
+        attempt()
+        self.assertEqual(commands, ["submit", "status", "status", "status", "status"])
+        self.assertEqual(self.output.read_bytes(), b"stapled")
+        self.assertFalse(pending.exists())
 
     @patch.object(signing, "_run")
     def test_wrong_build_is_rejected_and_unmounted(self, run):
@@ -176,7 +255,7 @@ class Notarization(unittest.TestCase):
     @patch.dict(os.environ, {"ASC_PROFILE": "unrelated"})
     @patch.object(subprocess, "check_output")
     @patch.object(subprocess, "run")
-    def test_wait_for_acceptance_using_only_local_credentials(self, run, get_item):
+    def test_submit_and_fetch_rejection_log_using_only_local_credentials(self, run, get_item):
         get_item.return_value = json.dumps(
             {
                 "fields": [
@@ -186,16 +265,17 @@ class Notarization(unittest.TestCase):
                 ]
             }
         )
-        for status in ("In Progress", "Invalid", "Accepted"):
-            data = {"id": "submission", "attributes": {"status": status}}
-            run.return_value = subprocess.CompletedProcess([], 0, json.dumps({"data": data}))
-            if status == "Accepted":
-                signing._notarize(Path("app.dmg"))
-            else:
-                with self.assertRaisesRegex(ValueError, "not accepted"):
-                    signing._notarize(Path("app.dmg"))
-        command = run.call_args.args[0]
-        self.assertIn("--wait", command)
+        with tempfile.TemporaryDirectory() as work:
+            image = Path(work) / "app.dmg"
+            image.write_bytes(b"signed")
+            pending = Path(work) / "unverified"
+            run.side_effect = [notary_response("In Progress"), notary_response("Invalid"), None]
+            with self.assertRaisesRegex(ValueError, "not accepted"):
+                signing._notarize(image, pending, {}, resume=False)
+            self.assertEqual(run.call_args.args[0][3], "log")
+            self.assertNotIn("fixture-key", (pending / "submission.json").read_text())
+        command = run.call_args_list[0].args[0]
+        self.assertNotIn("--wait", command)
         self.assertNotIn("fixture-key", " ".join(map(str, command)))
         env = run.call_args.kwargs["env"]
         self.assertEqual(env["ASC_PRIVATE_KEY"], "fixture-key\n")

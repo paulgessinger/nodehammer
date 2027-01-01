@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -173,7 +174,7 @@ def _sign_app(app: Path) -> None:
     _run("codesign", "--verify", "--strict", "--deep", REQUIREMENT, app)
 
 
-def _notarize(image: Path) -> None:
+def _notary_env(work: Path) -> dict[str, str]:
     # Use the same 1Password item as MFlow. Only asc receives the private key.
     item = json.loads(
         subprocess.check_output(
@@ -198,38 +199,71 @@ def _notarize(image: Path) -> None:
         raise ValueError("App Store Connect in 1Password needs key-id, issuer-id and private-key")
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASC_")}
     env.update(
-        ASC_CONFIG_PATH=str(image.parent / "asc.json"),
+        ASC_CONFIG_PATH=str(work / "asc.json"),
         ASC_BYPASS_KEYCHAIN="true",
         ASC_STRICT_AUTH="true",
         ASC_KEY_ID=fields["key-id"].strip(),
         ASC_ISSUER_ID=fields["issuer-id"].strip(),
         ASC_PRIVATE_KEY=fields["private-key"].replace("\\n", "\n").strip() + "\n",
     )
-    asc = ["asc", "--no-telemetry", "notarization"]
-    response = subprocess.run(
-        [*asc, "submit", "--file", image, "--wait", "--output", "json"],
-        env=env,
-        stdout=subprocess.PIPE,
-        check=False,
-    )
-    if not response.stdout:
-        response.check_returncode()
-        raise ValueError("No response from the Apple notary service")
-    data = json.loads(response.stdout)["data"]
-    status = data["attributes"]["status"]
-    print(f"Notarization {data['id']} - {status}", flush=True)
-    if status in ("Invalid", "Rejected"):
-        _run(*asc, "log", "--id", data["id"], "--fetch", env=env)
-    response.check_returncode()
-    if status != "Accepted":
-        raise ValueError(f"Notarization was not accepted ({status})")
+    return env
+
+
+def _notarize(image: Path, pending: Path, request: dict, *, resume: bool) -> None:
+    # Persist the submission before polling. Stapling can modify even a failed
+    # image, so always keep Apple's original bytes separate from the working copy.
+    receipt = pending / "submission.json"
+    with image.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    binding = {**request, "image_sha256": digest}
+    asc = ("asc", "--no-telemetry", "notarization")
+    if resume:
+        saved = json.loads(receipt.read_bytes())
+        if saved["request"] != binding:
+            raise ValueError(f"Saved notarization does not match this build or DMG: {pending}")
+        submission = saved["id"]
+
+    env = _notary_env(image.parent)
+    if not resume:
+        pending.mkdir(mode=0o700)
+        submitted = pending / image.name
+        shutil.copyfile(image, submitted)
+        response = _run(
+            *asc, "submit", "--file", submitted, "--output", "json", env=env, stdout=subprocess.PIPE
+        )
+        submission = json.loads(response.stdout)["data"]["id"]
+        print(f"Notarization {submission} - saving receipt in {pending}", flush=True)
+        temporary = receipt.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"id": submission, "request": binding}))
+        temporary.replace(receipt)
+
+    deadline = time.monotonic() + 30 * 60
+    while True:
+        response = _run(
+            *asc, "status", "--id", submission, "--output", "json", env=env, stdout=subprocess.PIPE
+        )
+        data = json.loads(response.stdout)["data"]
+        if data["id"] != submission:
+            raise ValueError("Unexpected notarization submission ID")
+        status = data["attributes"]["status"]
+        if status == "Accepted":
+            print(f"Notarization {submission} - {status}", flush=True)
+            return
+        if status in ("Invalid", "Rejected"):
+            _run(*asc, "log", "--id", submission, "--fetch", env=env)
+        if status != "In Progress":
+            raise ValueError(f"Notarization {submission} was not accepted ({status})")
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Notarization {submission} pending. Rerun to resume from {pending}")
+        time.sleep(15)
 
 
 def verify_dmg(image: Path, *, version: str, build: int, commit: str) -> None:
     _run("xcrun", "stapler", "validate", image)
     _run("codesign", "--verify", "--strict", REQUIREMENT, image)
     _run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", image)
-    with tempfile.TemporaryDirectory() as work:
+    # Preserve the detach error and mount path if the volume stays busy.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
         mount = Path(work) / "mounted"
         mount.mkdir()
         _run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, image)
@@ -255,7 +289,14 @@ def verify_dmg(image: Path, *, version: str, build: int, commit: str) -> None:
                 app / "Contents/Resources/web", info["NHVersion"], info["NHWebRuntimeSchema"]
             )
         finally:
-            _run("hdiutil", "detach", mount)
+            for attempt in range(3):
+                try:
+                    _run("hdiutil", "detach", mount)
+                    break
+                except subprocess.CalledProcessError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(1)
 
 
 def make_dmg(
@@ -268,29 +309,62 @@ def make_dmg(
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         payload = Path(work) / "payload"
         manifest = _stage(candidate, payload, expected)
-        app = payload / "Nodehammer.app"
-        stamp_app(app, version=version, build=build)
-        _sign_app(app)
-        (payload / "Applications").symlink_to("/Applications")
         image = Path(work) / output.name
-        _run(
-            "hdiutil",
-            "create",
-            "-srcfolder",
-            payload,
-            "-volname",
-            "Nodehammer",
-            "-format",
-            "UDZO",
-            "-fs",
-            "HFS+",
-            image,
-        )
-        _run(
-            "codesign", "--timestamp", "--identifier", f"{BUNDLE_ID}.dmg", "--sign", IDENTITY, image
-        )
+        pending = output.parent / "unverified"
+        submitted = pending / output.name
+        receipt = pending / "submission.json"
+        resume = pending.exists()
+        if resume:
+            if pending.is_symlink() or any(
+                path.is_symlink() or not path.is_file() for path in (submitted, receipt)
+            ):
+                raise ValueError(
+                    f"Incomplete notarization in {pending}. Check Apple before retrying"
+                )
+            shutil.copyfile(submitted, image)
+        else:
+            app = payload / "Nodehammer.app"
+            stamp_app(app, version=version, build=build)
+            _sign_app(app)
+            (payload / "Applications").symlink_to("/Applications")
+            _run(
+                "hdiutil",
+                "create",
+                "-srcfolder",
+                payload,
+                "-volname",
+                "Nodehammer",
+                "-format",
+                "UDZO",
+                "-fs",
+                "HFS+",
+                image,
+            )
+            _run(
+                "codesign",
+                "--timestamp",
+                "--identifier",
+                f"{BUNDLE_ID}.dmg",
+                "--sign",
+                IDENTITY,
+                image,
+            )
         _run("codesign", "--verify", "--strict", REQUIREMENT, image)
-        _notarize(image)
+        _notarize(
+            image,
+            pending,
+            {
+                "candidate_sha256": manifest["sha256"],
+                "commit": manifest["commit"],
+                "version": version,
+                "build": build,
+                "public_key": _public_key(),
+            },
+            resume=resume,
+        )
         _run("xcrun", "stapler", "staple", image)
         verify_dmg(image, version=version, build=build, commit=manifest["commit"])
         os.link(image, output)
+        submitted.unlink()
+        receipt.unlink()
+        pending.rmdir()
