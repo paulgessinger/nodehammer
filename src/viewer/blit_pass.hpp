@@ -5,6 +5,7 @@
 namespace nodehammer::viewer {
 
 struct SceneRenderTarget;
+struct AoRenderTarget;
 
 /// Fullscreen 1:1 blit of a color texture into the currently-bound pass (the
 /// swapchain). Backs the "pause when static" present-cache path: a full frame
@@ -35,11 +36,19 @@ class BlitPass {
     /// currently-bound swapchain pass.
     void draw(sg_view src_view);
 
+    /// Multiply detector RGB in place before overlay draws. On failure the
+    /// composite pass can still apply AO to the whole scene.
+    [[nodiscard]] bool applyAo(const SceneRenderTarget &scene, const AoRenderTarget &ao,
+                               bool studio);
+
     /// Blend the nearest eligible event fragment where detector depth hides it.
     /// Must precede ordinary event draws in the matching scene target.
     void drawXray(const SceneRenderTarget &src);
 
   private:
+    void blit(sg_pipeline pipeline, sg_view view, sg_sampler sampler, bool ao, bool studio);
+    sg_pipeline ao_pipeline_{};
+    sg_pixel_format ao_format_{SG_PIXELFORMAT_NONE};
     sg_shader shader_{};
     sg_pipeline pipeline_{};
     sg_buffer vbuf_{};

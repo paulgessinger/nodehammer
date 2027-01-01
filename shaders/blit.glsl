@@ -30,7 +30,7 @@ void main() {
 @fs blit_fs
 layout(binding=0) uniform blit_params {
     // x = flip_v (1.0 on top-left-origin backends like Metal/D3D/WGPU, 0.0 on
-    //             GLCore/GLES3). yzw reserved.
+    //             GLCore/GLES3). y = multiply by AO, z = studio fill.
     vec4 params;
 };
 layout(binding=0) uniform texture2D src;
@@ -42,6 +42,10 @@ out vec4 frag_color;
 void main() {
     vec2 uv = vec2(v_uv.x, mix(v_uv.y, 1.0 - v_uv.y, params.x));
     frag_color = texture(sampler2D(src, smp), uv);
+    if (params.y > 0.5) {
+        // Match sampleScene in composite.glsl before blending overlays.
+        frag_color = vec4(vec3(mix(params.z, 1.0, frag_color.r)), 1.0);
+    }
 }
 @end
 

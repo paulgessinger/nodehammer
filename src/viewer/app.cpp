@@ -357,14 +357,12 @@ struct App::Impl {
     //
     // `ao_rt_raw` is the GTAO output (transient; only allocated when denoise is
     // on, since denoise reads it and writes the final target). `ao_rt` holds
-    // this frame's final AO (denoised, or raw when denoise is off) and is
-    // consumed *this same frame* by the composite pass — no ping-pong or
-    // frame-late history, because the composite runs after the AO pass. AO is
-    // recomputed every rendered frame so it tracks the geometry as the camera
-    // moves. `ao_valid` gates the composite sample until the first AO write.
+    // this frame's final AO. With overlays we multiply detector color before
+    // blending them. Otherwise the composite performs the multiply. Remember
+    // which path produced the cached scene so we never apply it twice.
     AoRenderTarget ao_rt_raw;
     AoRenderTarget ao_rt;
-    bool ao_valid{false};
+    bool composite_needs_ao{false};
     AoPass ao_pass;
     AoDenoisePass ao_denoise_pass;
     CompositePass composite;
@@ -2222,7 +2220,7 @@ void App::Impl::ensureSceneTarget(uint32_t width, uint32_t height) {
         }
         if (!ao_rt.matches(ao_w, ao_h, ao_fmt)) {
             ao_rt.create(ao_w, ao_h, ao_fmt);
-            ao_valid = false; // reallocated buffer holds no AO until next write
+            composite_needs_ao = false; // reallocated buffer holds no AO until next write
         }
         ao_pass.setTargetColorFormat(ao_fmt);
         ao_denoise_pass.setTargetColorFormat(ao_fmt);
@@ -2231,7 +2229,7 @@ void App::Impl::ensureSceneTarget(uint32_t width, uint32_t height) {
         // invalidate. Re-enabling reallocates on the next frame.
         ao_rt_raw.destroy();
         ao_rt.destroy();
-        ao_valid = false;
+        composite_needs_ao = false;
     }
 }
 
@@ -2735,7 +2733,7 @@ void App::Impl::render(bool loading_screen) {
         const bool ao_active = quality.enable_ao && quality.debug_view == DebugView::Off &&
                                ao_rt.color.id != SG_INVALID_ID && draw_detector &&
                                (!quality.enable_ao_denoise || ao_rt_raw.color.id != SG_INVALID_ID);
-        ao_valid = false;
+        composite_needs_ao = false;
         if (ao_active) {
             sg_end_pass();
             gpu_pass_timer_.stamp("scene");
@@ -2762,8 +2760,7 @@ void App::Impl::render(bool loading_screen) {
                 gpu_pass_timer_.stamp("denoise");
             }
 
-            // ao_rt now holds this frame's final AO; the composite below reads it.
-            ao_valid = true;
+            composite_needs_ao = true;
             if (overlays) {
                 // Preserve detector color and depth for blending and occlusion.
                 auto resume = scene_pass;
@@ -2771,6 +2768,8 @@ void App::Impl::render(bool loading_screen) {
                 resume.action.colors[0].load_action = SG_LOADACTION_LOAD;
                 resume.action.depth.load_action = SG_LOADACTION_LOAD;
                 sg_begin_pass(&resume);
+                composite_needs_ao =
+                    !blit_pass_.applyAo(scene_rt, ao_rt, quality.sky_model == SkyModel::Studio);
             }
         }
 
@@ -2854,12 +2853,9 @@ void App::Impl::render(bool loading_screen) {
     // submission cost (encode_ms) from the GPU-bound stall (present_ms).
     const uint64_t present_start = stm_now();
 
-    // Composite samples this frame's final AO (ao_rt) for its scalar multiply.
-    // When no AO has been written (AO off, first frame, or a resize), an empty
-    // target makes composite's `ao_on` check fall back to its 1×1 white dummy.
-    // Sourced from a persistent member so this works for a cached scene too.
+    // An empty target skips the composite multiply, including on cached frames.
     const AoRenderTarget composite_ao_empty{};
-    const AoRenderTarget &composite_ao_target = ao_valid ? ao_rt : composite_ao_empty;
+    const AoRenderTarget &composite_ao_target = composite_needs_ao ? ao_rt : composite_ao_empty;
 
     const auto draw_composite = [&](int sample = 0) {
         composite.draw(scene_rt, composite_ao_target, ao_pass, quality, camera.near_plane,

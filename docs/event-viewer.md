@@ -194,6 +194,8 @@ to control what a scene click selects.
   requires sensitivity tags or a detector catalog. Inside a visible merged
   chamber, you can pick sensitive volumes even when the config omits their
   meshes. For example, click an ODD muon tube to inspect the gas inside it.
+  If the config also omits an untagged parent, the viewer needs a catalog
+  entry to find the sensor inside that filtered branch.
 
 Detector picks respect the wedge and hidden branches. Once you select a sensor,
 its orange outline shows the entire sensor, including the part inside the cut.
