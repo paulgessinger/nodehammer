@@ -1,0 +1,195 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:1.00000,1.00000,1.00000,1.00000",
+          "srgb:0.86667,0.89412,0.94118,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.18039,0.22745,0.47059,1.00000",
+          "srgb:0.04706,0.06275,0.12941,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "vertex.svg",
+          "name": "vertex"
+        }
+      ],
+      "lighting": "individual",
+      "specular": true,
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.1
+      },
+      "name": "Vertex"
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "track-a.svg",
+          "name": "track-a",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:1.00000,0.57255,0.20000,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "glass": true,
+          "image-name": "track-b.svg",
+          "name": "track-b",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.20784,0.79608,0.93725,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "glass": true,
+          "image-name": "track-c.svg",
+          "name": "track-c",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.94118,0.25882,0.62353,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "lighting": "individual",
+      "specular": true,
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.15
+      },
+      "name": "Tracks"
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "inner.svg",
+          "name": "inner",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.25882,0.34118,0.72157,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.66275,0.72157,1.00000,1.00000"
+              }
+            }
+          ],
+          "opacity-specializations": [
+            {
+              "value": 1
+            },
+            {
+              "appearance": "dark",
+              "value": 0.55
+            },
+            {
+              "appearance": "tinted",
+              "value": 0.6
+            }
+          ]
+        },
+        {
+          "glass": true,
+          "image-name": "outer.svg",
+          "name": "outer",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.08627,0.11373,0.25882,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.48627,0.55686,0.91765,1.00000"
+              }
+            }
+          ],
+          "opacity-specializations": [
+            {
+              "value": 1
+            },
+            {
+              "appearance": "dark",
+              "value": 0.45
+            },
+            {
+              "appearance": "tinted",
+              "value": 0.4
+            }
+          ]
+        }
+      ],
+      "lighting": "individual",
+      "specular": true,
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.3
+      },
+      "name": "Detector"
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}

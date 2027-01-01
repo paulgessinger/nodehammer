@@ -8,7 +8,7 @@ in a temporary directory, then invokes Zensical without modifying this checkout:
   The full site uses relative viewer URLs. Documentation-only builds use the
   hosted nodehammer viewers.
 - `overview.md` is generated from the repository `README.md`, keeping one source of
-  truth. Its logo is copied locally; other repository-relative links point to
+  truth. Its logo is copied from `docs/assets/`; other repository-relative links point to
   GitHub until those documents are migrated into the site.
 - `catalog.md` is generated from `examples/catalog.toml`. When CI results are
   supplied, it includes the published viewers, validation results, and provenance.
@@ -43,7 +43,7 @@ validation results at `results.json`.
 
 ## Animated previews
 
-The page, transparent wordmark and six previews come from the
+The page and six previews come from the
 [original detector gallery](https://claude.ai/artifact/Nr1YyJAyco4suKPFSUJUk6).
 The IDEA preview was regenerated with the corrected simplified calorimeter
 geometry. The site builds its own viewer and uses each publication's

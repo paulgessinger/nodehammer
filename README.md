@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/assets/logo.png" width="520" alt="nodehammer">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo.svg" width="520" alt="nodehammer">
+  </picture>
 </p>
 
 <p align="center">

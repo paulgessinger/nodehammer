@@ -60,7 +60,7 @@ a { color: inherit; }
 .hero-copy { min-width: 0; }
 .eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--cyan); }
 .wordmark { margin: 14px 0 0; line-height: 0; }
-.wordmark img { display: block; width: clamp(240px, 30vw, 440px); max-width: 100%; height: auto; margin-left: -1.2%;
+.wordmark img { display: block; width: clamp(240px, 30vw, 440px); max-width: 100%; height: auto;
   filter: drop-shadow(0 0 24px rgba(62, 233, 255, .22)); }
 .tagline { font-family: var(--display); font-weight: 500; font-size: clamp(19px, 2.1vw, 27px); line-height: 1.25; margin: 20px 0 0; max-width: 24ch; text-wrap: balance; }
 .lede { color: var(--fg-dim); max-width: 54ch; margin: 16px 0 0; }

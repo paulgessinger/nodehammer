@@ -44,12 +44,14 @@ def gallery_page(rows, *, local_runtime=False):
 def readme_page(text):
     """Resolve README links without maintaining a second copy of the overview."""
     def link(url):
-        if url == "docs/assets/logo.png":
-            return "assets/logo.png"
+        if url == "docs/assets/logo.svg":
+            return "assets/logo.svg"
         if url.startswith(("#", "/")) or urlsplit(url).scheme:
             return url
         return "https://github.com/paulgessinger/nodehammer/blob/main/" + url
 
+    # The documentation theme is always light, whatever the browser prefers.
+    text = re.sub(r"[ \t]*<source [^>]*>\n", "", text)
     text = re.sub(r'(\]\()([^\s)]+)(\))',
                   lambda match: match[1] + link(match[2]) + match[3], text)
     text = re.sub(r'((?:src|href)=")([^"]+)(")',
@@ -173,7 +175,8 @@ def build(runtime, site, results):
         (docs / "catalog.md").write_text(catalog + fixture_links(), encoding="utf-8")
         shutil.copytree(ROOT / "fixtures/configs/fccee", docs / "configs/fccee")
         (docs / "assets").mkdir(exist_ok=True)
-        shutil.copy2(ROOT / "docs/assets/logo.png", docs / "assets/logo.png")
+        for image in ("logo.svg", "logo-dark.svg", "icon.svg"):
+            shutil.copy2(ROOT / "docs/assets" / image, docs / "assets" / image)
         if results:
             (docs / "results.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
         shutil.copy2(ROOT / "docs/site/zensical.toml", temp / "zensical.toml")
