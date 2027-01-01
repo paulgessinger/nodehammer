@@ -54,7 +54,7 @@ class ProjectDraft(unittest.TestCase):
                 f"nodehammer-{version}-cp312-abi3-manylinux_2_28_x86_64.whl",
             ),
             ("wheel-cp312-macosx_arm64", f"nodehammer-{version}-cp312-abi3-macosx_13_0_arm64.whl"),
-            ("macos-app-candidate-arm64", "Nodehammer.app.zip"),
+            ("macos-app-candidate-arm64-1", "Nodehammer.app.zip"),
             ("bench-linux", "bench.json"),
         ]:
             (self.root / folder).mkdir()
@@ -155,6 +155,13 @@ class ProjectDraft(unittest.TestCase):
         self.assertIsNone(self.stage())
         self.assertEqual(self.writes, [])
 
+    def test_do_not_create_stable_draft_during_mac_publication(self):
+        self.fixtures()
+        self.locked = True
+        with self.assertRaisesRegex(ValueError, "publisher"):
+            self.stage()
+        self.assertEqual(self.writes, [])
+
     def test_rebuild_only_refreshes_changed_files_until_mac_staging(self):
         self.fixtures()
         result = self.stage()
@@ -251,6 +258,8 @@ class Api(unittest.TestCase):
         self.assertIn("--slurp", command.call_args.args[0])
         command.return_value = json.dumps([{"workflow_runs": [1]}, {"workflow_runs": [2]}]).encode()
         self.assertEqual(project.api("actions/runs", paginate=True), [1, 2])
+        command.return_value = json.dumps([{"jobs": [3]}, {"jobs": [4]}]).encode()
+        self.assertEqual(project.api("actions/runs/17/jobs", paginate=True), [3, 4])
 
 
 if __name__ == "__main__":

@@ -46,6 +46,15 @@ class History:
         return max(self.published, default=0)
 
 
+def read_record(release: dict, work: Path) -> Build:
+    path = work / f"record-{release['id']}.json"
+    repo.download_asset(gh.assets(release)[RECORD], path)
+    build = Build.read(path)
+    if build.tag != release["tag_name"] or build.preview != release["prerelease"]:
+        raise ValueError(f"Mismatched Mac reservation on {release['tag_name']}")
+    return build
+
+
 def history(remote: dict, releases: list[dict], work: Path) -> History:
     # Count tags even if a release was abandoned. Stable project tags have no
     # build number, so use the immutable DMG names and any draft build records.
@@ -67,11 +76,7 @@ def history(remote: dict, releases: list[dict], work: Path) -> History:
             drafts.append(release)
             if RECORD not in assets or assets[RECORD]["state"] == "starter":
                 continue
-            path = work / f"draft-{release['id']}.json"
-            repo.download_asset(assets[RECORD], path)
-            build = Build.read(path)
-            if build.tag != tag or build.preview != release["prerelease"]:
-                raise ValueError(f"Mismatched Mac reservation on {tag}")
+            build = read_record(release, work)
             reservations[release["id"]] = build
             number = build.build
         elif mac or RECORD in assets:
@@ -81,12 +86,31 @@ def history(remote: dict, releases: list[dict], work: Path) -> History:
                 if len(images) == 1
                 else None
             )
-            if not match or not {FEED, RECORD} <= assets.keys():
-                raise ValueError(f"Incomplete published Mac release {tag}")
-            number = int(match[2])
-            if (mac and int(mac[1]) != number) or (not mac and tag != f"v{match[1]}"):
+            if images and not match:
+                raise ValueError(f"Ambiguous or invalid Mac image on {tag}")
+            if match and ((mac and mac[1] != match[2]) or (not mac and tag != f"v{match[1]}")):
                 raise ValueError(f"Conflicting Mac tag and DMG on {tag}")
-            published[number] = release
+            uploaded = {name for name, asset in assets.items() if asset["state"] == "uploaded"}
+            if match and {FEED, RECORD, images[0]} <= uploaded:
+                number = int(match[2])
+                published[number] = release
+            else:
+                # An accidentally published draft is immutable. Count its
+                # number, but never use its contents as a feed or a baseline.
+                if RECORD in uploaded:
+                    build = read_record(release, work)
+                    if images and images[0] != build.filename:
+                        raise ValueError(f"Conflicting Mac record and DMG on {tag}")
+                    number = build.build
+                elif mac:
+                    number = int(mac[1])
+                elif match:
+                    number = int(match[2])
+                else:
+                    raise ValueError(f"Cannot determine the Mac build number on {tag}")
+                print(
+                    f"Warning: skipping incomplete {tag}, retaining build {number}", file=sys.stderr
+                )
         else:
             continue
         if number in issued:
@@ -94,6 +118,12 @@ def history(remote: dict, releases: list[dict], work: Path) -> History:
         issued.add(number)
         high = max(high, number)
     return History(high, published, drafts, reservations)
+
+
+def check_project_queue(state: History) -> None:
+    pending = [r["tag_name"] for r in state.drafts if PROJECT.fullmatch(r["tag_name"])]
+    if pending:
+        raise ValueError(f"Finish the pending project release first: {', '.join(pending)}")
 
 
 def target_sha(remote: dict, tag: str) -> str:
@@ -156,6 +186,8 @@ def choose(
         raise ValueError(f"Draft {tag} was prepared from another candidate")
     check_number(remote, build)
     if number <= state.last:
+        if project:
+            raise ValueError(f"Stale reservation. Run just discard-macos-staging {tag} {number}")
         raise ValueError("Mac build number already issued. Check the unfinished draft.")
     if state.last:
         last = state.published[state.last]
@@ -318,6 +350,7 @@ def publish(
         if target_sha(remote, build.tag) != build.commit:
             raise ValueError("Project tag moved during signing")
     else:
+        check_project_queue(now)
         repo.git(
             "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", "refs/heads/main"
         )
@@ -384,7 +417,7 @@ def recover(tag: str, signer: Signer, work: Path, expected: Build | None = None)
     print(f"Verified {tag} and its public appcast")
 
 
-def candidate_inputs(args, remote: dict, work: Path) -> tuple[Path, dict, int | None]:
+def candidate_inputs(args, remote: dict, work: Path) -> tuple[Path, dict, repo.CiRun | None]:
     target = args.target
     project = PROJECT.fullmatch(target)
     commit = target_sha(remote, target) if project else None
@@ -402,24 +435,78 @@ def candidate_inputs(args, remote: dict, work: Path) -> tuple[Path, dict, int | 
             if manifest["commit"] != repo.git("rev-parse", "HEAD"):
                 raise ValueError("Local candidates must match HEAD")
             if project and args.command == "publish":
-                run, _ = repo.ci_run(target, commit, None)
+                run = repo.ci_run(target, commit, None)
             return candidate, manifest, run
         # A downloaded directory by itself cannot prove push-run provenance.
         supplied = manifest
         if type(manifest["ci_run"]) is not int:
             raise ValueError("Invalid run ID in candidate")
-    run, source = repo.ci_run(target, commit, supplied["ci_run"] if supplied else args.run)
-    print(f"Using push run {run} at {source}")
+    run = repo.ci_run(target, commit, supplied["ci_run"] if supplied else args.run)
+    print(f"Using push run {run.id}, macOS attempt {run.mac_attempt} at {run.commit}")
     candidate = work / "candidate"
-    repo.artifact(run, CANDIDATE, candidate, {"manifest.json", "Nodehammer.app.zip"})
+    repo.artifact(
+        run.id, f"{CANDIDATE}-{run.mac_attempt}", candidate, {"manifest.json", "Nodehammer.app.zip"}
+    )
     manifest = apple.verify_candidate(candidate)
     if (
-        manifest["commit"] != source
-        or manifest.get("ci_run") != run
+        manifest["commit"] != run.commit
+        or manifest.get("ci_run") != run.id
         or (supplied and supplied != manifest)
     ):
         raise ValueError("Candidate does not match the selected workflow run")
     return candidate, manifest, run
+
+
+def project_recovery(args, work: Path) -> None:
+    """Reset only a named reservation or publish only the exact CI inventory."""
+    tag = args.target
+    commit = target_sha(repo.refs(), tag)
+    entries = [r for r in gh.releases() if r["tag_name"] == tag]
+    if len(entries) != 1:
+        raise ValueError(f"Expected exactly one project draft for {tag}")
+    entry = entries[0]
+    gh.verify_target(entry, tag, commit, False)
+    release_id = entry["id"]
+
+    if args.command == "discard":
+        # Never delete a replacement upload, a CI file or a published asset.
+        # Keep the record until last so an interrupted discard is resumable.
+        assets = gh.assets(entry)
+        if RECORD not in assets:
+            raise ValueError(f"No staged Mac build on {tag}")
+        build = read_record(entry, work)
+        if build.build != args.build or build.commit != commit:
+            raise ValueError(f"Staged Mac build does not match {tag} build {args.build}")
+        for name in (FEED, build.filename, RECORD):
+            if name not in assets:
+                continue
+            print(f"Discard {name} from draft {tag}")
+            if not args.plan:
+                gh.verify_tag(tag, commit)
+                current = gh.release(release_id)
+                gh.verify_target(current, tag, commit, False)
+                files = gh.assets(current)
+                for key in (RECORD, name):
+                    if files.get(key, {}).get("id") != assets[key]["id"]:
+                        raise ValueError(f"Staged asset changed on {tag}")
+                gh.api(f"releases/assets/{assets[name]['id']}", "DELETE")
+        return
+
+    run = repo.ci_run(tag, commit, args.run)
+    expected = repo.project_assets(run, tag, commit, release_id, work)
+    gh.verify_tag(tag, commit)
+    current = gh.release(release_id)
+    gh.verify_target(current, tag, commit, False)
+    if RECORD in gh.assets(current):
+        raise ValueError("Discard the staged Mac build before publishing without macOS")
+    repo.verify_assets(current, expected)
+    print(f"Publish {tag} with only the CI assets, leaving Latest and Sparkle unchanged")
+    if not args.plan:
+        published = gh.api(
+            f"releases/{release_id}", "PATCH", {"draft": False, "make_latest": "false"}
+        )
+        gh.verify_target(published, tag, commit, False, draft=False)
+        repo.verify_assets(published, expected)
 
 
 def execute(args, work: Path) -> None:
@@ -427,6 +514,14 @@ def execute(args, work: Path) -> None:
     if args.command == "recover":
         with repo.publish_lock():
             recover(args.target, Signer.local(work), work)
+        return
+    if args.command == "discard" or (args.command == "publish" and args.without_macos):
+        if not PROJECT.fullmatch(args.target):
+            raise ValueError("Recovery requires a stable vX.Y.Z project tag")
+        if args.command == "publish" and (args.preview or args.local or args.candidate):
+            raise ValueError("--without-macos only accepts a project tag, --run and --plan")
+        with contextlib.nullcontext() if args.plan else repo.publish_lock():
+            project_recovery(args, work)
         return
     if args.target != "main" and (not PROJECT.fullmatch(args.target) or args.preview):
         raise ValueError("Choose main, main --preview, or a stable vX.Y.Z tag")
@@ -437,6 +532,8 @@ def execute(args, work: Path) -> None:
         remote = repo.refs()
         repo.fetch_history(remote)
         state = history(remote, gh.releases(), work)
+        if publishing and args.target == "main":
+            check_project_queue(state)
         build, draft = choose(args.target, args.preview, manifest, remote, state)
         project = {}
         if publishing and PROJECT.fullmatch(build.tag):
@@ -469,10 +566,15 @@ def parse_args(argv=None):
         sub = commands.add_parser(cmd)
         if cmd == "publish":
             sub.add_argument("target", help="main or vX.Y.Z")
+            sub.add_argument(
+                "--without-macos",
+                action="store_true",
+                help="publish only CI assets for a stable tag",
+            )
         else:
             sub.add_argument("--target", default="main", help="main (default) or vX.Y.Z")
         source = sub.add_mutually_exclusive_group(required=cmd == "notarize")
-        source.add_argument("--run", type=int, help="successful CI push run ID")
+        source.add_argument("--run", type=int, help="CI push run ID")
         source.add_argument(
             "--local", action="store_true", help="build HEAD using just app-candidate"
         )
@@ -485,6 +587,10 @@ def parse_args(argv=None):
             "--plan", action="store_true", help="check inputs without signing or publishing"
         )
     commands.add_parser("recover").add_argument("target", help="published vX.Y.Z or macos-build-N")
+    discard = commands.add_parser("discard", help="remove a staged Mac build from a project draft")
+    discard.add_argument("target", help="stable vX.Y.Z project tag")
+    discard.add_argument("build", type=int, help="reserved build number")
+    discard.add_argument("--plan", action="store_true", help="show files without deleting them")
     return parser.parse_args(argv)
 
 

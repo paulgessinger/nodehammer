@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from macos_updates import FEED, PROJECT, REPOSITORY, ROOT
@@ -126,27 +127,60 @@ def advance_feed(tip: str | None, contents: bytes, tag: str) -> None:
     raise ValueError(f"Public feed has not propagated yet. Retry just recover-macos {tag}")
 
 
-def ci_run(target: str, commit: str | None, run_id: int | None) -> tuple[int, str]:
+@dataclass(frozen=True)
+class CiRun:
+    id: int
+    commit: str
+    mac_attempt: int
+    stage_attempt: int | None = None
+
+
+def successful_attempt(jobs: list[dict], name: str) -> int:
+    # GitHub appends matrix details in parentheses to the macOS job name.
+    matches = [j for j in jobs if j["name"] == name or j["name"].startswith(name + " (")]
+    attempt = max((j["run_attempt"] for j in matches), default=0)
+    latest = [j for j in matches if j["run_attempt"] == attempt]
+    if (
+        len(latest) != 1
+        or latest[0]["status"] != "completed"
+        or latest[0]["conclusion"] != "success"
+    ):
+        raise ValueError(f"Expected one successful latest attempt of '{name}'")
+    return attempt
+
+
+def ci_run(target: str, commit: str | None, run_id: int | None) -> CiRun:
+    project = PROJECT.fullmatch(target)
     if run_id is None:
         selector = f"head_sha={commit}" if commit else "branch=main"
-        runs = gh.api(f"actions/workflows/ci.yml/runs?event=push&status=success&{selector}")
+        status = "completed" if project else "success"
+        runs = gh.api(f"actions/workflows/ci.yml/runs?event=push&status={status}&{selector}")
         run = next((r for r in runs["workflow_runs"] if r["head_branch"] == target), None)
         if not run:
-            raise ValueError(f"No successful CI push run for {target}")
+            raise ValueError(f"No eligible CI push run for {target}")
     else:
         run = gh.api(f"actions/runs/{run_id}")
     if (
         run["path"] != ".github/workflows/ci.yml"
         or run["event"] != "push"
         or run["status"] != "completed"
-        or run["conclusion"] != "success"
+        or (run["conclusion"] != "success" and not (project and run["conclusion"] == "failure"))
         or run["head_branch"] != target
         or run["repository"]["full_name"] != REPOSITORY
         or (run.get("head_repository") or {}).get("full_name") != REPOSITORY
         or (commit and run["head_sha"] != commit)
     ):
-        raise ValueError("Expected a successful CI push run for the selected source")
-    return run["id"], run["head_sha"]
+        raise ValueError("Expected a completed, eligible CI push run for the selected source")
+    # A partial rerun can reuse the Mac job from an earlier attempt. Use each
+    # producer's latest result, never a previous success after a failed retry.
+    jobs = gh.api(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100", paginate=True)
+    mac = successful_attempt(jobs, "nodehammer-macos-aarch64 + wheel cp312-macosx_arm64")
+    stage = None
+    if project:
+        # The independent PyPI upload may fail on a version already uploaded.
+        successful_attempt(jobs, "CI gate")
+        stage = successful_attempt(jobs, "Stage project release")
+    return CiRun(run["id"], run["head_sha"], mac, stage)
 
 
 def artifact(run_id: int, name: str, folder: Path, names: set[str]) -> None:
@@ -178,10 +212,12 @@ def artifact(run_id: int, name: str, folder: Path, names: set[str]) -> None:
             (folder / filename).write_bytes(bundle.read(filename))
 
 
-def project_assets(run: int, tag: str, commit: str, release_id: int, work: Path) -> dict:
+def project_assets(run: CiRun, tag: str, commit: str, release_id: int, work: Path) -> dict:
+    if not run.stage_attempt or run.commit != commit:
+        raise ValueError("Missing project staging job for this commit")
     name = "project-release-assets"
     folder = work / name
-    artifact(run, name, folder, {f"{name}.json"})
+    artifact(run.id, f"{name}-{run.stage_attempt}", folder, {f"{name}.json"})
     record = json.loads((folder / f"{name}.json").read_bytes())
     if (record["tag"], record["commit"], record["release_id"]) != (tag, commit, release_id):
         raise ValueError("CI inventory does not belong to this project draft")

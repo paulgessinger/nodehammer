@@ -1,5 +1,7 @@
 """Exercise publication and recovery against an in-memory GitHub release store."""
 
+import contextlib
+import json
 import sys
 import tempfile
 import unittest
@@ -61,6 +63,17 @@ class Publisher(unittest.TestCase):
         self.enterContext(patch.object(p.subprocess, "run", self.curl))
 
     def request(self, endpoint, method="GET", payload=None):
+        if endpoint.startswith("commits/tags/") and method == "GET":
+            return {"sha": self.remote["refs/tags/" + endpoint.split("/")[-1]]}
+        if endpoint.startswith("releases/assets/") and method == "DELETE":
+            asset_id = int(endpoint.split("/")[-1])
+            for entry in self.releases:
+                for asset in entry["assets"]:
+                    if asset["id"] == asset_id:
+                        self.assertTrue(entry["draft"], "attempted to delete a published asset")
+                        entry["assets"].remove(asset)
+                        return
+            raise AssertionError(endpoint)
         if endpoint == "releases/generate-notes" and method == "POST":
             return {"body": "Test release"}
         if endpoint == "releases" and method == "POST":
@@ -161,7 +174,7 @@ class Publisher(unittest.TestCase):
         self.assertEqual(promoted.build, 2)
         self.assertFalse(promoted.preview)
 
-    def test_project_draft_requires_exact_assets_and_committed_tag(self):
+    def project_draft(self):
         entry = self.request(
             "releases",
             "POST",
@@ -175,11 +188,14 @@ class Publisher(unittest.TestCase):
         )
         path = self.root / "nodehammer-linux.tar.gz"
         path.write_bytes(b"archive")
-        self.upload(1, path)
-        inventory = {path.name: p.gh.sha256(path)}
+        self.upload(entry["id"], path)
+        return entry, {path.name: p.gh.sha256(path)}
+
+    def test_project_draft_requires_exact_assets_and_committed_tag(self):
+        entry, inventory = self.project_draft()
         build, draft, state = self.choose("v0.4.0")
         with self.assertRaisesRegex(ValueError, "Incorrect CI"):
-            p.check_draft(entry, build, {path.name: "0" * 64})
+            p.check_draft(entry, build, {next(iter(inventory)): "0" * 64})
         with self.assertRaisesRegex(ValueError, "inventory"):
             p.check_draft(entry, build, {})
         with self.assertRaisesRegex(ValueError, "exactly"):
@@ -241,6 +257,119 @@ class Publisher(unittest.TestCase):
         self.assertEqual(self.choose()[0].build, 42)
         self.assertEqual(self.choose("v0.4.0")[0], record)
 
+    def test_mac_only_publication_waits_for_project_even_if_draft_appears_during_signing(self):
+        build, _, before = self.choose(preview=True)
+        self.project_draft()
+        for flags in ([], ["--preview"]):
+            args = p.parse_args(["publish", "main", "--candidate", ".", "--plan", *flags])
+            with self.assertRaisesRegex(ValueError, "pending project"):
+                p.execute(args, self.root)
+        p.apple.make_dmg.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "pending project"):
+            p.publish(build, None, {}, before, self.prepare(build), None, self.signer, self.root)
+        self.assertTrue(all(r["draft"] for r in self.releases))
+
+    def test_discard_checks_number_and_removes_only_mac_assets_from_draft_under_lock(self):
+        entry, inventory = self.project_draft()
+        build, _, _ = self.choose("v0.4.0")
+        directory = self.prepare(build)
+        (directory / FEED).write_bytes(b"feed")
+        p.upload_files(entry, build, directory, inventory)
+        command = ["discard", build.tag, str(build.build)]
+        p.execute(p.parse_args([*command, "--plan"]), self.root)
+        p.repo.publish_lock.assert_not_called()
+        p.repo.publish_lock.side_effect = contextlib.nullcontext
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            p.execute(p.parse_args(["discard", build.tag, "99"]), self.root)
+        entry["draft"] = False
+        with self.assertRaisesRegex(ValueError, "release state"):
+            p.execute(p.parse_args(command), self.root)
+        entry["draft"] = True
+        self.assertEqual(len(entry["assets"]), 4)
+        p.repo.publish_lock.reset_mock()
+        p.execute(p.parse_args(command), self.root)
+        p.repo.publish_lock.assert_called_once()
+        p.repo.verify_assets(entry, inventory)
+        self.assertTrue(entry["draft"])
+        deletes = [c.args[0] for c in p.gh.api.call_args_list if c.args[1:] == ("DELETE",)]
+        self.assertEqual(deletes, ["releases/assets/4", "releases/assets/3", "releases/assets/2"])
+
+    def test_backport_without_mac_requires_exact_inventory_and_leaves_feed_alone(self):
+        entry, inventory = self.project_draft()
+        args = ["publish", "v0.4.0", "--without-macos", "--run", "11"]
+        run = p.repo.CiRun(11, COMMIT, 1, 2)
+        self.xml = b"already published"
+        with (
+            patch.object(p.repo, "ci_run", return_value=run) as ci,
+            patch.object(p.repo, "project_assets", return_value=inventory) as read_inventory,
+            patch.object(p.Signer, "local", side_effect=AssertionError),
+        ):
+            p.execute(p.parse_args([*args, "--plan"]), self.root)
+            p.repo.publish_lock.assert_not_called()
+            ci.assert_called_once_with("v0.4.0", COMMIT, 11)
+            read_inventory.assert_called_once_with(run, "v0.4.0", COMMIT, entry["id"], self.root)
+            with (
+                patch.dict(inventory, {"missing": "a" * 64}),
+                self.assertRaisesRegex(ValueError, "inventory"),
+            ):
+                p.execute(p.parse_args([*args, "--plan"]), self.root)
+            record = self.choose("v0.4.0")[0]
+            record.save(self.root)
+            self.upload(entry["id"], self.root / RECORD)
+            with self.assertRaisesRegex(ValueError, "Discard"):
+                p.execute(p.parse_args([*args, "--plan"]), self.root)
+            entry["assets"].pop()
+            self.assertTrue(entry["draft"])
+            p.repo.publish_lock.side_effect = contextlib.nullcontext
+            p.execute(p.parse_args(args), self.root)
+            p.repo.publish_lock.assert_called_once()
+        self.assertFalse(entry["draft"])
+        self.assertEqual(entry["make_latest"], "false")
+        self.assertEqual(self.xml, b"already published")
+        p.apple.make_dmg.assert_not_called()
+        p.apple.verify_candidate.assert_not_called()
+
+    def test_recovery_rejects_non_project_targets_before_taking_lock(self):
+        for command in (
+            ["discard", "macos-build-1", "1"],
+            ["publish", "main", "--without-macos"],
+            ["publish", "v0.4.0", "--without-macos", "--local"],
+        ):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                p.execute(p.parse_args(command), self.root)
+        p.repo.publish_lock.assert_not_called()
+        p.gh.api.assert_not_called()
+
+    def test_accidental_partial_publication_consumes_number_and_preserves_recovery(self):
+        build, _, state = self.choose()
+        p.publish(build, None, {}, state, self.prepare(build), None, self.signer, self.root)
+        entry, _ = self.project_draft()
+        project = self.choose("v0.4.0")[0]
+        project.save(self.root)
+        self.upload(entry["id"], self.root / RECORD)
+        entry["draft"] = False
+        self.releases.append({"tag_name": "macos-build-3", "draft": False, "assets": []})
+        with patch("sys.stderr") as warnings:
+            state = p.history(self.remote, self.releases, self.root)
+        self.assertIn("incomplete v0.4.0", str(warnings.write.call_args_list))
+        self.assertEqual((state.high, state.last), (3, 1))
+        self.assertEqual(p.choose("main", True, MANIFEST, self.remote, state)[0].build, 4)
+        self.data[entry["assets"][-1]["id"]] = b"changed"
+        with self.assertRaisesRegex(ValueError, "Invalid GitHub asset"):
+            p.history(self.remote, self.releases, self.root)
+
+    def test_malformed_records_report_validation_errors(self):
+        path = self.root / RECORD
+        self.choose()[0].save(self.root)
+        record = json.loads(path.read_bytes())
+        for bad in (None, {}, {**record, "extra": True}, {**record, "version": 123}):
+            path.write_text(json.dumps(bad))
+            with (
+                self.subTest(record=bad),
+                self.assertRaisesRegex(ValueError, "Invalid build record"),
+            ):
+                Build.read(path)
+
     def test_dry_run_does_not_sign_or_publish(self):
         with patch.object(p.Signer, "local", side_effect=AssertionError):
             for command in (["notarize", "."], ["publish", "main", "--candidate", "."]):
@@ -252,19 +381,20 @@ class Publisher(unittest.TestCase):
     def test_reject_candidate_from_other_push_run(self):
         args = p.parse_args(["publish", "main", "--run", "9"])
         with (
-            patch.object(p.repo, "ci_run", return_value=(9, COMMIT)),
-            patch.object(p.repo, "artifact"),
+            patch.object(p.repo, "ci_run", return_value=p.repo.CiRun(9, COMMIT, 2)),
+            patch.object(p.repo, "artifact") as download,
         ):
             p.apple.verify_candidate.return_value = dict(MANIFEST, ci_run=8)
             with self.assertRaisesRegex(ValueError, "workflow run"):
                 p.candidate_inputs(args, self.remote, self.root)
+            self.assertEqual(download.call_args.args[:2], (9, "macos-app-candidate-arm64-2"))
 
     def test_supplied_ci_directory_is_rechecked_against_original_run(self):
         args = p.parse_args(["notarize", "."])
         original = dict(MANIFEST, ci_run=19)
         p.apple.verify_candidate.side_effect = [dict(original, sha256="9" * 64), original]
         with (
-            patch.object(p.repo, "ci_run", return_value=(19, COMMIT)) as run,
+            patch.object(p.repo, "ci_run", return_value=p.repo.CiRun(19, COMMIT, 1)) as run,
             patch.object(p.repo, "artifact"),
             self.assertRaisesRegex(ValueError, "workflow run"),
         ):

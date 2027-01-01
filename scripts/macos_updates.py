@@ -64,7 +64,10 @@ class Build:
 
     @classmethod
     def read(cls, path: Path) -> Build:
-        return cls(**json.loads(path.read_bytes()))
+        try:
+            return cls(**json.loads(path.read_bytes()))
+        except TypeError as error:
+            raise ValueError(f"Invalid build record in {path.name}") from error
 
 
 def signing_tool(work: Path) -> Path:

@@ -293,7 +293,7 @@ is signed ad hoc and has no automatic updates.
 For an Apple silicon app with the web runtime included, activate Emscripten
 and run [`just app-candidate`](docs/desktop-app.md#2-build-a-movable-app-locally-and-in-ci).
 The ZIP and its build manifest go to `build/app-candidate/`. CI packages
-the same files as `macos-app-candidate-arm64`. Both builds include
+the same files as `macos-app-candidate-arm64-<attempt>`. Both builds include
 [Sparkle](docs/desktop-app.md#3-add-sparkle-to-the-app) with checks disabled.
 The [maintainer workflow](docs/desktop-app.md#maintainer-commands) enables
 updates, signs with Developer ID and notarizes the disk image locally.

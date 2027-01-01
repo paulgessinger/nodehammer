@@ -32,7 +32,7 @@ def api(endpoint: str, method="GET", payload=None, *, paginate=False):
     items = []
     for page in pages:
         if isinstance(page, dict):
-            (key,) = page.keys() & {"workflow_runs", "artifacts", "items"}
+            (key,) = page.keys() & {"workflow_runs", "artifacts", "items", "jobs"}
             page = page[key]
         items.extend(page)
     return items
@@ -191,6 +191,12 @@ def pending(entry: dict, files: dict[str, Path], sums: dict[str, str]) -> set[st
     return missing
 
 
+def check_publisher_idle() -> None:
+    refs = api("git/matching-refs/" + MACOS_PUBLISH_LOCK.removeprefix("refs/"))
+    if any(ref["ref"] == MACOS_PUBLISH_LOCK for ref in refs):
+        raise ValueError("Mac publisher is active. Retry CI when it finishes.")
+
+
 def stage(tag: str, commit: str, root: Path) -> dict | None:
     if not re.fullmatch(r"v[0-9][0-9a-z.]*", tag):
         raise ValueError(f"Unexpected project tag: {tag}")
@@ -205,6 +211,8 @@ def stage(tag: str, commit: str, root: Path) -> dict | None:
     files = project_files(root, tag[1:])
     sums = {name: sha256(path) for name, path in files.items()}
     verify_tag(tag, commit)
+    if not prerelease and not matches:
+        check_publisher_idle()
     entry = matches[0] if matches else create_draft(tag, commit, prerelease)
     release_id = entry["id"]
     verify_target(entry, tag, commit, prerelease)
@@ -212,9 +220,7 @@ def stage(tag: str, commit: str, root: Path) -> dict | None:
         # Refresh only this job's own files in an open draft. A full rebuild
         # can change archive timestamps. A failed upload can leave a starter.
         if not prerelease:
-            refs = api("git/matching-refs/" + MACOS_PUBLISH_LOCK.removeprefix("refs/"))
-            if any(ref["ref"] == MACOS_PUBLISH_LOCK for ref in refs):
-                raise ValueError("Mac publisher is active. Retry CI when it finishes.")
+            check_publisher_idle()
         current = release(release_id)
         verify_target(current, tag, commit, prerelease)
         if name not in pending(current, files, sums):

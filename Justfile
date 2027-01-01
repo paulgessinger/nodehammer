@@ -70,6 +70,12 @@ notarize-app *args:
 publish-macos *args:
     python3 scripts/publish_macos.py publish "$@"
 
+# Remove only the named Mac build from an unpublished stable project draft.
+[macos]
+[positional-arguments]
+discard-macos-staging *args:
+    python3 scripts/publish_macos.py discard "$@"
+
 # Re-advertise a verified release after an interrupted feed push.
 [macos]
 recover-macos tag:

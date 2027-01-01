@@ -126,7 +126,7 @@ It writes two files to `build/app-candidate/`.
 The [macOS CI job](../.github/workflows/ci.yml) builds the app in the same
 native configuration as the CLI. The job downloads `nodehammer-wasm32`
 from the same run and passes its installed runtime to the packaging script.
-The two output files travel together in the `macos-app-candidate-arm64`
+The two output files travel together in the `macos-app-candidate-arm64-<attempt>`
 Actions artifact. Its name keeps it out of the `nodehammer-*` release glob
 and the CLI/SDK archive merge. This job needs no Apple or Sparkle credentials.
 
@@ -256,20 +256,32 @@ just publish-macos v0.4.0 --plan
 `--run` picks the most recent successful run. Pinning the run ID ensures the
 source stays the same between a plan and publication. A preview can be
 promoted by running the stable command with the same run ID. The promotion
-gets its own higher build number and DMG.
+gets its own higher build number and DMG. Finish pending stable project
+drafts first, including before publishing a preview. Shipping a newer
+commit could otherwise make the older draft ineligible for Sparkle.
 
 ```sh
 just publish-macos main --preview --run 123456789
 just publish-macos main --run 123456789
 ```
 
-**Finish a project release.** Push the normal stable version tag. Once its
-CI run succeeds, check the GitHub draft and edit the release notes there
-if needed. Use the following command to publish the complete release.
+**Finish a project release.** Push the normal stable version tag. After
+the run finishes, check that `CI gate` and `Stage project release` passed.
+Resolve any failed PyPI upload separately. Edit the GitHub draft notes
+before staging the Mac build. Use the following command to publish the
+complete release.
 
 ```sh
 just publish-macos v0.4.0
 ```
+
+**Publish a backport without a Mac update.** When the source predates
+or diverges from a distributed Mac build, the publisher refuses to send
+it to Sparkle users. For a project release that should ship only the CI
+assets, review `just publish-macos v0.3.1 --without-macos --plan` and run
+it again without `--plan`. This verifies the exact draft against the CI
+inventory, leaves GitHub's Latest designation and the appcast alone, and
+publishes without a DMG. With immutability enabled this choice is final.
 
 **Build locally or separate notarization from publication.** To build and
 publish from a clean HEAD already on main, activate Emscripten as in
@@ -315,7 +327,7 @@ generates notes from the previous project tag, and verifies every project
 upload by name, size and SHA-256. The Mac candidate stays in Actions.
 
 - **Stable project tags** leave a draft. CI writes the expected asset
-  hashes, release ID, source and tag into the `project-release-assets`
+  hashes, release ID, source and tag into the `project-release-assets-<attempt>`
   Actions artifact. The Mac publisher verifies these before publication.
 - **Project prereleases** such as `v0.4.0rc1` publish automatically by
   draft ID after verification, with no Mac DMG. The existing tag-triggered
@@ -323,10 +335,14 @@ upload by name, size and SHA-256. The Mac candidate stays in Actions.
 - **Reruns** leave published releases alone. CI can refresh its own draft
   assets until Mac staging begins. It stops if an upload would race the
   local publisher or change an inventory already used by a Mac build.
+  The publisher checks [all job attempts](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run)
+  and requires the latest attempt of each producer to have succeeded.
+  A staging retry can use a candidate from an earlier successful Mac job.
+  A full rerun can produce a new ZIP even with the same run ID.
 
 ### What the local publisher verifies
 
-1. [Resolve the source](../scripts/macos_github.py) from the successful
+1. [Resolve the source](../scripts/macos_github.py) from an eligible
    push run in this repository, verify the Actions artifact digest and check
    the candidate ZIP against its own manifest. A supplied CI directory is
    rechecked against the original run. A locally built candidate must be
@@ -359,11 +375,30 @@ upload by name, size and SHA-256. The Mac candidate stays in Actions.
 
 ### Retry after an interruption
 
+**Never publish a partially staged draft through the GitHub UI.** If that
+happens, the publisher warns, counts the recorded build number and skips
+the incomplete release when finding the last usable appcast. Leave the
+published assets untouched and ship a fresh build with a higher number.
+
 - **Before publication**, retry with the same run ID or local candidate.
   If the first attempt used `--local`, retry with `--candidate build/app-candidate`
   to reuse the same ZIP. A rebuild can change the digest even at the same
   commit. Existing matching files are kept. A different input
   digest, stale build number or conflicting upload stops publication.
+- **During notarization**, the submitted DMG and Apple's submission ID
+  stay under `unverified/` beside the intended output. Retry the same
+  candidate and build to resume polling, stapling and validation. Only
+  the verified image moves into place. If submission failed before an
+  ID was saved, check Apple's submission history first. For a rejected
+  submission, inspect the log and fix the cause. Move the directory aside
+  only when deliberately starting a new submission.
+- **To clear a stale project reservation**, inspect the draft's
+  `macos-build.json` and preview `just discard-macos-staging v0.4.0 44 --plan`
+  with its tag and build number. Run again without `--plan` to remove only
+  that draft's appcast, DMG and record under the publisher lock. The record
+  goes last so a failed cleanup can resume. Rerun CI if the project assets
+  need refreshing. Then retry publication to allocate a new number, or
+  explicitly use `--without-macos` for a backport.
 - **After publication**, run `just recover-macos macos-build-43` or
   `just recover-macos v0.4.0` for the newest published Mac build. This
   rechecks the public assets and repairs the feed without rebuilding,
@@ -429,4 +464,4 @@ and PR workflows. Use only trusted release code and pinned actions.
 | Local and CI staging | Move each build to a clean Mac. Open a project and publish it offline without a checkout, Homebrew or Emscripten. Verify the oldest supported macOS and the archive round trip. |
 | Versioning | A Mac tag leaves native, web and wheel versions unchanged and does not trigger a PyPI upload. |
 | Sparkle | Test the four example builds on an isolated feed. Stable users skip 42, preview users receive it, both get 43 and 44. Reject altered downloads and exercise unsaved changes during relaunch. |
-| Immutability | Rehearse a stable release, a project RC and a Mac-only release in a test repository with immutability enabled. Interrupt a draft upload, rerun CI and recover a failed feed push without modifying a published asset. |
+| Immutability | Rehearse a stable release, a project RC and a Mac-only release in a test repository with immutability enabled. Interrupt a draft upload, simulate a failed PyPI upload, retry individual jobs and the full run, and recover a failed feed push without modifying a published asset. |

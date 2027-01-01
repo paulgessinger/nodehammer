@@ -114,7 +114,7 @@ class RemoteRefs(unittest.TestCase):
 
 class Actions(unittest.TestCase):
     sha = "a" * 40
-    candidate = "macos-app-candidate-arm64"
+    candidate = "macos-app-candidate-arm64-2"
 
     def setUp(self):
         self.files = {"manifest.json": b"{}", "Nodehammer.app.zip": b"app"}
@@ -133,6 +133,14 @@ class Actions(unittest.TestCase):
             "repository": {"full_name": repo.REPOSITORY},
             "head_repository": {"full_name": repo.REPOSITORY},
         }
+        self.mac = {
+            "name": "nodehammer-macos-aarch64 + wheel cp312-macosx_arm64 (macos-26, native)",
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+        }
+        self.gate = dict(self.mac, name="CI gate")
+        self.stage = dict(self.mac, name="Stage project release")
 
     def test_rejects_an_unexpected_push_remote_or_a_dirty_checkout(self):
         origin = f"git@github.com:{repo.REPOSITORY}.git"
@@ -145,18 +153,48 @@ class Actions(unittest.TestCase):
     def test_selects_the_requested_push_among_runs_at_same_commit(self):
         tag = "v0.3.0"
         tag_run = dict(self.push, id=21, head_branch=tag)
-        self.api.return_value = {"workflow_runs": [self.push, tag_run]}
-        self.assertEqual(repo.ci_run(tag, self.sha, None), (21, self.sha))
-        self.assertIn(f"head_sha={self.sha}", self.api.call_args.args[0])
-        self.assertEqual(repo.ci_run("main", None, None), (17, self.sha))
-        self.assertIn("branch=main", self.api.call_args.args[0])
+        runs = {"workflow_runs": [self.push, tag_run]}
+        self.api.side_effect = [runs, [self.mac, self.gate, self.stage], runs, [self.mac], runs]
+        self.assertEqual(repo.ci_run(tag, self.sha, None), repo.CiRun(21, self.sha, 1, 1))
+        self.assertIn(f"status=completed&head_sha={self.sha}", self.api.call_args_list[0].args[0])
+        self.assertEqual(repo.ci_run("main", None, None), repo.CiRun(17, self.sha, 1))
+        self.assertIn("status=success&branch=main", self.api.call_args_list[2].args[0])
         with self.assertRaises(ValueError):
             repo.ci_run("v0.4.0", self.sha, None)
 
+    def test_partial_rerun_uses_each_producer_attempt_despite_pypi_failure(self):
+        tag = "v0.3.0"
+        run = dict(self.push, head_branch=tag, conclusion="failure", run_attempt=3)
+        jobs = [
+            dict(self.mac, name="Publish to PyPI", run_attempt=3, conclusion="failure"),
+            dict(self.stage, run_attempt=2),
+            dict(self.stage, conclusion="failure"),
+            self.gate,
+            self.mac,
+        ]
+        self.api.side_effect = [run, jobs]
+        self.assertEqual(repo.ci_run(tag, self.sha, 17), repo.CiRun(17, self.sha, 1, 2))
+        self.api.assert_called_with("actions/runs/17/jobs?filter=all&per_page=100", paginate=True)
+        for job in (self.mac, self.stage, self.gate):
+            for result in ("failure", "skipped", "cancelled"):
+                self.api.side_effect = [run, [*jobs, dict(job, run_attempt=3, conclusion=result)]]
+                with self.subTest(job=job, result=result), self.assertRaises(ValueError):
+                    repo.ci_run(tag, self.sha, 17)
+
+    def test_full_rerun_requires_latest_producers_even_when_older_uploads_exist(self):
+        jobs = [self.mac, dict(self.mac, run_attempt=2)]
+        self.api.side_effect = [dict(self.push, run_attempt=2), jobs]
+        self.assertEqual(repo.ci_run("main", None, 17), repo.CiRun(17, self.sha, 2))
+        for invalid in ([], [self.mac, self.mac], [dict(self.mac, status="in_progress")]):
+            self.api.side_effect = [self.push, invalid]
+            with self.assertRaises(ValueError):
+                repo.ci_run("main", None, 17)
+
     def test_explicit_run_id_cannot_bypass_provenance_checks(self):
-        self.api.return_value = self.push
-        self.assertEqual(repo.ci_run("main", self.sha, 17), (17, self.sha))
-        self.api.assert_called_once_with("actions/runs/17")
+        self.api.side_effect = [self.push, [self.mac]]
+        self.assertEqual(repo.ci_run("main", self.sha, 17), repo.CiRun(17, self.sha, 1))
+        self.api.assert_any_call("actions/runs/17")
+        self.api.side_effect = None
         for key, value in (
             ("event", "pull_request"),
             ("status", "in_progress"),
@@ -244,13 +282,15 @@ class Actions(unittest.TestCase):
         }
 
         def inventory(run, name, folder, names):
-            self.assertEqual((run, name), (17, "project-release-assets"))
+            self.assertEqual((run, name), (17, "project-release-assets-2"))
             self.assertEqual(names, {"project-release-assets.json"})
             folder.mkdir(exist_ok=True)
             (folder / "project-release-assets.json").write_text(json.dumps(record))
 
         def assets():
-            return repo.project_assets(17, "v0.3.0", self.sha, 25, self.work)
+            return repo.project_assets(
+                repo.CiRun(17, self.sha, 1, 2), "v0.3.0", self.sha, 25, self.work
+            )
 
         with patch.object(repo, "artifact", side_effect=inventory):
             self.assertEqual(assets(), record["assets"])
