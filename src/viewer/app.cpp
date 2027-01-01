@@ -229,6 +229,7 @@ struct App::Impl {
     std::optional<PendingChange> pending_change_;
 #ifndef __EMSCRIPTEN__
     std::filesystem::path recovery_slot_;
+    DesktopProjectLaunch desktop_launch_;
     std::deque<std::vector<std::filesystem::path>> open_requests_;
     // Keep recovery and the lock through promotion to an unbound archive.
     std::unique_ptr<ProjectFs> promoted_bag_;
@@ -3666,9 +3667,7 @@ void App::Impl::startDesktopProject() {
         }
     } else {
         recovery_slot_ = platform::nativeRecoverySlot();
-        if (std::ranges::any_of(open_requests_.front(), [](const auto &path) {
-                return isProjectArchive(path.filename().string());
-            })) {
+        if (desktop_launch_.deferForArchive(open_requests_.front(), upload_target)) {
             return;
         }
     }
@@ -4539,6 +4538,9 @@ void App::Impl::onFrame() {
             platform::openNativeFiles(*App::instance(), files);
         } catch (const std::exception &error) {
             notifications.error(std::format("Could not open files: {}", error.what()));
+        }
+        if (desktop_launch_.needsEmptyProject(upload_target)) {
+            installProject(emptyProject(), false);
         }
     }
     pollEventLoad();
