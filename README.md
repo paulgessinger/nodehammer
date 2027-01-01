@@ -110,8 +110,9 @@ detector" to "just the Pixel barrel" without touching code.
   HDR environments from files, bloom and additional material properties.
 - **[Project editing](docs/viewer-project-strategy.md)** includes planned
   editor windows, per-file saves and switching between named projects.
-- **[Single-instance viewing](docs/viewer-single-instance.md)** and a macOS
-  `.app` bundle are still at the design stage.
+- The [desktop release plan](docs/desktop-app.md) covers CI builds, local
+  notarization and Sparkle updates for the macOS app.
+  [Single-instance viewing](docs/viewer-single-instance.md) is a separate proposal.
 
 ## Project model: the archive is the project
 
@@ -284,6 +285,11 @@ just build
 just test
 ```
 
+On macOS with Xcode 26 or newer, run `just app` after `just deps` to build
+[the desktop viewer](docs/desktop-app.md). Open `build/app/Nodehammer.app`
+in Finder or run `open build/app/Nodehammer.app`. This development build
+is signed ad hoc and has no automatic updates.
+
 To build the native executable with a co-shipped WASM runtime for `viewer serve`
 and `project publish`, activate Emscripten and build the bundle:
 
@@ -325,6 +331,7 @@ Key CMake options:
 | Option | Purpose | Status |
 |---|---|---|
 | `NODEHAMMER_WITH_VIEWER` | Build the sokol/Dear ImGui interactive viewer | ✅ |
+| `NODEHAMMER_BUILD_APP` | Build Nodehammer.app with the viewer and native dialogs (macOS, default OFF) | [Desktop app](docs/desktop-app.md) |
 | `NODEHAMMER_WITH_TGEO` | ROOT/TGeo importer | ✅ |
 | `NODEHAMMER_WITH_DD4HEP` | DD4hep importer | ✅ |
 | `NODEHAMMER_WITH_GEANT4` | GDML/Geant4 importer | ✅ GDML via Geant4 (requires GDML support) |

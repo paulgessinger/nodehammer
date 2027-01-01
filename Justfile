@@ -35,6 +35,14 @@ build:
 build-nodehammer:
     {{build_nodehammer_cmd}}
 
+# Build an ad hoc signed development app. Run `just deps` first.
+[macos]
+app:
+    {{configure_native_incremental_cmd}} -DNODEHAMMER_BUILD_APP=ON
+    cmake --build --preset conan-relwithdebinfo --target nodehammer_app
+    cmake --install build/RelWithDebInfo --component Desktop --prefix "{{justfile_directory()}}/build/app"
+    codesign --verify --strict build/app/Nodehammer.app
+
 test:
     ctest --preset conan-relwithdebinfo --output-on-failure -j14
 

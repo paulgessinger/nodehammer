@@ -180,7 +180,7 @@ void PngExporter::postRender() {
 }
 
 std::optional<std::string> PngExporter::deliver(const std::vector<std::uint8_t> &png) {
-    // Headless CLI path: write straight to the requested file.
+    // The save panel or headless CLI supplied an explicit destination.
     if (!explicit_path_.empty()) {
         std::ofstream out{explicit_path_, std::ios::binary | std::ios::trunc};
         if (!out) {
@@ -193,7 +193,7 @@ std::optional<std::string> PngExporter::deliver(const std::vector<std::uint8_t> 
         }
         return explicit_path_;
     }
-    // Interactive path: native writes to cwd, web triggers a download.
+    // Without a path, the CLI viewer writes to cwd and the web viewer downloads.
     if (!deps_.save_image) {
         return std::nullopt;
     }

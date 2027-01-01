@@ -1,5 +1,9 @@
 # Single-instance viewer
 
+The [desktop app and release plan](desktop-app.md) supersedes the bundle
+design in section 4 and the ordering in section 6. It gives the GUI its own
+entry point and leaves terminal forwarding as a separate change.
+
 Plan for restricting `nodehammer viewer` to one running instance per
 machine, and the macOS `.app` bundle that pairs naturally with it.
 

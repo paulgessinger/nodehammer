@@ -89,6 +89,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -223,10 +224,12 @@ struct App::Impl {
         ProjectChange action;
         std::unique_ptr<ProjectFs> replacement;
         bool locked;
+        std::vector<std::filesystem::path> companions;
     };
     std::optional<PendingChange> pending_change_;
 #ifndef __EMSCRIPTEN__
     std::filesystem::path recovery_slot_;
+    std::deque<std::vector<std::filesystem::path>> open_requests_;
     // Keep recovery and the lock through promotion to an unbound archive.
     std::unique_ptr<ProjectFs> promoted_bag_;
 #endif
@@ -682,10 +685,15 @@ struct App::Impl {
     void openArchiveRemote(std::span<const std::byte> bytes, bool locked);
     void reportArchiveError(std::string message);
     void requestProjectChange(ProjectChange action, std::unique_ptr<ProjectFs> next = {},
-                              bool locked = false);
+                              bool locked = false,
+                              std::vector<std::filesystem::path> companions = {});
+#ifndef __EMSCRIPTEN__
+    void startDesktopProject();
+#endif
     void promptProjectChange();
     void finishProjectChange();
     void closeProject();
+    std::unique_ptr<ProjectFs> emptyProject();
     void installProject(std::unique_ptr<ProjectFs> proj, bool locked);
     void applyProjectManifest();
     /// Apply the archive manifest's preconfig, then (web app mode) override with
@@ -1139,6 +1147,12 @@ void App::Impl::onInit() {
     platform::webStartupStatus(archive_fetch_pending ? "Loading project" : "Preparing lighting");
 #endif
     initialized = true;
+
+#ifndef __EMSCRIPTEN__
+    if (cfg.desktop_app) {
+        startDesktopProject();
+    }
+#endif
 
     if (events.current.source.valid()) {
         try {
@@ -3517,7 +3531,7 @@ void App::Impl::moveProjectKey(const std::string &from_key, const std::string &d
 }
 
 void App::Impl::requestProjectChange(ProjectChange action, std::unique_ptr<ProjectFs> next,
-                                     bool locked) {
+                                     bool locked, std::vector<std::filesystem::path> companions) {
     if (pending_change_) {
         if (action == ProjectChange::Replace) {
             notifications.warning("Finish the project change, then open the project again.");
@@ -3532,7 +3546,7 @@ void App::Impl::requestProjectChange(ProjectChange action, std::unique_ptr<Proje
         notifications.error("Could not open project. The current project is unchanged.");
         return;
     }
-    pending_change_.emplace(PendingChange{action, std::move(next), locked});
+    pending_change_.emplace(PendingChange{action, std::move(next), locked, std::move(companions)});
     // Close an idle Publish window first. A worker can finish writing the
     // current snapshot before a replacement or quit is allowed to proceed.
     if (!publication) {
@@ -3627,6 +3641,12 @@ void App::Impl::finishProjectChange() {
         break;
     case ProjectChange::Replace:
         installProject(std::move(change.replacement), change.locked);
+#ifndef __EMSCRIPTEN__
+        // Cancel and failed saves drop the whole batch with pending_change_.
+        if (!change.companions.empty()) {
+            open_requests_.push_front(std::move(change.companions));
+        }
+#endif
         break;
     case ProjectChange::Quit:
         savePersistentState(true);
@@ -3634,6 +3654,36 @@ void App::Impl::finishProjectChange() {
         sapp_quit();
         break;
     }
+}
+
+#ifndef __EMSCRIPTEN__
+void App::Impl::startDesktopProject() {
+    // Finder delivers launch documents before the first frame. Only a plain
+    // launch may resume a saved session. An explicit archive owns its own files.
+    if (open_requests_.empty()) {
+        if (App::instance()->restoreNativeProject()) {
+            return;
+        }
+    } else {
+        recovery_slot_ = platform::nativeRecoverySlot();
+        if (std::ranges::any_of(open_requests_.front(), [](const auto &path) {
+                return isProjectArchive(path.filename().string());
+            })) {
+            return;
+        }
+    }
+    installProject(emptyProject(), false);
+}
+#endif
+
+std::unique_ptr<ProjectFs> App::Impl::emptyProject() {
+#ifndef __EMSCRIPTEN__
+    if (auto bag = NativeBagProjectFs::openSession(recovery_slot_, /*restore=*/false)) {
+        return bag;
+    }
+    notifications.warning("Loose files are temporary. Save an archive before quitting.");
+#endif
+    return platform::makeEmptyBag();
 }
 
 void App::Impl::closeProject() {
@@ -3653,17 +3703,7 @@ void App::Impl::closeProject() {
     const bool clear_slot = webAppModeProject() && web_persistence_.writable();
     project_.reset(); // release any old recovery lock before opening a fresh slot
     ++upload_target;
-#ifndef __EMSCRIPTEN__
-    if (!recovery_slot_.empty()) {
-        project_ = NativeBagProjectFs::openSession(recovery_slot_, /*restore=*/false);
-    }
-    if (!project_) {
-        notifications.warning("Loose files are temporary. Save an archive before quitting.");
-    }
-#endif
-    if (!project_) {
-        project_ = platform::makeEmptyBag();
-    }
+    project_ = emptyProject();
     web_root_keys_applied_ = true;
     initial_generation_ = project_->generation();
     quality.background_override = startup_overrides.background;
@@ -4485,6 +4525,18 @@ void App::Impl::onFrame() {
         }
     }
 #ifndef __EMSCRIPTEN__
+    // Keep each Open event together. Never interrupt a Save/Discard/Cancel
+    // decision, even if another event arrives during a nested AppKit run loop.
+    if (!open_requests_.empty() && !pending_change_ && active_modals.empty() && !quit) {
+        auto files = std::move(open_requests_.front());
+        open_requests_.pop_front();
+        last_activity_time = stm_now();
+        try {
+            platform::openNativeFiles(*App::instance(), files);
+        } catch (const std::exception &error) {
+            notifications.error(std::format("Could not open files: {}", error.what()));
+        }
+    }
     pollEventLoad();
 #endif
     // Resolve idle-mode once per frame: shouldThrottleIdle reads
@@ -4979,6 +5031,19 @@ void App::Impl::onFrame() {
     ui_actions.rebake_ibl = [this]() { ibl_baker_.requestRebake(); };
     ui_actions.request_scene_rebuild = [this]() { build_controller_.requestCutRebuild(); };
     ui_actions.export_png = [this]() {
+#ifndef __EMSCRIPTEN__
+        if (cfg.desktop_app) {
+            platform_->pickPngPath(
+                makeScreenshotFilename(), [this](std::string path, std::string error) {
+                    if (path.empty()) {
+                        notifications.error(error);
+                        return;
+                    }
+                    exporter_.request(export_settings, quality, displayReady(), std::move(path));
+                });
+            return;
+        }
+#endif
         exporter_.request(export_settings, quality, displayReady());
     };
     ui_actions.reset_render_quality = [this]() {
@@ -5407,6 +5472,18 @@ void App::setProject(std::unique_ptr<ProjectFs> project) {
 }
 
 #ifndef __EMSCRIPTEN__
+void App::queueOpenFiles(std::vector<std::filesystem::path> files) {
+    if (!files.empty()) {
+        impl_->open_requests_.push_back(std::move(files));
+    }
+}
+
+void App::openFilePicker() {
+    if (!impl_->pending_change_ && impl_->active_modals.empty() && !impl_->quit) {
+        impl_->platform_->openFilePicker();
+    }
+}
+
 bool App::restoreNativeProject() {
     impl_->recovery_slot_ = platform::nativeRecoverySlot();
     std::string warning;
@@ -5438,22 +5515,30 @@ void App::offerEventFile(std::string_view filename, std::function<void()> open_p
     impl_->event_drops.offer({std::string{filename}, std::move(open_private), std::move(add)});
 }
 
-void App::addProjectPath(const std::filesystem::path &path) {
 #ifndef __EMSCRIPTEN__
-    const auto filename = path.filename().string();
-    if (isProjectArchive(filename)) {
-        setProject(std::make_unique<ArchiveProjectFs>(path));
+void App::addProjectPaths(std::span<std::filesystem::path> paths) {
+    if (!orderProjectDrop(paths)) {
+        onEventPickerError("Open one project archive at a time.");
         return;
     }
-    if (possibleEventFile(filename)) {
-        offerEventFile(
-            filename, [this, path]() { onEventPath(path); },
-            [this, path](std::uint32_t) { impl_->addProjectPath(path); });
+    if (!paths.empty() && isProjectArchive(paths.front().filename().string())) {
+        impl_->requestProjectChange(ProjectChange::Replace,
+                                    std::make_unique<ArchiveProjectFs>(paths.front()), false,
+                                    {paths.begin() + 1, paths.end()});
         return;
     }
-#endif
-    impl_->addProjectPath(path);
+    for (const auto &path : paths) {
+        const auto filename = path.filename().string();
+        if (possibleEventFile(filename)) {
+            offerEventFile(
+                filename, [this, path]() { onEventPath(path); },
+                [this, path](std::uint32_t) { impl_->addProjectPath(path); });
+        } else {
+            impl_->addProjectPath(path);
+        }
+    }
 }
+#endif
 
 void App::addApprovedEventFile(std::uint32_t project_id, std::string_view filename,
                                std::span<const std::byte> bytes) {

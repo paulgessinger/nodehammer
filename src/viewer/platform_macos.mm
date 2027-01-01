@@ -1,6 +1,7 @@
 #include <viewer/platform.hpp>
 
 #include "platform_native_common.hpp"
+#import "sokol_macos_delegate.h"
 
 #include <viewer/app.hpp>
 
@@ -27,11 +28,6 @@ void macPublishChrome(NSWindow *window, Platform::Impl &impl);
 void macPushMagnification(Platform::Impl &impl, NSMagnificationGestureRecognizer *recognizer,
                           CGFloat &last_magnification);
 } // namespace nodehammer::viewer::platform
-
-// The pinned Sokol implementation declares this delegate privately in
-// sokol_app.h. Extend only that class and leave its launch and cleanup intact.
-@interface _sapp_macos_app_delegate : NSObject <NSApplicationDelegate>
-@end
 
 @implementation _sapp_macos_app_delegate (NodehammerQuit)
 
@@ -510,8 +506,7 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
         [window setRestorable:YES];
     }
 
-    // Sokol launches us as a command-line app (no .app bundle) and never
-    // calls -[NSApp setMainMenu:]. Without a main menu, AppKit's "auto-show
+    // The CLI viewer has no main menu. Without one, AppKit's "auto-show
     // menu bar on top-edge hover" in fullscreen has nothing to reveal — see
     // https://github.com/floooh/sokol-nim/issues/37. Build a minimal app
     // menu so AppKit has a menu bar to manage.
@@ -632,6 +627,10 @@ void Platform::openEventPicker() { impl_->pickers.openEventPicker(); }
 void Platform::openFolderPicker() { impl_->pickers.openFolderPicker(); }
 void Platform::openArchivePicker() { impl_->pickers.openArchivePicker(); }
 void Platform::saveArchivePicker() { impl_->pickers.saveArchivePicker(); }
+void Platform::pickPngPath(std::string filename,
+                           std::function<void(std::string, std::string)> callback) {
+    impl_->pickers.pickPngPath(std::move(filename), std::move(callback));
+}
 void Platform::pickPublishPath(bool folder, std::function<void(std::filesystem::path)> callback) {
     impl_->pickers.pickPublishPath(folder, std::move(callback));
 }

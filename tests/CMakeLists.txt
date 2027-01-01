@@ -201,6 +201,12 @@ if(NODEHAMMER_WITH_VIEWER AND NOT EMSCRIPTEN)
         PASS_REGULAR_EXPRESSION "nodehammer \\[OPTIONS\\]")
 endif()
 
+if(TARGET nodehammer_app AND Python3_Interpreter_FOUND)
+    add_test(NAME macos_app_bundle
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/viewer/check_macos_bundle.py"
+                "$<TARGET_BUNDLE_DIR:nodehammer_app>" "${PROJECT_VERSION}")
+endif()
+
 # ── The viewer command, over the built executable ─────────────────────────────
 #
 # The only place its fifteen converted `std::exit` sites can be reached. The

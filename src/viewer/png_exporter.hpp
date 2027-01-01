@@ -56,7 +56,7 @@ class PngExporter {
     /// clamped in place (so the UI reflects the applied output size + reduced
     /// supersample). `scene_ready` gates the request (an uploaded scene is
     /// required). A non-empty `explicit_path` writes the PNG straight to that
-    /// file (headless `--screenshot`); otherwise it goes through
+    /// file (desktop save panel or headless capture). Other exports go through
     /// `deps.save_image`. `quit_when_done` quits the app once the export
     /// resolves (headless mode).
     void request(PngExportSettings &settings, const RenderQualitySettings &live_quality,
