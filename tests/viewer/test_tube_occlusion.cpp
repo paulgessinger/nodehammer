@@ -43,7 +43,7 @@ TEST_CASE("Tube occlusion jobs preserve gaps and split blocks across LOD runs",
         CHECK(job.destination == destination);
         CHECK(job.source == 100);
         CHECK(job.bounds == 7);
-        CHECK(job.index_count == (i == 3 ? 48 : 96));
+        CHECK(job.index_count == (i == 3 ? 48u : 96u));
         destination += job.end - job.first;
     }
 }
