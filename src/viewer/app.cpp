@@ -2517,8 +2517,10 @@ void App::Impl::render(bool loading_screen) {
     }
     const bool cut_ready = cutReady();
     SceneRenderer &renderer = cut_ready ? cut_renderer : scene_renderer;
-    const bool moving =
-        !exporting_frame && quality.debug_view == DebugView::Off && dyn_scale_.cameraMoving(now);
+    // A benchmark camera jump before a static hold is not an orbit. Fast
+    // devices can finish the frame-count warmup before the motion timer ends.
+    const bool moving = !exporting_frame && quality.debug_view == DebugView::Off &&
+                        (bench_ ? bench_->orbiting() : dyn_scale_.cameraMoving(now));
     const ProgressiveAa::View view{
         .quality = quality,
         .output_size = output_size,
@@ -2536,9 +2538,10 @@ void App::Impl::render(bool loading_screen) {
         .cut_preview = build_controller_.buildingCut() && scene_uploaded,
     };
     // Keep transient motion settings out of the comparison of user edits.
-    const bool motion_tube_lod = cfg.motion_tube_lod && moving;
-    const bool tube_occlusion = moving && draw_detector && renderer.hasTubeOcclusion() &&
-                                (cut_ready || (!cfg.boolean_cut && !cfg.angle_cut));
+    const bool moving_tubes =
+        moving && draw_detector && (cut_ready || (!cfg.boolean_cut && !cfg.angle_cut));
+    const bool motion_tube_lod = moving_tubes && cfg.motion_tube_lod;
+    const bool tube_occlusion = moving_tubes && renderer.hasTubeOcclusion();
     if (cfg.motion_ao_scale && moving && !bench_ && quality.enable_ao && aoSupported()) {
         quality.ao_resolution_scale =
             dyn_scale_.aoScale(quality.ao_resolution_scale, *cfg.motion_ao_scale, now);
@@ -4591,7 +4594,10 @@ void App::Impl::onFrame() {
     // URL/CLI keep the `pauseWhenUnfocused` name for backwards
     // compatibility even though the rule no longer keys on focus
     // alone and the cadence is now dynamic.
-    if (idle && !keep_loop_awake) {
+    // Check the last rendered frame, not the current clock. The first frame
+    // past the motion deadline still has to replace the preview at full detail.
+    const bool restore_detail = progressive_aa_.motionPreview() && !cfg.auto_orbit;
+    if (idle && !keep_loop_awake && !restore_detail) {
         if (!jobsRunning()) {
             return;
         }
@@ -4618,7 +4624,7 @@ void App::Impl::onFrame() {
         // (nothing expires them); the host camera animation does need it.
         const bool full_rate =
             input_recent || jobsRunning() || ibl_baker_.dirty(ibl_settings) || cfg.auto_orbit ||
-            drag_hover || pending_gesture || progressive_aa_.pending() ||
+            drag_hover || pending_gesture || restore_detail || progressive_aa_.pending() ||
             (cfg.presentation != PresentationMode::Surface && notifications.hasActiveToasts()) ||
             camera_transition_.active() || event_session.animation.playing();
         if (!full_rate && last_time != 0 &&

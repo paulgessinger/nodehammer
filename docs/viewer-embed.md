@@ -77,9 +77,13 @@ parameter to follow the rules. The native equivalents are `--tube-occlusion`
 and `--no-tube-occlusion`. This works independently of `motionTubeLod` and
 does not change the tube mesh, cut geometry, picking or event overlays.
 
-During motion, Metal and WebGPU can reuse resident shadow instances for
-large groups of opaque, intact, long solid tubes. The viewer skips the
-extra passes for small workloads, distant subpixel groups, shader cuts,
+During motion, Metal and WebGPU keep transforms for eligible groups of
+opaque, intact, long solid tubes on the GPU even with PBR or shadows off.
+Occlusion works with fewer than eight sides. Only the optional four-sided
+motion proxy needs an original mesh with eight or more sides. The limit of
+524,288 candidate placements applies to each view, so a larger scene can
+still benefit when zoomed in. The viewer skips the extra passes for small
+workloads, distant subpixel groups, shader cuts,
 debug views and exports. Selecting or hiding even one placement switches
 its entire draw group to regular draws until the selection or visibility
 mask is cleared. WebGL2 and scenes without resident instances use regular

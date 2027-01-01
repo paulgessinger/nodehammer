@@ -92,7 +92,9 @@ TEST_CASE("Restoring full detail after motion uses just one AA settle delay") {
         ProgressiveAa no_aa;
         view.allow_aa = false;
         REQUIRE(no_aa.update(view, 0., true, false, true).render_scene);
+        CHECK(no_aa.motionPreview());
         CHECK(no_aa.update(view, 2., false, false).render_scene);
+        CHECK_FALSE(no_aa.motionPreview());
         CHECK_FALSE(no_aa.update(view, 2.1, false, false).render_scene);
     }
 }

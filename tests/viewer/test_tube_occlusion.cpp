@@ -77,6 +77,20 @@ TEST_CASE("Tube occlusion falls back for small workloads or any capacity overflo
     CHECK(plan.eligible());
 }
 
+TEST_CASE("Tube occlusion bounds scratch use by visible count, not source index",
+          "[tube_occlusion]") {
+    TubeOcclusionPlan plan;
+    const auto first = plan.maxInstances + 15;
+    plan.add(first, plan.minInstances, 0, 0, 72);
+    REQUIRE(plan.eligible());
+    REQUIRE_FALSE(plan.jobs.empty());
+    CHECK(plan.jobs.front().first == first);
+    CHECK(plan.jobs.front().destination == 0);
+    CHECK(plan.jobs.back().end == first + plan.minInstances);
+    CHECK(plan.jobs.back().destination + plan.jobs.back().end - plan.jobs.back().first ==
+          plan.minInstances);
+}
+
 TEST_CASE("Tube occlusion without motion LOD submits the original mesh", "[tube_occlusion]") {
     const TubeLodRanges ranges;
     int calls = 0;

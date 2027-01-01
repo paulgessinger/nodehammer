@@ -65,6 +65,11 @@ class BenchRunner {
     /// measure window, and returns capture/quit requests.
     BenchFrameOutput update(const BenchFrameInput &in);
 
+    [[nodiscard]] bool orbiting() const {
+        return step_ < steps_.size() && steps_[step_].kind == Step::Kind::Measure &&
+               steps_[step_].orbit_deg_per_frame != 0.f;
+    }
+
     /// Emit the accumulated results as JSON — to `json_out_path` and to stdout.
     /// Call once, after update() reports `finished`.
     void writeResults(const char *backend_name, std::uint32_t width, std::uint32_t height) const;

@@ -60,6 +60,7 @@ struct GpuMesh {
 using InstanceGroupKey = std::tuple<ir::render::MeshAssetId, ir::render::MaterialId, bool>;
 
 constexpr int kInstanceVbufSlot = 1;
+constexpr size_t kMaxStorageBytes = 128u * 1024u * 1024u;
 
 std::array<glm::vec4, 6> frustumPlanes(const glm::mat4 &m) {
     const glm::vec4 row0{m[0][0], m[1][0], m[2][0], m[3][0]};
@@ -512,7 +513,10 @@ void SceneRenderer::Impl::prepareTubes() {
         const auto mat = pending_scene->materials.find(g.material);
         const float radius = source.solidTubeRadius;
         const float half_length = meshes.at(g.mesh).local_max.z;
-        if (!(radius > 0.f && half_length >= 16.f * radius) || source.indices.size() < 96 ||
+        // Only simplification requires enough sides to justify the proxy.
+        const bool build_proxy = build_tube_lod && source.indices.size() >= 96;
+        if ((!build_proxy && !g.occlusion_requested) ||
+            !(radius > 0.f && half_length >= 16.f * radius) ||
             mat == pending_scene->materials.end() || mat->second.alphaMode != "OPAQUE") {
             continue;
         }
@@ -523,7 +527,7 @@ void SceneRenderer::Impl::prepareTubes() {
         if (g.occlusion_requested) {
             tube_capacity += static_cast<uint32_t>(g.instances.size());
         }
-        if (!build_tube_lod) {
+        if (!build_proxy) {
             continue;
         }
         // Only motion LOD builds a proxy. Occlusion alone uses the source mesh.
@@ -548,8 +552,10 @@ void SceneRenderer::Impl::prepareTubes() {
         mesh.triangle_count = mesh.index_count / 3;
         draws.push_back(g.tube.get());
     }
-    if (tube_capacity >= TubeOcclusionPlan::minInstances &&
-        tube_capacity <= TubeOcclusionPlan::maxInstances) {
+    if (tube_capacity >= TubeOcclusionPlan::minInstances) {
+        // The output limit applies to the visible runs in this frame. All
+        // source blocks need bounds, including those beyond the scratch size.
+        tube_capacity = std::min(tube_capacity, TubeOcclusionPlan::maxInstances);
         for (auto i : tube_groups) {
             auto &g = groups[i];
             if (g.occlusion_requested) {
@@ -686,7 +692,9 @@ void SceneRenderer::Impl::finalizeUpload() {
     upload_busy = false;
 }
 
-bool SceneRenderer::hasTubeOcclusion() const { return !impl_->tube_blocks.empty(); }
+bool SceneRenderer::hasTubeOcclusion() const {
+    return !impl_->tube_blocks.empty() && !impl_->occlusion.failed();
+}
 
 void SceneRenderer::beginUpload(std::shared_ptr<const ir::render::Scene> scene,
                                 const Config &config) {
@@ -842,7 +850,7 @@ bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
     desc.data = {transforms.data(), transforms.size() * sizeof(InstanceGpu)};
     desc.usage.vertex_buffer = true;
     // Keep the binding within WebGPU's baseline storage-buffer size limit.
-    if (desc.data.size > 128u * 1024u * 1024u) {
+    if (desc.data.size > kMaxStorageBytes) {
         tube_blocks.clear();
     }
     desc.usage.storage_buffer = !tube_blocks.empty();
@@ -903,7 +911,14 @@ void SceneRenderer::prepareLighting(const Config &cfg, const RenderQualitySettin
     const auto &studio = impl_->lights.studio_shadow;
     const auto &wedge = impl_->lights.wedge_shadow;
     const auto &active = studio ? studio : wedge;
-    if (!active || !impl_->has_bounds || !impl_->uploadShadowInstances(active->cut)) {
+    // The colour pass also uses the immutable transforms. Keep them for
+    // opted-in dense tubes when no light casts a shadow. A live cut cannot
+    // reuse those ranges, and an untagged scene needs no extra allocation.
+    const bool keep_instances = hasTubeOcclusion() &&
+                                (cut_ready || (!cfg.boolean_cut && !cfg.angle_cut)) &&
+                                impl_->instance_buf_capacity <= kMaxStorageBytes;
+    if ((!active && !keep_instances) || !impl_->has_bounds ||
+        !impl_->uploadShadowInstances(active ? active->cut : ShadowCut{})) {
         clearShadows();
         return;
     }

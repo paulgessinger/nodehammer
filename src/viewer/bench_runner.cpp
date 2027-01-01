@@ -256,6 +256,8 @@ BenchFrameOutput BenchRunner::update(const BenchFrameInput &in) {
 
     case Step::Kind::SetCut:
         if (frame_in_step_ == 0) {
+            // A saved live cut must not keep clipping the uncut control lap.
+            cfg_.angle_cut = false;
             cfg_.boolean_cut = s.cut_on;
             settle_confirm_ = 0;
         }

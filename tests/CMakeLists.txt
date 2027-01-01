@@ -228,6 +228,11 @@ if(NODEHAMMER_WITH_VIEWER AND NOT EMSCRIPTEN)
     endfunction()
 
     nh_add_viewer_usage_test(missing_event_file NH0901 viewer open --event-file no-such-events.json)
+    nh_add_viewer_usage_test(conflicting_tube_occlusion "excludes --.*tube-occlusion"
+                             viewer open --tube-occlusion --no-tube-occlusion
+                             --event-file no-such-events.json)
+    nh_add_viewer_usage_test(tube_motion_options NH0901 viewer open --motion-tube-lod
+                             --tube-occlusion --event-file no-such-events.json)
     nh_add_viewer_usage_test(live_non_loopback NH0900 viewer serve --host 0.0.0.0 --live-events)
     nh_add_viewer_usage_test(negative_event_cut NH0900 viewer open --event-demo --event-cut -1)
     nh_add_viewer_usage_test(invalid_event_xray "--event-xray: invalid"

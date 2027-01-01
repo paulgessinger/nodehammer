@@ -15,6 +15,7 @@ struct SceneRenderTarget;
 class TubeOcclusionPass {
   public:
     static bool supported();
+    [[nodiscard]] bool failed() const { return failed_; }
 
     // Keep pipelines and the scene's failure state across visibility edits.
     void releaseSource();

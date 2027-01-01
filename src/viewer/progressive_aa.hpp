@@ -82,6 +82,9 @@ class ProgressiveAa {
     /// Keep the focused viewer awake until the last sample has been presented.
     [[nodiscard]] bool pending() const { return pending_; }
 
+    /// A motion preview needs a settled redraw even with progressive AA off.
+    [[nodiscard]] bool motionPreview() const { return motion_preview_; }
+
     /// Visit a centered run of the R2 sequence in opposite pairs. Odd counts
     /// start at the center (0, -1, +1, ...), even counts straddle it (+1/2,
     /// -1/2, +3/2, -3/2, ...). Every completed pair restores zero mean.
