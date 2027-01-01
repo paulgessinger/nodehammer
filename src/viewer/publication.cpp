@@ -16,6 +16,11 @@
 
 namespace nodehammer::viewer {
 
+bool canDownloadPublishedCopy(const ArchiveProjectFs &archive, bool fetch_pending) {
+    return !fetch_pending && archive.provenance() == ArchiveProjectFs::Provenance::Remote &&
+           !archive.isBound() && archive.status() == ProjectFsStatus::Ready;
+}
+
 std::vector<std::string> archiveEventFiles(const ArchiveProjectFs &archive) {
     auto keys = archive.fileKeys();
     std::erase_if(keys, [](const auto &key) { return !mayContainEvents(key); });

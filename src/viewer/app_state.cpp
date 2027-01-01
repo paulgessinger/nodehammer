@@ -358,6 +358,9 @@ void applyViewerStartupOverrides(const ConfigStartupOverrides &overrides, Config
     }
     if (overrides.angle_cut) {
         cfg.angle_cut = *overrides.angle_cut;
+        // A plain cut request uses closed faces. An explicit shader flag
+        // selects an open cut (true) or whole-instance hiding (false).
+        cfg.boolean_cut = *overrides.angle_cut && !overrides.shader_angle_cut.has_value();
     }
     if (overrides.shader_angle_cut) {
         cfg.shader_angle_cut = *overrides.shader_angle_cut;

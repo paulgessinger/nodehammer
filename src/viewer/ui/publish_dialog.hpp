@@ -38,6 +38,7 @@ struct PublishDialog {
     int index{};
     int published_index{};
     bool keep_start{true};
+    bool locked_copy{};
     bool lock{true};
     bool opening{true};
     bool busy{};
@@ -67,6 +68,8 @@ struct PublishDialog {
     }
 
     [[nodiscard]] bool yieldsToPrompt(bool pending) const { return pending && !busy; }
+
+    [[nodiscard]] bool outputLocked() const { return locked_copy || lock; }
 
     [[nodiscard]] web::PublicationEvents selection() const {
         const bool reuse = source == PublishSource::Published;

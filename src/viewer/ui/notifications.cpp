@@ -47,7 +47,7 @@ ImVec4 colorFor(Notifications::Kind kind) {
     case Notifications::Kind::Error:
         return ImVec4(1.0f, 0.0f, 0.0f, 1.0f);
     case Notifications::Kind::Progress:
-        return ImVec4(0.0f, 0.616f, 1.0f, 1.0f);
+        return ImGui::GetStyleColorVec4(ImGuiCol_CheckMark);
     }
     return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
 }
@@ -163,7 +163,16 @@ void Notifications::diagnostic(const Diagnostic &d) {
     }
 }
 
-void Notifications::render(bool compact) {
+std::optional<Notifications::Progress> Notifications::currentProgress() const {
+    for (const auto &toast : toasts_) {
+        if (toast.kind == Kind::Progress && !toast.dismissed) {
+            return Progress{toast.message, toast.progress};
+        }
+    }
+    return std::nullopt;
+}
+
+void Notifications::render(bool compact, bool progress_in_loader) {
     const auto now = std::chrono::steady_clock::now();
 
     // Drop dismissed-or-expired toasts before rendering. Pinned toasts,
@@ -191,11 +200,11 @@ void Notifications::render(bool compact) {
     }
 
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
-    const ImVec2 wrap_size = viewport->Size;
+    const ImVec2 wrap_size = viewport->WorkSize;
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.10f, 0.10f, 0.10f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_PopupBg));
 
     float stack_height = 0.0f;
     const float toast_width = compact ? std::min(400.f, wrap_size.x - 24.f) : wrap_size.x / 3.0f;
@@ -206,6 +215,9 @@ void Notifications::render(bool compact) {
 
     for (std::size_t i = 0; i < toasts_.size(); ++i) {
         Toast &t = toasts_[i];
+        if (progress_in_loader && t.kind == Kind::Progress) {
+            continue;
+        }
         // Keep the bottom controls and scene accessible on small screens.
         if (compact && (stack_height > 0.f || t.kind == Kind::Info || t.kind == Kind::Success)) {
             continue;
@@ -240,12 +252,13 @@ void Notifications::render(bool compact) {
 
         ImGui::SetNextWindowBgAlpha(opacity);
         if (compact) {
-            ImGui::SetNextWindowPos({viewport->Pos.x + wrap_size.x * 0.5f, viewport->Pos.y + 12.f},
-                                    ImGuiCond_Always, {0.5f, 0.f});
+            ImGui::SetNextWindowPos(
+                {viewport->WorkPos.x + wrap_size.x * 0.5f, viewport->WorkPos.y + 12.f},
+                ImGuiCond_Always, {0.5f, 0.f});
         } else {
             ImGui::SetNextWindowPos(
-                ImVec2(viewport->Pos.x + wrap_size.x - kPaddingX,
-                       viewport->Pos.y + wrap_size.y - kPaddingY - stack_height),
+                ImVec2(viewport->WorkPos.x + wrap_size.x - kPaddingX,
+                       viewport->WorkPos.y + wrap_size.y - kPaddingY - stack_height),
                 ImGuiCond_Always, ImVec2(1.0f, 1.0f));
         }
         // Fixed width, auto-fit height. AlwaysAutoResize alone latches to the
@@ -264,42 +277,49 @@ void Notifications::render(bool compact) {
         const float text_right =
             toast_width - style.WindowPadding.x - dismiss_w - style.ItemSpacing.x;
 
-        ImVec4 icon_color = colorFor(t.kind);
-        icon_color.w = opacity;
-        ImGui::TextColored(icon_color, "%s", iconFor(t.kind));
-        ImGui::SameLine();
+        const bool progress = t.kind == Kind::Progress;
+        if (!progress) {
+            ImVec4 icon_color = colorFor(t.kind);
+            icon_color.w = opacity;
+            ImGui::TextColored(icon_color, "%s", iconFor(t.kind));
+            ImGui::SameLine();
+        } else if (compact) {
+            ImGui::SetCursorPosY(style.WindowPadding.y +
+                                 std::max(0.f, (dismiss_w - ImGui::GetTextLineHeight()) * .5f));
+        }
 
         ImGui::PushTextWrapPos(text_right);
         ImGui::TextUnformatted(t.message.data(), t.message.data() + t.message.size());
         ImGui::PopTextWrapPos();
+        const float below_text = ImGui::GetCursorPosY();
 
         // Right-aligned dismiss button on the first line.
         ImGui::SameLine();
         ImGui::SetCursorPos(
             ImVec2(toast_width - style.WindowPadding.x - dismiss_w, style.WindowPadding.y));
         ImGui::PushID(static_cast<int>(i));
+        if (progress) {
+            ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(0, 0, 0, 0));
+        }
         const bool dismiss_clicked = compact ? ImGui::Button(ICON_FA_XMARK, {44.f, 44.f})
                                              : ImGui::SmallButton(ICON_FA_XMARK);
+        if (progress) {
+            ImGui::PopStyleColor();
+        }
+        ImGui::SetItemTooltip("Dismiss");
         ImGui::PopID();
         if (dismiss_clicked) {
             t.dismissed = true;
         }
 
-        // In-flight progress bar, rendered below the message line so the
-        // first row stays the icon + message + dismiss layout the rest of
-        // the toasts share. NewLine drops the cursor to the next line at
-        // the left edge — we just placed the dismiss button, which left
-        // the cursor pinned to the top-right. The bar disappears once
-        // finishProgress flips the kind to Success.
-        if (t.kind == Kind::Progress) {
-            ImGui::NewLine();
-            if (t.progress < 0.0f) {
-                const auto elapsed = compact ? std::format("{} s", elapsed_ms / 1000) : "";
-                ImGui::ProgressBar(-1.f - static_cast<float>(ImGui::GetTime()),
-                                   ImVec2(-FLT_MIN, 0.f), elapsed.c_str());
-            } else {
-                ImGui::ProgressBar(t.progress, ImVec2(-FLT_MIN, 0.f));
-            }
+        // Keep the task label readable even when its progress is indeterminate.
+        if (progress) {
+            ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), below_text));
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, colorFor(t.kind));
+            const float value =
+                t.progress < 0.f ? -1.f - static_cast<float>(ImGui::GetTime()) : t.progress;
+            ImGui::ProgressBar(value, {-FLT_MIN, 4.f}, "");
+            ImGui::PopStyleColor();
         }
 
         const bool window_hovered = !compact && ImGui::IsWindowHovered();

@@ -76,14 +76,18 @@ function(nh_add_viewer_lib name sokol_lib backend)
         ${_readback}
         ${_gputimer}
         ${_dir}/imgui_backend.cpp
+        ${_dir}/ui/cloud_chamber.cpp
+        ${_dir}/ui/controls.cpp
         ${_dir}/ui/debug_panel.cpp
         ${_dir}/ui/event_panel.cpp
         ${_dir}/ui/geometry_panel.cpp
         ${_dir}/ui/icon_font.cpp
+        ${_dir}/ui/loading_screen.cpp
         ${_dir}/ui/menu_bar.cpp
         ${_dir}/ui/notifications.cpp
         ${_dir}/ui/project_panel.cpp
         ${_dir}/ui/publish_dialog.cpp
+        ${_dir}/ui/selection_panel.cpp
         ${_dir}/ui/status_ui.cpp
         ${_dir}/ui/view_panel.cpp
         ${_dir}/ui/viewer_ui.cpp
@@ -103,6 +107,7 @@ function(nh_add_viewer_lib name sokol_lib backend)
         # (no sokol deps, headless `buildSceneFromPaths` shares them).
     )
     target_link_libraries(${name} PUBLIC nodehammer_lib ${sokol_lib} FontAwesome::FontAwesome nh_stb ImPlot::ImPlot)
+    target_link_libraries(${name} PRIVATE Inter::Inter)
     target_include_directories(${name} PRIVATE ${NH_SHADER_INCLUDE_DIR})
     add_dependencies(${name} nodehammer_shaders)
     nh_set_compiler_options(${name})

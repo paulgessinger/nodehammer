@@ -1,5 +1,6 @@
 # Opening, saving and sharing events
 
+Choose **Workspace** at the top right for the menus in this guide.
 Start with **File > Open archive…** and choose a detector project. The same
 `.nhproj` works in the native and web applications. What you do next determines
 which data travels with it.
@@ -62,7 +63,10 @@ For many events, [pack JiveXML or JSON into an indexed NHE recording](events-cli
 once. Archive members are loaded into memory. A separate indexed recording
 supports file seeks on native and HTTP range requests on the web.
 
-Choose **File > Publish package…** to open the publishing window.
+Choose **File > Publish package…** in Workspace or **Save and share > Publish
+package…** in Explore. On a locked site this downloads a separate ZIP with
+project editing locked. The original site stays unchanged. Private overlays
+stay local unless you explicitly choose their file as a recording.
 
 - **Project contents only** includes every project member, including any
   examples, without adding a separate run.

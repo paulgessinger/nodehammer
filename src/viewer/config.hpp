@@ -61,6 +61,8 @@ struct Config {
     float angle_cut_end_deg{90.f};
     bool enable_pbr{true};
     PresentationMode presentation{PresentationMode::Interactive};
+    /// Start the interactive desktop in Present without locking the project.
+    bool start_in_present{};
     /// Web only. With no override, follow the viewport and primary pointer.
     std::optional<bool> compact_ui;
     /// Optional external control; independent of presentation and platform.

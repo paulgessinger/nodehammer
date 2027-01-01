@@ -154,9 +154,9 @@ bool renderPublishDialog(PublishDialog &draft, const UiActions &actions) {
         ImGui::OpenPopup(title);
     }
     const auto *vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
-    ImGui::SetNextWindowSize({std::min(550.f, vp->Size.x - 20.f),
-                              std::min(platform::kIsWeb ? 470.f : 600.f, vp->Size.y - 20.f)},
+    ImGui::SetNextWindowPos(vp->GetWorkCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(550.f, vp->WorkSize.x - 20.f),
+                              std::min(platform::kIsWeb ? 470.f : 600.f, vp->WorkSize.y - 20.f)},
                              ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         return !draft.finished;
@@ -193,7 +193,10 @@ bool renderPublishDialog(PublishDialog &draft, const UiActions &actions) {
                 ImGui::TextWrapped("  %s", file.c_str());
             }
         }
-        if (!draft.project.empty()) {
+        if (draft.locked_copy) {
+            ImGui::TextWrapped("The downloaded copy keeps project editing locked. "
+                               "The original site stays unchanged. Private overlays are excluded.");
+        } else if (!draft.project.empty()) {
             ImGui::Checkbox("Lock project editing", &draft.lock);
             ImGui::SetItemTooltip("Anyone with the package can still read every file.");
         }

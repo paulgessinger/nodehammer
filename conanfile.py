@@ -96,6 +96,7 @@ class Nodehammer(ConanFile):
             self.requires("imgui/1.93.1")
             self.requires("implot/1.1.0")
             self.requires("fontawesome/7.3.1")
+            self.requires("inter/4.1")
             if self.settings.os != "Emscripten":
                 self.requires("nfd/1.4.1")
 

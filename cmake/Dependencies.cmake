@@ -143,6 +143,7 @@ if(NODEHAMMER_WITH_VIEWER)
 
     # Icon names and the compressed Free Solid font from recipes/fontawesome.
     find_package(fontawesome REQUIRED CONFIG)
+    find_package(inter REQUIRED CONFIG)
 
     # Vendored stb_image_write for screenshot/PNG export.
     # INTERFACE-only target — consumers include <stb_image_write.h>.

@@ -48,7 +48,7 @@ namespace {
 // sync with the readField calls below — the warnUnknownKeys check uses it
 // to flag silent typos in JSON keys (the boundary's main weakness vs. a
 // strongly-typed binding like embind).
-constexpr std::array<std::string_view, 25> kKnownOptionKeys = {
+constexpr std::array<std::string_view, 26> kKnownOptionKeys = {
     "title",
     "width",
     "height",
@@ -74,6 +74,7 @@ constexpr std::array<std::string_view, 25> kKnownOptionKeys = {
     "eventFormat",
     "eventWorldScale",
     "eventEnergyScale",
+    "eventCut",
 };
 
 constexpr std::array<std::string_view, 7> kKnownCameraKeys = {
@@ -218,6 +219,11 @@ __attribute__((used)) int nh_viewer_start(const char *opts_json) {
         cfg.published_world_scale = published_scale;
     }
     readField(j, "eventEnergyScale", cfg.event_energy_scale);
+    if (readField(j, "eventCut", cfg.event_cut) &&
+        (!std::isfinite(cfg.event_cut) || cfg.event_cut < 0.f)) {
+        std::fprintf(stderr, "viewer: eventCut must be a non-negative energy in GeV\n");
+        return 1;
+    }
     if (!std::isfinite(published_scale) || published_scale <= 0 ||
         !std::isfinite(cfg.event_energy_scale) || cfg.event_energy_scale <= 0) {
         std::fprintf(stderr, "viewer: invalid event scale\n");

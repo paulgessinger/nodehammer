@@ -9,7 +9,8 @@ const html = fs.readFileSync(path.join(__dirname, '../../web/index.html'), 'utf8
 const script = new vm.Script(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
 
 async function shell(query, { defaults = {}, origin = 'https://example.org/app/', framed = false,
-                              archive, lock, title, events, compact = false, gpu, storage, start, optionsOnly = false } = {}) {
+                              archive, lock, title, events, compact = false, gpu, storage, start, setup,
+                              optionsOnly = false } = {}) {
     let options, loader;
     const elements = {}, listeners = {};
     const page = {
@@ -18,14 +19,18 @@ async function shell(query, { defaults = {}, origin = 'https://example.org/app/'
         navigator: { gpu }, sessionStorage: storage,
         matchMedia: () => ({ matches: compact }),
         addEventListener(name, fn) { listeners[name] = fn; },
+        removeEventListener(name, fn) { if (listeners[name] === fn) delete listeners[name]; },
         setInterval() { return 1; }, clearInterval() {},
         fetch: async () => ({ ok: true, json: async () => ({ defaults, events, archive, lock, title }) }),
         Response, TransformStream, WebAssembly,
         document: {
             getElementById(id) {
                 return elements[id] ??= {
-                    hidden: true, removeAttribute(key) { delete this[key]; },
+                    hidden: true,
+                    setAttribute(key, value) { this[key] = value; },
+                    removeAttribute(key) { delete this[key]; },
                     addEventListener(name, fn) { listeners[name] = fn; },
+                    removeEventListener: page.removeEventListener,
                 };
             },
             createElement: () => ({}),
@@ -47,6 +52,7 @@ async function shell(query, { defaults = {}, origin = 'https://example.org/app/'
     };
     page.window = page;
     page.top = framed ? {} : page;
+    setup?.(page);
     script.runInNewContext(page);
     await new Promise(resolve => setImmediate(resolve));
     return { page, options, loader, elements, listeners };
@@ -57,6 +63,63 @@ async function viewerOptions(query, defaults, origin, framed, events) {
     assert.ok(options, 'shell did not start the viewer');
     return options;
 }
+
+test('edge-to-edge viewer shares CSS-pixel insets with ImGui across rotation and toolbar changes', async () => {
+    assert.match(html, /<meta name="viewport"[^>]*viewport-fit=cover/);
+    const css = { '--safe-left': '0px', '--safe-top': '59px', '--safe-right': '0px', '--safe-bottom': '34px' };
+    let toolbarResize;
+    const { page, listeners } = await shell('?compact=1', { setup(page) {
+        page.devicePixelRatio = 3;
+        page.CSS = { supports: () => true };
+        page.getComputedStyle = () => ({ getPropertyValue: name => css[name] });
+        page.visualViewport = { addEventListener(name, cb) { if (name === 'resize') toolbarResize = cb; } };
+    } });
+    const insets = page.Module.safeAreaInsets;
+    assert.deepEqual([...insets], [0, 59, 0, 34]);
+    page.Module.onViewerStatus('');
+    Object.assign(css, { '--safe-left': '59px', '--safe-top': '0px', '--safe-right': '21px', '--safe-bottom': '21px' });
+    listeners.resize();
+    assert.deepEqual([...insets], [59, 0, 21, 21]);
+    css['--safe-bottom'] = '0px';
+    toolbarResize();
+    assert.deepEqual([...insets], [59, 0, 21, 0]);
+    assert.deepEqual([...(await shell('')).page.Module.safeAreaInsets], [0, 0, 0, 0]);
+});
+
+test('iPhone Safari can have bars on both sides of 100dvh with zero CSS insets', async () => {
+    const setup = page => {
+        page.navigator.userAgent = 'Mozilla/5.0 (iPhone) Version/27.2 Mobile Safari/605.1.15';
+        Object.assign(page, { innerWidth: 440, innerHeight: 796, outerHeight: 956, scrollY: 0 });
+        page.CSS = { supports: () => true };
+        page.visualViewport = { scale: 1, addEventListener() {} };
+        page.document.documentElement = { style: { setProperty(k, v) { this[k] = v; } } };
+        page.getComputedStyle = () => ({ getPropertyValue: () => '0px' });
+        page.scrollTo = (x, y) => { page.scrollY = y; };
+    };
+    const { page, listeners } = await shell('?compact=1', { setup });
+    const insets = page.Module.safeAreaInsets;
+    const css = page.document.documentElement.style;
+    assert.equal(parseFloat(css['--over-top']), page.scrollY);
+    assert.equal(page.scrollY, insets[1]);
+    assert.equal(parseFloat(css['--over-bottom']), insets[3]);
+    assert.ok(insets[1] >= 62 && insets[3] >= 98, 'cover clock and floating bar');
+    assert.equal(insets[1], insets[3], 'keep the camera centered on the unobscured area');
+    page.scrollY = 0;
+    listeners.scroll();
+    assert.equal(page.scrollY, insets[1]);
+    Object.assign(page, { innerWidth: 956, innerHeight: 380, outerHeight: 440 });
+    listeners.resize();
+    assert.deepEqual([...insets], [0, 0, 0, 60]);
+    assert.equal(page.scrollY, 0);
+    for (const opts of [{ framed: true }, { defaults: { embed: true } }, { standalone: true }]) {
+        const result = await shell('', { ...opts, setup(p) {
+            setup(p);
+            p.navigator.standalone = opts.standalone;
+        } });
+        assert.deepEqual([...result.page.Module.safeAreaInsets], [0, 0, 0, 0]);
+        assert.equal(result.listeners.scroll, undefined);
+    }
+});
 
 test('phone builds avoid a second Wasm heap and compute overrides still win', async () => {
     assert.equal((await shell('', { compact: true })).page.Module.useWorker, false);
@@ -103,6 +166,225 @@ test('startup hands off to the first frame and remembers only debug milestones',
     assert.deepEqual([...values], prior);
 });
 
+// Keep the Wasm download pending and inspect the independent loading canvas.
+async function chamberShell(query, site, { still = false, worker = true, offscreen = true, context = true } = {}) {
+    const workers = [], canvases = new Set(), urls = new Map(), timers = new Set();
+    const drawing = {
+        dots: 0, fills: 0,
+        scale() {}, beginPath() {}, moveTo() {},
+        clearRect() { this.dots = this.fills = 0; },
+        fill() { this.fills++; },
+        arc() { this.dots++; },
+    };
+    const motion = { matches: still };
+    const state = await shell(query, { ...site, start() {}, setup(page) {
+        const { addEventListener, removeEventListener, document } = page;
+        Object.assign(page, {
+            Blob, innerWidth: 900, innerHeight: 600, devicePixelRatio: 3,
+            performance: { now: () => 0 },
+            setTimeout(fn) { timers.add(fn); return fn; },
+            clearTimeout(fn) { timers.delete(fn); },
+            URL: class extends URL {
+                static createObjectURL(blob) { urls.set('blob:loader', blob); return 'blob:loader'; }
+                static revokeObjectURL(url) { urls.delete(url); }
+            },
+            Worker: worker ? class {
+                constructor(url) { this.source = urls.get(url); this.messages = []; workers.push(this); }
+                postMessage(data, transfer) { this.messages.push({data, transfer}); }
+                terminate() { this.stopped = true; }
+            } : undefined,
+            matchMedia: q => q.includes('prefers-reduced-motion') ? motion : { matches: false },
+        });
+        Object.assign(motion, { addEventListener, removeEventListener });
+        Object.assign(document, { addEventListener, removeEventListener, hidden: false });
+        document.getElementById('status').prepend = canvas => canvases.add(canvas);
+        document.createElement = tag => tag !== 'canvas' ? {} : {
+            setAttribute(key, value) { this[key] = value; },
+            getContext(kind) { return context && kind === '2d' ? drawing : null; },
+            transferControlToOffscreen: offscreen ? function () { return { getContext: this.getContext }; } : undefined,
+            remove() { canvases.delete(this); },
+        };
+    } });
+    function nextFrame() {
+        const [fn] = timers;
+        assert.equal(typeof fn, 'function', 'expected a scheduled frame');
+        timers.delete(fn);
+        fn();
+    }
+    function click() {
+        state.listeners.click?.({pageX: 120, pageY: 75, target: state.elements.status});
+    }
+    function checkStopped() {
+        assert.ok(workers.every(w => w.stopped));
+        assert.equal(canvases.size, 0);
+        assert.equal(urls.size, 0);
+        assert.equal(timers.size, 0);
+        for (const name of ['click', 'resize', 'change', 'visibilitychange']) {
+            assert.equal(state.listeners[name], undefined, name);
+        }
+    }
+    return { ...state, workers, canvases, drawing, motion, nextFrame, click, checkStopped };
+}
+
+test('only Present publications get the loading backdrop, regardless of lock or layout', async () => {
+    const archive = 'atlas.nhproj';
+    for (const [query, site, present] of [
+        ['', { archive }, true],
+        ['?archive=other.nhproj&lock=0', {}, true],
+        ['?compact=1', { events: { source: 'events.nhe' } }, true],
+        ['', { events: { worldScale: 1 } }, false],
+        ['', {}, false],
+        ['?embed=1', { archive }, false],
+        ['', { archive, defaults: { embed: true } }, false],
+        ['?liveEvents=1', { archive, origin: 'http://localhost/' }, false],
+    ]) {
+        // Inspect the shell while the Wasm script is still loading.
+        const { page, elements, workers, checkStopped } = await chamberShell(query, site);
+        const status = elements.status;
+        assert.equal(workers.length, Number(present));
+        assert.equal('data-present' in status, present, JSON.stringify([query, site]));
+        page.Module.onViewerStatus('Building scene');
+        assert.equal('data-present' in status, present);
+        page.Module.onViewerStatus('');
+        page.Module.onViewerStatus('Uploading scene');
+        assert.equal('data-present' in status, false);
+        assert.equal(status.hidden, true);
+        checkStopped();
+    }
+});
+
+test('a startup failure stops the Present backdrop and preserves the error', async () => {
+    const { page, elements, checkStopped } = await chamberShell('', { archive: 'atlas.nhproj' });
+    assert.ok('data-present' in elements.status);
+    page.Module.onAbort('out of memory');
+    page.Module.onViewerStatus('Building scene');
+    assert.equal('data-present' in elements.status, false);
+    assert.equal(elements.status.hidden, false);
+    assert.match(elements.stage.textContent, /out of memory/);
+    checkStopped();
+    const forced = await chamberShell('?backend=wgpu', { archive: 'atlas.nhproj' });
+    assert.equal(forced.elements.retry.hidden, false);
+    forced.checkStopped();
+});
+
+test('the real cloud chamber worker draws, accepts clicks and respects reduced motion', async () => {
+    for (const still of [false, true]) {
+        const s = await chamberShell('', { archive: 'atlas.nhproj' }, { still });
+        const [canvas] = s.canvases, [worker] = s.workers;
+        assert.equal(canvas['aria-hidden'], 'true');
+        const [{ data, transfer }] = worker.messages;
+        assert.equal(data.canvas, transfer[0]);
+        assert.equal(data.width, 900);
+        assert.equal(data.height, 600);
+        assert.ok(data.dpr > 0 && data.dpr <= 2);
+        assert.equal(data.still, still);
+        let frame, now = 0;
+        const thread = { performance: { now: () => now }, setTimeout(fn) { frame = fn; } };
+        thread.self = thread;
+        vm.runInNewContext(await worker.source.text(), thread);
+        thread.onmessage({data});
+        assert.ok(s.drawing.dots > 0);
+        s.listeners.click({target: { closest: () => s.elements.retry }});
+        assert.equal(worker.messages.length, 1, 'ignore clicks on links or buttons');
+        s.click();
+        assert.equal(worker.messages.length, still ? 1 : 2);
+        if (still) {
+            assert.equal(frame, undefined);
+        } else {
+            const point = worker.messages[1].data;
+            assert.deepEqual({...point}, {x: 120, y: 75});
+            for (let i = 0; i < 60; i++) thread.onmessage({data: point});
+            for (let i = 0; i < 10; i++) {
+                now += 100;
+                frame();
+                assert.ok(s.drawing.dots > 0 && s.drawing.dots <= 11000);
+                assert.ok(s.drawing.fills > 0 && s.drawing.fills <= 42);
+            }
+        }
+        s.page.Module.onViewerStatus('');
+        s.checkStopped();
+    }
+});
+
+test('hiding, motion changes and pending resizes never leave duplicate chamber workers', async () => {
+    const s = await chamberShell('', { archive: 'atlas.nhproj' });
+    s.page.document.hidden = true;
+    s.listeners.visibilitychange();
+    assert.ok(s.workers[0].stopped);
+    assert.equal(s.canvases.size, 0);
+    s.page.document.hidden = false;
+    s.page.innerWidth = 4096;
+    s.page.innerHeight = 2160;
+    s.listeners.visibilitychange();
+    const {width, height, dpr} = s.workers[1].messages[0].data;
+    assert.ok(Math.floor(width * dpr) * Math.floor(height * dpr) <= 4_000_000);
+    s.motion.matches = true;
+    s.listeners.change();
+    assert.ok(s.workers[1].stopped);
+    assert.ok(s.workers[2].messages[0].data.still);
+    assert.equal(s.canvases.size, 1);
+    s.listeners.resize();
+    s.page.Module.onViewerStatus('');
+    s.checkStopped();
+});
+
+test('the chamber uses the full canvas and document coordinates under Safari bars', async () => {
+    const s = await chamberShell('', { archive: 'atlas.nhproj' });
+    Object.assign(s.elements.canvas, { clientWidth: 440, clientHeight: 1010 });
+    s.listeners.resize();
+    s.nextFrame();
+    const { messages } = s.workers.at(-1);
+    assert.equal(messages[0].data.height, 1010);
+    assert.equal(messages[0].data.width, 440);
+    s.listeners.click({ target: s.elements.status, clientX: 30, clientY: 20, pageX: 30, pageY: 127 });
+    assert.deepEqual({ ...messages[1].data }, { x: 30, y: 127 });
+    s.page.Module.onViewerStatus('');
+    s.checkStopped();
+});
+
+test('unavailable workers or drawing contexts never block the viewer', async () => {
+    for (const support of [{}, {offscreen: false}, {worker: false}, {worker: false, context: false}]) {
+        const s = await chamberShell('', { archive: 'atlas.nhproj' }, support);
+        if (s.workers.length) {
+            s.workers[0].onerror({preventDefault() {}});
+            assert.ok(s.workers[0].stopped);
+        }
+        s.nextFrame();
+        assert.equal(s.drawing.dots > 0, support.context !== false);
+        assert.equal(s.loader.src, 'nodehammer-gles3.js');
+        s.page.Module.onViewerStatus('');
+        assert.equal(s.elements.status.hidden, true);
+        s.checkStopped();
+    }
+});
+
+test('project startup keeps a single title, clears byte counts, and stays hidden on rebuild', async () => {
+    const { page, elements } = await shell('', { title: 'ATLAS Phase 1', archive: 'atlas.nhproj' });
+    assert.equal(elements.projectTitle.textContent, 'ATLAS Phase 1');
+    const loading = page.startup('WebGPU', false, false);
+    loading.step('Downloading viewer');
+    loading.download(524288, 0);
+    assert.equal(elements.progressTrack.hidden, false);
+    assert.equal(elements.progress.value, undefined);
+    assert.equal(elements.detail.textContent, '0.5 MiB');
+    loading.download(1048576, 4194304);
+    assert.equal(elements.detail.textContent, '1.0 / 4.0 MiB');
+    assert.equal(elements.progress.value / elements.progress.max, .25);
+    for (const stage of ['Compiling viewer', 'Opening project', 'Building scene', 'Uploading scene']) {
+        loading.step(stage);
+        assert.equal(elements.status.hidden, false);
+        assert.equal(elements.progressTrack.hidden, false);
+        assert.equal(elements.stage.textContent, stage + '…');
+        assert.equal(elements.detail.textContent, '');
+        assert.equal(elements.progress.value, undefined);
+    }
+    loading.step('');
+    loading.step('Building scene');
+    loading.download(12, 50);
+    assert.equal(elements.status.hidden, true);
+    assert.equal(elements.detail.textContent, '');
+});
+
 test('script, Wasm and graphics failures stay readable after late callbacks', async () => {
     const invalid = await shell('?archive=http://[');
     assert.match(invalid.elements.stage.textContent, /Invalid project archive URL/);
@@ -116,6 +398,7 @@ test('script, Wasm and graphics failures stay readable after late callbacks', as
         fail(state);
         state.page.Module.onViewerStatus('');
         assert.equal(state.elements.status.hidden, false);
+        assert.equal(state.elements.progressTrack.hidden, true);
         assert.match(state.elements.stage.textContent, reason);
     }
     const { elements } = await shell('', { start(module) {
@@ -138,7 +421,7 @@ test('Wasm traps and uncaught exceptions are visible after the first frame witho
         listeners[event](data);
         page.Module.onViewerStatus('Uploading scene');
         assert.equal(elements.status.hidden, false);
-        assert.equal(elements.progress.hidden, true);
+        assert.equal(elements.progressTrack.hidden, true);
         assert.match(elements.stage.textContent, expected);
     }
 });
@@ -147,8 +430,9 @@ test('unrelated errors do not keep the panel over a working scene or mask a late
     const { page, elements, listeners } = await shell('');
     listeners.unhandledrejection({ reason: Error('unrelated rejection') });
     assert.match(elements.stage.textContent, /unrelated rejection/);
+    assert.equal(elements.progressTrack.hidden, true);
     page.Module.onViewerStatus('Preparing graphics');
-    assert.equal(elements.progress.hidden, false);
+    assert.equal(elements.progressTrack.hidden, false);
     page.Module.onViewerStatus('');
     listeners.error({ error: Error('unrelated page error') });
     assert.equal(elements.status.hidden, true);
@@ -216,6 +500,11 @@ test('explicit off beats manifest defaults, omitted options stay unset', async (
     assert.deepEqual(await viewerOptions('?booleanCut=off', defaults),
                      { booleanCut: false, cull: 'force-off' });
     assert.deepEqual(await viewerOptions(''), {});
+});
+
+test('eventCut applies to bundled events and allows an explicit zero threshold', async () => {
+    assert.deepEqual(await viewerOptions('?eventCut=1'), { eventCut: 1 });
+    assert.deepEqual(await viewerOptions('?eventCut=0', { eventCut: 1 }), { eventCut: 0 });
 });
 
 test('only an explicit local standalone URL opts into live events', async () => {

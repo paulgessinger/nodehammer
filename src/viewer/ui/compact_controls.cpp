@@ -56,13 +56,14 @@ void wedgeControls(Config &cfg, const UiActions &actions) {
         cfg.boolean_cut = cfg.angle_cut = false;
     }
     ImGui::SameLine();
+    if (button("Capped", width, cfg.boolean_cut)) {
+        cfg.angle_cut = false;
+        cfg.boolean_cut = true;
+    }
+    ImGui::SameLine();
     if (button("Open", width, !cfg.boolean_cut && cfg.angle_cut)) {
         cfg.boolean_cut = false;
         cfg.angle_cut = cfg.shader_angle_cut = true;
-    }
-    ImGui::SameLine();
-    if (button("Capped", width, cfg.boolean_cut)) {
-        cfg.boolean_cut = true;
     }
 
     // Let the shader preview both angles while dragging. Only bake on release.

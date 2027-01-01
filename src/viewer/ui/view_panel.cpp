@@ -2,8 +2,10 @@
 
 #include "../ibl.hpp"
 #include "../scene_renderer.hpp"
+#include "controls.hpp"
 #include <viewer/backend_caps.hpp>
 #include <viewer/camera.hpp>
+#include <viewer/event_source.hpp>
 #include <viewer/render_quality.hpp>
 
 #include <glm/geometric.hpp>
@@ -14,6 +16,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <format>
+#include <string>
 
 namespace nodehammer::viewer::ui {
 namespace {
@@ -41,118 +45,357 @@ void dirToSpherical(const glm::vec3 &dir, float &az_deg, float &el_deg) {
     az_deg = glm::degrees(std::atan2(d.x, d.z));
 }
 
+void readout(const char *label, const std::string &value) {
+    const float value_x = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
+                          ImGui::CalcTextSize(value.c_str()).x;
+    const float min_x =
+        ImGui::GetCursorPosX() + ImGui::CalcTextSize(label).x + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::TextDisabled("%s", label);
+    if (value_x >= min_x) {
+        ImGui::SameLine(value_x);
+    }
+    ImGui::TextUnformatted(value.c_str());
+}
+
+void cameraPresets(const ViewerUiContext &ctx) {
+    const float width =
+        (ImGui::GetContentRegionAvail().x - 2.f * ImGui::GetStyle().ItemSpacing.x) / 3.f;
+    const auto preset = [&](const char *name, float yaw, float pitch) {
+        if (ImGui::Button(name, {width, 0.f})) {
+            ctx.cfg.auto_orbit = false;
+            ctx.camera.yaw = glm::radians(yaw);
+            ctx.camera.pitch = glm::radians(pitch);
+            ctx.camera.sanitize();
+        }
+    };
+    preset("Front", 0.f, 0.f);
+    ImGui::SameLine();
+    preset("Side", 90.f, 0.f);
+    ImGui::SameLine();
+    preset("Top", 0.f, 89.f);
+}
+
+void cameraControls(const ViewerUiContext &ctx, bool advanced) {
+    heading("Camera");
+    const char *projections[] = {"Perspective", "Orthographic"};
+    int projection = ctx.camera.projection == ProjectionMode::Orthographic ? 1 : 0;
+    if (segmented("projection", projection, projections)) {
+        ctx.camera.projection =
+            projection == 0 ? ProjectionMode::Perspective : ProjectionMode::Orthographic;
+    }
+    if (!advanced) {
+        cameraPresets(ctx);
+    }
+    toggle("Auto orbit", ctx.cfg.auto_orbit);
+    if (advanced || ctx.cfg.auto_orbit) {
+        slider("Speed", ctx.cfg.auto_orbit_speed_deg, -90.f, 90.f, "%.1f°/s");
+    }
+}
+
+void cameraDetails(const ViewerUiContext &ctx, const UiActions &actions) {
+    const bool can_close = ctx.can_close_project && actions.close_project;
+    const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * .5f;
+    const bool split = can_close && half >= ImGui::CalcTextSize("Close project").x +
+                                                2.f * ImGui::GetStyle().FramePadding.x;
+    const ImVec2 size{split ? half : -1.f, 30.f};
+    if (primaryButton("Frame scene", size) && actions.frame_scene) {
+        actions.frame_scene();
+    }
+    if (can_close) {
+        if (split) {
+            ImGui::SameLine();
+        }
+        if (ImGui::Button("Close project", size)) {
+            actions.close_project();
+        }
+    }
+
+    if (ImGui::TreeNode("Camera details")) {
+        readout("Yaw", std::format("{:.1f}°", glm::degrees(ctx.camera.yaw)));
+        readout("Pitch", std::format("{:.1f}°", glm::degrees(ctx.camera.pitch)));
+        readout("Distance", std::format("{:.2f}", ctx.camera.distance));
+        readout("Near plane", std::format("{:.3f}", ctx.camera.near_plane));
+        readout("Far plane", std::format("{:.1f}", ctx.camera.far_plane));
+        ImGui::TreePop();
+    }
+}
+
+// Negative widths reserve room for the label as the dock is resized.
+float fieldWidth(const char *widest_label) {
+    return -ImGui::CalcTextSize(widest_label).x - ImGui::GetStyle().ItemInnerSpacing.x;
+}
+
+bool angleInput(const char *label, float &angle) {
+    ImGui::SetNextItemWidth(fieldWidth("Start (deg)"));
+    if (ImGui::InputFloat(label, &angle, 1.f, 15.f, "%.1f")) {
+        angle = wrapDegrees(angle);
+    }
+    return ImGui::IsItemDeactivatedAfterEdit();
+}
+
+// The detector's azimuth increases from +X toward +Y. Screen Y points down.
+ImVec2 dialPoint(ImVec2 center, float radius, float degrees) {
+    const float angle = glm::radians(degrees);
+    return {center.x + radius * std::cos(angle), center.y - radius * std::sin(angle)};
+}
+
+bool dragCutDial(ImVec2 center, float radius, float &start, float &end) {
+    // Keep the original angles with the popup. A drag can cross zero repeatedly
+    // without accumulating rounding error or switching handles.
+    auto &state = *ImGui::GetStateStorage();
+    const auto start_id = ImGui::GetID("##dialStart");
+    const auto end_id = ImGui::GetID("##dialEnd");
+    if (ImGui::IsItemActivated()) {
+        state.SetFloat(start_id, start);
+        state.SetFloat(end_id, end);
+    }
+    const bool released = ImGui::IsItemDeactivated();
+    if (!ImGui::IsItemActive() && !released) {
+        return false;
+    }
+    const float a = state.GetFloat(start_id, start);
+    const float b = state.GetFloat(end_id, end);
+    const ImVec2 mouse = ImGui::GetMousePos();
+    const ImVec2 delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 1.f);
+    const ImVec2 origin{mouse.x - delta.x, mouse.y - delta.y};
+    const auto distance = [origin](ImVec2 p) { return std::hypot(origin.x - p.x, origin.y - p.y); };
+    const auto angle = [center](ImVec2 p) {
+        return glm::degrees(std::atan2(center.y - p.y, p.x - center.x));
+    };
+    if (delta.x == 0.f && delta.y == 0.f) {
+        // Returning to the exact press position cancels the edit.
+        start = a;
+        end = b;
+    } else if (std::hypot(mouse.x - center.x, mouse.y - center.y) > 4.f) {
+        const float to_start = distance(dialPoint(center, radius, a));
+        const float to_end = distance(dialPoint(center, radius, b));
+        if (std::min(to_start, to_end) <= 15.f) {
+            const float value = angle(mouse);
+            const float snap = 15.f * std::round(value / 15.f);
+            float &handle = to_start < to_end ? start : end;
+            handle = wrapDegrees(std::abs(value - snap) < 3.f ? snap : value);
+        } else if (distance(center) <= radius && distance(center) > 4.f) {
+            const float rotation = angle(mouse) - angle(origin);
+            start = wrapDegrees(a + rotation);
+            end = wrapDegrees(b + rotation);
+        }
+    }
+    return released && (start != a || end != b);
+}
+
+bool cutDial(float &start, float &end, bool enabled) {
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float radius = std::clamp(width * .28f, 32.f, 68.f);
+    const float height = 2.f * (radius + 11.f + ImGui::GetFontSize());
+    const auto pos = ImGui::GetCursorScreenPos();
+    const ImVec2 center{pos.x + width * .5f, pos.y + height * .5f};
+    bool committed = false;
+    if (enabled) {
+        ImGui::InvisibleButton("##azimuth", {width, height});
+        committed = dragCutDial(center, radius, start, end);
+        ImGui::SetItemTooltip("Drag a handle to change the opening, or drag inside to rotate it.");
+    } else {
+        ImGui::Dummy({width, height});
+    }
+
+    auto &draw = *ImGui::GetWindowDrawList();
+    const auto accent = ImGui::GetColorU32(ImGuiCol_CheckMark);
+    const float opening = enabled ? wrapDegrees(end - start) : 0.f;
+    // Draw the retained material clockwise from the start boundary, leaving
+    // the counterclockwise sector empty. Equal angles mean no material is cut.
+    const auto ring = [&](float r, float thickness, ImU32 color) {
+        if (opening == 0.f) {
+            draw.AddCircle(center, r * radius, color, 0, thickness * radius);
+        } else {
+            draw.PathArcTo(center, r * radius, glm::radians(-start),
+                           glm::radians(360.f - opening - start));
+            draw.PathStroke(color, thickness * radius);
+        }
+    };
+    ring(.16f, .18f, IM_COL32(91, 134, 176, 255));
+    ring(.35f, .12f, IM_COL32(123, 129, 180, 255));
+    ring(.57f, .23f, IM_COL32(166, 142, 136, 255));
+    ring(.84f, .20f, IM_COL32(138, 128, 106, 255));
+    if (enabled) {
+        if (opening > 0.f) {
+            draw.PathArcTo(center, radius, glm::radians(-end), glm::radians(opening - end));
+            draw.PathStroke(accent, 2.f);
+        }
+        for (const float degrees : {start, end}) {
+            const auto handle = dialPoint(center, radius, degrees);
+            draw.AddLine(dialPoint(center, 4.f, degrees), handle, accent, 1.5f);
+            draw.AddCircleFilled(handle, 7.f, accent);
+            draw.AddCircleFilled(handle, 4.5f, ImGui::GetColorU32(ImGuiCol_Text));
+        }
+    }
+    const auto label = [&](const char *text, float x, float y) {
+        const auto size = ImGui::CalcTextSize(text);
+        const ImVec2 p{center.x + x * (radius + 11.f + size.x * .5f) - size.x * .5f,
+                       center.y + y * (radius + 11.f + size.y * .5f) - size.y * .5f};
+        draw.AddText(p, ImGui::GetColorU32(ImGuiCol_TextDisabled), text);
+    };
+    label("0°", 1.f, 0.f);
+    label("90°", 0.f, -1.f);
+    label("180°", -1.f, 0.f);
+    label("270°", 0.f, 1.f);
+    return committed;
+}
+
+void wedgeControls(Config &cfg, const UiActions &actions, bool advanced) {
+    const bool was_boolean = cfg.boolean_cut;
+    // An instance cut rejects complete objects. Shader clipping additionally
+    // slices objects crossing the boundary. Preserve this choice across modes.
+    const char *open = advanced ? (cfg.shader_angle_cut ? "Shader" : "Instances") : "Open";
+    const char *methods[] = {"Off", advanced ? "Boolean" : "Capped", open};
+    int method = cfg.boolean_cut ? 1 : cfg.angle_cut ? 2 : 0;
+    if (segmented("cut", method, methods)) {
+        cfg.boolean_cut = method == 1;
+        cfg.angle_cut = method == 2;
+        if (!advanced && cfg.angle_cut) {
+            cfg.shader_angle_cut = true;
+        }
+    }
+    ImGui::SetItemTooltip("%s rebuilds the detector with closed cut faces.",
+                          advanced ? "Boolean" : "Capped");
+
+    bool committed = false;
+    if (!advanced) {
+        committed = cutDial(cfg.angle_cut_start_deg, cfg.angle_cut_end_deg, method != 0);
+    }
+    if (advanced || method != 0) {
+        ImGui::BeginDisabled(method == 0);
+        slider("Start", cfg.angle_cut_start_deg, 0.f, 360.f, "%.1f°");
+        committed |= ImGui::IsItemDeactivatedAfterEdit();
+        slider("End", cfg.angle_cut_end_deg, 0.f, 360.f, "%.1f°");
+        committed |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::EndDisabled();
+    } else {
+        ImGui::TextDisabled("Choose Capped to cut away a wedge.");
+    }
+
+    if (advanced && ImGui::TreeNode("Exact angles and clipping")) {
+        committed |= angleInput("Start (deg)", cfg.angle_cut_start_deg);
+        committed |= angleInput("End (deg)", cfg.angle_cut_end_deg);
+        ImGui::BeginDisabled(cfg.boolean_cut);
+        toggle("Shader clipping", cfg.shader_angle_cut);
+        ImGui::SetItemTooltip("Clip objects crossing the cut boundary. When off, only whole "
+                              "instances inside the wedge are hidden.");
+        ImGui::EndDisabled();
+        ImGui::TreePop();
+    }
+
+    // The shader previews a Boolean cut while dragging. Only bake on commit.
+    if ((was_boolean != cfg.boolean_cut || (cfg.boolean_cut && committed)) &&
+        actions.request_scene_rebuild) {
+        actions.request_scene_rebuild();
+    }
+}
+
+void sceneReadouts(const ViewerUiContext &ctx) {
+    heading("Scene");
+    if (ctx.has_detector) {
+        readout("Meshes", std::to_string(ctx.scene_renderer.meshAssetCount()));
+        readout("Nodes", std::to_string(ctx.scene_renderer.nodeCount()));
+        readout("Triangles", std::to_string(ctx.scene_renderer.triangleCount()));
+        if (ImGui::TreeNode("Frame statistics")) {
+            const auto fs = ctx.scene_renderer.lastFrameStats();
+            readout("Draw calls", std::to_string(fs.draw_calls));
+            readout("Instances", std::to_string(fs.instances));
+            readout("Triangles per frame", std::to_string(fs.triangles));
+            ImGui::TreePop();
+        }
+    } else {
+        readout("Event draws", std::to_string(ctx.event_draws));
+        readout("Instances", std::to_string(ctx.event_instances));
+    }
+}
+
+void backgroundPresets(const ViewerUiContext &ctx, const UiActions &actions) {
+    const auto current = ctx.quality.visibleBackground();
+    const bool event_dark =
+        ctx.events && ctx.events->current.source.valid() && ctx.events->dark_background;
+    const char *sky = ctx.quality.sky_model == SkyModel::Studio ? "Studio" : "Sky";
+    const char *labels[] = {sky, "Dark", "White"};
+    constexpr BackgroundSpec dark{BackgroundMode::Solid, kDefaultSolidBackgroundColor};
+    constexpr BackgroundSpec white{BackgroundMode::Solid, {1.f, 1.f, 1.f}};
+    // A custom solid color set in Advanced has no matching preset.
+    int choice = -1;
+    if (event_dark || current == dark) {
+        choice = 1;
+    } else if (current == white) {
+        choice = 2;
+    } else if (current.mode == BackgroundMode::Sky) {
+        choice = 0;
+    }
+    ImGui::BeginDisabled(ctx.quality.debug_view != DebugView::Off);
+    heading("Background");
+    if (segmented("background", choice, labels)) {
+        const BackgroundSpec presets[] = {{BackgroundMode::Sky, current.color}, dark, white};
+        actions.set_background(presets[choice]);
+    }
+    ImGui::EndDisabled();
+}
+
 } // namespace
+
+void renderBasicView(const ViewerUiContext &ctx, const UiActions &actions) {
+    if (!ctx.has_scene) {
+        ImGui::TextDisabled("No scene loaded");
+        return;
+    }
+
+    cameraControls(ctx, false);
+    ImGui::Separator();
+    if (actions.set_background) {
+        backgroundPresets(ctx, actions);
+    }
+    toggle("PBR lighting", ctx.cfg.enable_pbr);
+}
+
+void renderBasicCut(const ViewerUiContext &ctx, const UiActions &actions) {
+    if (ctx.has_detector) {
+        wedgeControls(ctx.cfg, actions, false);
+    } else {
+        ImGui::TextDisabled("No detector loaded");
+    }
+}
 
 void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &actions) {
     if (!ImGui::Begin("View", open)) {
         ImGui::End();
         return;
     }
-
     if (!ctx.has_scene) {
-        ImGui::TextDisabled("(no scene loaded)");
+        ImGui::TextDisabled("No scene loaded");
         ImGui::End();
         return;
     }
-
+    cameraControls(ctx, true);
+    cameraDetails(ctx, actions);
     if (ctx.has_detector) {
-        ImGui::Text("Meshes: %u", ctx.scene_renderer.meshAssetCount());
-        ImGui::Text("Nodes: %u", ctx.scene_renderer.nodeCount());
-        ImGui::Text("Tris (scene): %llu",
-                    static_cast<unsigned long long>(ctx.scene_renderer.triangleCount()));
-        const auto fs = ctx.scene_renderer.lastFrameStats();
-        ImGui::Text("Draw calls: %u  Instances: %u  Tris/frame: %llu", fs.draw_calls, fs.instances,
-                    static_cast<unsigned long long>(fs.triangles));
-    } else {
-        ImGui::Text("Event draws: %u  Instances: %u", ctx.event_draws, ctx.event_instances);
+        ImGui::Separator();
+        heading("Wedge cut");
+        wedgeControls(ctx.cfg, actions, true);
     }
-
-    if (ImGui::Button("Frame scene") && actions.frame_scene) {
-        actions.frame_scene();
-    }
-    if (ctx.can_close_project) {
-        ImGui::SameLine();
-        if (ImGui::Button("Close project") && actions.close_project) {
-            actions.close_project();
-        }
-    }
-
     ImGui::Separator();
-    {
-        // Tri-state cull control. `Auto` is the correct-behavior default
-        // (per-material `doubleSided` decides); `ForceCull` / `ForceNoCull`
-        // are debug overrides that ignore the material flag globally.
-        const char *items[] = {"auto (per material)", "force on", "force off"};
-        int current = static_cast<int>(ctx.cfg.cull);
-        if (ImGui::Combo("backface cull", &current, items, IM_ARRAYSIZE(items))) {
-            ctx.cfg.cull = static_cast<CullOverride>(current);
-        }
-    }
-    ImGui::Checkbox("auto orbit", &ctx.cfg.auto_orbit);
-    ImGui::SliderFloat("orbit speed", &ctx.cfg.auto_orbit_speed_deg, -90.f, 90.f, "%.1f deg/s");
-    auto request_rebuild = [&]() {
-        if (actions.request_scene_rebuild) {
-            actions.request_scene_rebuild();
-        }
-    };
-
-    // The Boolean cut produces real watertight cut faces but needs a full
-    // re-tessellation, so toggling it (or committing a new angle below) kicks
-    // off an async rebuild rather than updating live like the shader cut.
-    if (ImGui::Checkbox("boolean cut", &ctx.cfg.boolean_cut)) {
-        request_rebuild();
-    }
+    heading("Rendering");
+    toggle("PBR lighting", ctx.cfg.enable_pbr);
+    const char *items[] = {"Automatic", "Always", "Never"};
+    int current = static_cast<int>(ctx.cfg.cull);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Backface culling");
     ImGui::SameLine();
-    ImGui::TextDisabled("(rebuilds)");
-
-    // When the Boolean cut is on, the shader cut is driven automatically (it
-    // previews while dragging, then the bake takes over once the angle settles),
-    // so the manual shader-cut toggles don't apply — grey them out.
-    ImGui::BeginDisabled(ctx.cfg.boolean_cut);
-    ImGui::Checkbox("angle cut", &ctx.cfg.angle_cut);
-    ImGui::Checkbox("shader angle cut", &ctx.cfg.shader_angle_cut);
-    ImGui::EndDisabled();
-
-    // Mid-drag the shader cut previews the angle; on release/commit we rebuild
-    // the Boolean cut at the committed angle (only when boolean cut is enabled).
-    bool cut_committed = false;
-    ImGui::SliderFloat("cut start", &ctx.cfg.angle_cut_start_deg, 0.f, 360.f, "%.1f deg");
-    cut_committed |= ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(80.f);
-    if (ImGui::InputFloat("##cut_start_input", &ctx.cfg.angle_cut_start_deg, 1.f, 15.f, "%.1f")) {
-        ctx.cfg.angle_cut_start_deg = wrapDegrees(ctx.cfg.angle_cut_start_deg);
+    ImGui::SetNextItemWidth(-1.f);
+    if (ImGui::Combo("##culling", &current, items, IM_ARRAYSIZE(items))) {
+        ctx.cfg.cull = static_cast<CullOverride>(current);
     }
-    cut_committed |= ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::SliderFloat("cut end", &ctx.cfg.angle_cut_end_deg, 0.f, 360.f, "%.1f deg");
-    cut_committed |= ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(80.f);
-    if (ImGui::InputFloat("##cut_end_input", &ctx.cfg.angle_cut_end_deg, 1.f, 15.f, "%.1f")) {
-        ctx.cfg.angle_cut_end_deg = wrapDegrees(ctx.cfg.angle_cut_end_deg);
-    }
-    cut_committed |= ImGui::IsItemDeactivatedAfterEdit();
-
-    if (ctx.cfg.boolean_cut && cut_committed) {
-        request_rebuild();
-    }
-
+    ImGui::SetItemTooltip("Automatic uses the material's double-sided setting.");
     ImGui::Separator();
-    ImGui::Checkbox("PBR / IBL", &ctx.cfg.enable_pbr);
-    int projection_idx = ctx.camera.projection == ProjectionMode::Orthographic ? 1 : 0;
-    if (ImGui::RadioButton("perspective", &projection_idx, 0)) {
-        ctx.camera.projection = ProjectionMode::Perspective;
-    }
-    ImGui::SameLine();
-    if (ImGui::RadioButton("orthographic", &projection_idx, 1)) {
-        ctx.camera.projection = ProjectionMode::Orthographic;
-    }
-    ImGui::Text("Camera: yaw=%.1f pitch=%.1f dist=%.2f", glm::degrees(ctx.camera.yaw),
-                glm::degrees(ctx.camera.pitch), ctx.camera.distance);
-    ImGui::Text("        near=%.3f far=%.1f", ctx.camera.near_plane, ctx.camera.far_plane);
+    sceneReadouts(ctx);
+    ImGui::Spacing();
 
-    ImGui::Separator();
     if (ImGui::CollapsingHeader("Render Quality")) {
+        ImGui::PushItemWidth(fieldWidth("scale memory budget"));
         if (ImGui::Button("Reset render quality defaults") && actions.reset_render_quality) {
             actions.reset_render_quality();
         }
@@ -272,6 +515,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
                                   "toward the stack average once the pixel can't resolve the "
                                   "bands. Affects stacks tagged average_material_stack in config.");
             if (ctx.quality.enable_material_prefilter) {
+                ImGui::PushItemWidth(fieldWidth("prefilter start distance x"));
                 ImGui::SliderFloat("prefilter start distance x",
                                    &ctx.quality.material_prefilter_scale, 0.25f, 8.0f, "%.2f",
                                    ImGuiSliderFlags_Logarithmic);
@@ -299,6 +543,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
                     "Reduce shimmer from metallic reflections in distant stack layers (PBR only).\n"
                     "0 keeps the original reflections. 1 makes unresolved layers fully matte.");
                 ImGui::EndDisabled();
+                ImGui::PopItemWidth();
             }
             ImGui::Checkbox("hull LOD", &ctx.quality.lod_hull_enable);
             ImGui::SetItemTooltip("Per-distance LOD: tagged stacks draw detailed slabs up close "
@@ -485,6 +730,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
         ImGui::SetItemTooltip("Slow down when idle to save power. The UI stays live.\n"
                               "Progressive AA always reuses its finished image. Turn both\n"
                               "settings off to redraw the scene on every frame.");
+        ImGui::PopItemWidth();
     }
 
     if (ImGui::CollapsingHeader("Screenshot")) {
@@ -492,6 +738,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
         // quality settings maxed, then box-downscale to the output size. The
         // output dimensions also set the exported frame's aspect ratio.
         PngExportSettings &ex = ctx.export_settings;
+        ImGui::PushItemWidth(fieldWidth("supersample"));
         int w = static_cast<int>(ex.out_width);
         int h = static_cast<int>(ex.out_height);
         if (ImGui::InputInt("width", &w, 16, 256)) {
@@ -508,6 +755,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
         }
         ImGui::SetItemTooltip("Antialiasing: render at output size × this, then average down.\n"
                               "Internal resolution is capped to the GPU's max texture size.");
+        ImGui::PopItemWidth();
         ImGui::TextDisabled("renders at %u × %u", ex.out_width * ex.supersample,
                             ex.out_height * ex.supersample);
 
@@ -526,12 +774,9 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
     if (ctx.ibl_settings != nullptr && ImGui::CollapsingHeader("Lighting")) {
         IblSettings &s = *ctx.ibl_settings;
         auto &q = ctx.quality;
-        // The default web dock is narrow. Leave room for complete slider labels.
-        const float label_width =
-            ImGui::CalcTextSize("intensity").x + ImGui::GetStyle().ItemInnerSpacing.x;
         const char *kSkyModelLabels[] = {"gradient (legacy)", "Nishita (atmospheric)", "Studio"};
         int sky_idx = static_cast<int>(q.sky_model);
-        ImGui::SetNextItemWidth(-label_width);
+        ImGui::SetNextItemWidth(fieldWidth("sky model"));
         if (ImGui::Combo("sky model", &sky_idx, kSkyModelLabels, IM_ARRAYSIZE(kSkyModelLabels))) {
             q.sky_model = static_cast<SkyModel>(sky_idx);
         }
@@ -540,7 +785,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
             // Rotate the baked environment at shading time so the controls respond
             // immediately without triggering the debounced sky bake.
             ImGui::BeginDisabled(!ctx.cfg.enable_pbr);
-            ImGui::PushItemWidth(-label_width);
+            ImGui::PushItemWidth(fieldWidth("intensity"));
             ImGui::SliderFloat("rotation##studio", &q.studio_rotation_deg, -180.f, 180.f,
                                "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
             ImGui::SetItemTooltip("Rotate the studio lights around the beam axis (Z).");
@@ -551,6 +796,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
             ImGui::PopItemWidth();
             ImGui::EndDisabled();
         } else {
+            ImGui::PushItemWidth(fieldWidth("ground albedo"));
             float az_deg = 0.f, el_deg = 0.f;
             dirToSpherical(s.sun_dir, az_deg, el_deg);
             bool sun_changed = false;
@@ -568,6 +814,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
                 "Atmospheric haze. ~2 = clear sky, ~6 = hazy. Drives Mie scattering.");
             ImGui::ColorEdit3("ground albedo", &s.ground_albedo.x);
             ImGui::EndDisabled();
+            ImGui::PopItemWidth();
         }
 
         // Reset only the sky/sun-related fields; preserve user-tuned bake
@@ -597,7 +844,7 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
             ImGui::SetItemTooltip(
                 "Shine light through the middle of the opening as the cut moves.");
             if (q.wedge_light) {
-                ImGui::PushItemWidth(-label_width);
+                ImGui::PushItemWidth(fieldWidth("intensity"));
                 ImGui::SliderFloat("intensity##wedge", &q.wedge_light_intensity, 0.f, 10.f, "%.2f",
                                    ImGuiSliderFlags_AlwaysClamp);
                 ImGui::SliderFloat("tilt##wedge", &q.wedge_light_tilt_deg, -60.f, 60.f, "%.1f deg",
@@ -607,7 +854,9 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
             }
             ImGui::EndDisabled();
             if (!ctx.cfg.enable_pbr || !cut) {
+                ImGui::PushTextWrapPos();
                 ImGui::TextDisabled("Wedge light needs PBR and an angle or boolean cut.");
+                ImGui::PopTextWrapPos();
             }
             if (q.sky_model == SkyModel::Studio || (cut && q.wedge_light)) {
                 ImGui::BeginDisabled(!ctx.cfg.enable_pbr);

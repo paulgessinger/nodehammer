@@ -364,6 +364,24 @@ just odd    # full ODD → glb (see the Justfile for single-stave recipes too)
 build/RelWithDebInfo/nodehammer viewer open
 ```
 
+### Viewer modes
+
+Published packages open in **Present**. Move the pointer to reveal playback
+controls and choose **Explore**. The bar fades away when idle. Press **H**
+to switch between Present and the previous desktop mode. To start a local
+project or event in Present, use `nodehammer viewer odd.nhproj open --present`
+or `nodehammer viewer open --event-file run.nhe --present`.
+
+**Explore** is the starting point for local files and live sessions. Open a
+project, overlay your own events or browse the detector in the left sidebar.
+Use **Cut** to drag the edges of a wedge, or **View** for camera and lighting
+controls. Opening a private event leaves the published project unchanged.
+
+Choose **Workspace** at the top right for dockable panels, precise cut inputs,
+rendering settings and diagnostics. The **File** and **View** menu paths below
+refer to Workspace. Switching modes keeps the current scene and camera.
+The compact mobile controls stay available under **Web > Compact controls**.
+
 ### Keeping your viewer project
 
 With no project or input arguments, `nodehammer viewer open` resumes your
@@ -423,8 +441,19 @@ bypass progressive AA. PNG exports use their own antialiasing settings.
 
 ### Lighting a cutaway
 
+The viewer starts with the detector intact. Choose **Capped** in Explore
+or **Boolean** in Workspace to cut a wedge with closed faces. The viewer
+previews the opening while you drag and rebuilds the caps when you release.
+Choose **Open** (called **Shader** in Workspace) for an uncapped cut.
+
+Use `--angle-cut`, `?angleCut=1` or `angle_cut = true` under `[view]` in
+`nodehammer.toml` for a capped cut. For shader clipping, add
+`--shader-angle-cut`, `&booleanCut=0` or `boolean_cut = false`, respectively.
+With `--angle-cut --no-shader-angle-cut`, the viewer hides only whole
+instances inside the wedge.
+
 The viewer starts with **Studio** lighting and remembers your settings.
-To switch back to Studio, enable **PBR / IBL** and choose
+To switch back to Studio, enable **PBR lighting** in Workspace and choose
 **View > Lighting > sky model > Studio**.
 Rotate the lights around the beam axis, tilt them toward an endcap and adjust
 their intensity. The reflections move while the dark backdrop stays fixed.
@@ -441,7 +470,7 @@ slow on a large scene.
 
 ### Calorimeter reflections
 
-If thin layers shimmer as you orbit, enable **PBR / IBL** and open
+If thin layers shimmer as you orbit, enable **PBR lighting** and open
 **View > Render Quality > stack prefilter (AA)**. Try **calorimeter filter**
 at **0.5**. At **0** (the default), each layer keeps its metallic response.
 At **1**, layers too small to resolve take on the matte finish of the
@@ -514,7 +543,8 @@ web/           browser viewer entry point
 
 MIT © Paul Gessinger — see [LICENSE](LICENSE). License texts for vendored
 assets live under [LICENSES/](LICENSES). Conan builds collect dependency
-licenses, including [Font Awesome](recipes/fontawesome/README.md), in
+licenses, including [Font Awesome](recipes/fontawesome/README.md) and
+[Inter](https://rsms.me/inter/), in
 `THIRD-PARTY-NOTICES.txt`.
 
 ### Embedding the connector
