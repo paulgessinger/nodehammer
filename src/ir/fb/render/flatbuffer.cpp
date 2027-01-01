@@ -86,6 +86,7 @@ flatbuffers::Offset<fbr::MeshAsset> serializeMeshAsset(flatbuffers::FlatBufferBu
     mb.add_vertices(verts);
     mb.add_indices(indices);
     mb.add_provenance(prov);
+    mb.add_solid_tube_radius(asset.solidTubeRadius);
     if (!stackAvg.IsNull()) {
         mb.add_stack_average(stackAvg);
     }
@@ -198,6 +199,7 @@ flatbuffers::Offset<fbr::RenderNode> serializeNode(flatbuffers::FlatBufferBuilde
         nb.add_source_ordinal(*node.sourceOrdinal);
     }
     nb.add_merged_descendants(node.mergedDescendants);
+    nb.add_tube_occlusion(node.tubeOcclusion);
     nb.add_merged_ordinals(mergedOrdinals);
     return nb.Finish();
 }
@@ -277,6 +279,7 @@ render::Scene renderSceneFromFlatBuffer(const fbr::RenderScene &fb) {
                             static_cast<size_t>(is->size()) * sizeof(uint32_t));
             }
             asset.provenance = deserializeProvenance(m->provenance());
+            asset.solidTubeRadius = m->solid_tube_radius();
             if (const auto *sa = m->stack_average(); sa != nullptr) {
                 render::StackAverage avg;
                 if (const auto *c = sa->avg_color_linear(); c != nullptr) {
@@ -393,6 +396,7 @@ render::Scene renderSceneFromFlatBuffer(const fbr::RenderScene &fb) {
                 node.sourceOrdinal = *ordinal;
             }
             node.mergedDescendants = n->merged_descendants();
+            node.tubeOcclusion = n->tube_occlusion();
             if (const auto *ordinals = n->merged_ordinals()) {
                 node.mergedOrdinals.assign(ordinals->begin(), ordinals->end());
             }

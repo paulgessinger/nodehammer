@@ -14,6 +14,9 @@ float DynamicRenderScale::update(const RenderQualitySettings &q, const CameraSna
     // a false change.
     const bool cam_changed = !(cam == prev_);
     prev_ = cam;
+    if (cam_changed) {
+        camera_settles_at_ = in.now_seconds + kSettleDelaySeconds;
+    }
     const bool interacting = cam_changed || in.ui_active;
     interacting_ = interacting;
 
@@ -151,6 +154,10 @@ float DynamicRenderScale::update(const RenderQualitySettings &q, const CameraSna
 
     scale_ = render_scale;
     return render_scale;
+}
+
+float DynamicRenderScale::aoScale(float configured, float motion_cap, double now_seconds) const {
+    return cameraMoving(now_seconds) ? std::min(configured, motion_cap) : configured;
 }
 
 } // namespace nodehammer::viewer

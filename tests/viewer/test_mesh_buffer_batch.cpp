@@ -53,3 +53,32 @@ TEST_CASE("GPU mesh batching ignores empty geometry", "[viewer][mesh_buffer_batc
     CHECK(batch.vertices.empty());
     CHECK(batch.indices.empty());
 }
+
+TEST_CASE("GPU mesh batches share exact vertices but preserve face normals and triangle order",
+          "[viewer][mesh_buffer_batch]") {
+    viewer::MeshBufferBatch batch;
+    ir::render::MeshAsset mesh;
+    using V = ir::render::Vertex;
+    const V a{{1, 0, 0}, {0, 0, 1}};
+    const V b{{0, 1, 0}, {0, 0, 1}};
+    const V c{{0, 0, 0}, {0, 0, 1}};
+    const V edge{a.position, {1, 0, 0}};
+    mesh.vertices = {a, b, c, b, edge, c};
+    mesh.indices = {0, 1, 2, 3, 5, 4};
+    REQUIRE(batch.append(mesh));
+    mesh.id = ir::render::MeshAssetId{2};
+    REQUIRE(batch.append(mesh));
+    REQUIRE(batch.vertices.size() == 8);
+    REQUIRE(batch.slices.at(1).vertex_offset == 4 * sizeof(V));
+    REQUIRE(batch.slices.at(1).index_offset == 6 * sizeof(uint32_t));
+    for (const auto &slice : batch.slices) {
+        const auto v = static_cast<size_t>(slice.vertex_offset) / sizeof(V);
+        const auto base = static_cast<size_t>(slice.index_offset) / sizeof(uint32_t);
+        for (size_t i = 0; i < mesh.indices.size(); ++i) {
+            const auto &actual = batch.vertices.at(v + batch.indices.at(base + i));
+            const auto &expected = mesh.vertices.at(mesh.indices.at(i));
+            CHECK(actual.position == expected.position);
+            CHECK(actual.normal == expected.normal);
+        }
+    }
+}

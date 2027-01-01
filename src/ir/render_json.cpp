@@ -88,6 +88,9 @@ void to_json(nlohmann::json &j, const Node &n) {
         {"meshBindings", n.meshBindings},
         {"semanticNodeId", n.semanticNodeId},
     };
+    if (n.tubeOcclusion) {
+        j["tubeOcclusion"] = true;
+    }
     if (n.wireLod) {
         const auto &w = *n.wireLod;
         j["wireLod"] = {{"radius", w.radius},

@@ -433,7 +433,8 @@ TessellationOutput convexHull(const std::vector<glm::vec3> &points) {
 TessellationOutput tessellateBooleanShape(const ir::semantic::ShapeVariant &shape,
                                           const ir::semantic::GeometryCatalogs &scene,
                                           const ITessellator &primitiveTessellator,
-                                          const TessellationParams &params) {
+                                          const TessellationParams &params,
+                                          WedgeOperandCache *cache) {
     TessellationOutput result;
     result.succeeded = false; // only overwritten when an actual boolean is processed
 
@@ -446,8 +447,23 @@ TessellationOutput tessellateBooleanShape(const ir::semantic::ShapeVariant &shap
             out.succeeded = false;
             return out;
         }
-        auto right =
-            resolveAndTessellate(boolShape.right, scene, primitiveTessellator, params, out.diags);
+        // Resolve the generated cutter once at each resolution. Transform a
+        // copy below, leaving the cached sector in its original world frame.
+        const bool cutter = cache && cache->wedge == boolShape.right;
+        std::optional<manifold::Manifold> right;
+        if (cutter) {
+            if (auto it = cache->bySegments.find(params.maxSegmentsCircle);
+                it != cache->bySegments.end()) {
+                right = it->second;
+            }
+        }
+        if (!right) {
+            right = resolveAndTessellate(boolShape.right, scene, primitiveTessellator, params,
+                                         out.diags);
+            if (cutter && right) {
+                cache->bySegments.emplace(params.maxSegmentsCircle, *right);
+            }
+        }
         if (!right) {
             out.succeeded = false;
             return out;

@@ -33,12 +33,11 @@ namespace {
 
 class CooperativeBackend final : public IWebBackend {
   public:
-    void start(std::shared_ptr<const ::nodehammer::config::NHConfig> config,
-               std::shared_ptr<const ::nodehammer::ir::semantic::Scene> scene,
-               std::string config_label, std::string geometry_label,
+    void start(std::shared_ptr<tessellation::BuildInputs> inputs, std::string config_label,
+               std::string geometry_label,
                std::optional<::nodehammer::tessellation::WedgeCutParams> wedge_cut) override {
         logPreBuild(config_label, geometry_label);
-        pipe_.start(std::move(config), std::move(scene), wedge_cut);
+        pipe_.start(std::move(inputs), wedge_cut);
     }
 
     bool poll(std::uint64_t budget_ns) override { return pipe_.advance(budget_ns); }
@@ -75,8 +74,7 @@ struct SceneBuildJob::Impl {
     // Saved start() args, kept only while the worker backend is active, so a
     // fatal worker failure mid-build can be replayed on the cooperative backend
     // without the App ever knowing.
-    std::shared_ptr<const ::nodehammer::config::NHConfig> saved_config;
-    std::shared_ptr<const ::nodehammer::ir::semantic::Scene> saved_scene;
+    std::shared_ptr<tessellation::BuildInputs> saved_inputs;
     std::string saved_config_label;
     std::string saved_geometry_label;
     std::optional<::nodehammer::tessellation::WedgeCutParams> saved_wedge;
@@ -93,21 +91,19 @@ struct SceneBuildJob::Impl {
 SceneBuildJob::SceneBuildJob() : impl_(std::make_unique<Impl>()) {}
 SceneBuildJob::~SceneBuildJob() = default;
 
-void SceneBuildJob::start(std::shared_ptr<const ::nodehammer::config::NHConfig> config,
-                          std::shared_ptr<const ::nodehammer::ir::semantic::Scene> scene,
+void SceneBuildJob::start(std::shared_ptr<tessellation::BuildInputs> inputs,
                           std::string config_label, std::string geometry_label,
                           std::optional<::nodehammer::tessellation::WedgeCutParams> wedge_cut) {
     if (impl_->using_worker) {
         // Cheap (shared_ptr refcount + small string copies) — retained for a
         // possible cooperative replay if the worker turns out to be broken.
-        impl_->saved_config = config;
-        impl_->saved_scene = scene;
+        impl_->saved_inputs = inputs;
         impl_->saved_config_label = config_label;
         impl_->saved_geometry_label = geometry_label;
         impl_->saved_wedge = wedge_cut;
     }
-    impl_->backend->start(std::move(config), std::move(scene), std::move(config_label),
-                          std::move(geometry_label), wedge_cut);
+    impl_->backend->start(std::move(inputs), std::move(config_label), std::move(geometry_label),
+                          wedge_cut);
 }
 
 bool SceneBuildJob::poll(uint64_t budget_ns) {
@@ -120,16 +116,17 @@ bool SceneBuildJob::poll(uint64_t budget_ns) {
                                 "cooperative main-thread build");
         impl_->backend = makeCooperativeBackend();
         impl_->using_worker = false;
-        impl_->backend->start(impl_->saved_config, impl_->saved_scene, impl_->saved_config_label,
+        impl_->backend->start(std::move(impl_->saved_inputs), impl_->saved_config_label,
                               impl_->saved_geometry_label, impl_->saved_wedge);
-        impl_->saved_config.reset();
-        impl_->saved_scene.reset();
         return false; // keep building, now cooperatively
     }
     return done;
 }
 
-::nodehammer::pipeline::SceneBuildResult SceneBuildJob::take() { return impl_->backend->take(); }
+::nodehammer::pipeline::SceneBuildResult SceneBuildJob::take() {
+    impl_->saved_inputs.reset();
+    return impl_->backend->take();
+}
 
 size_t SceneBuildJob::tessellationTotal() const { return impl_->backend->tessellationTotal(); }
 size_t SceneBuildJob::tessellationProcessed() const {

@@ -146,23 +146,20 @@ namespace {
 
 class WorkerBackend final : public IWebBackend {
   public:
-    void start(std::shared_ptr<const ::nodehammer::config::NHConfig> config,
-               std::shared_ptr<const ::nodehammer::ir::semantic::Scene> scene,
-               std::string config_label, std::string geometry_label,
+    void start(std::shared_ptr<tessellation::BuildInputs> inputs, std::string config_label,
+               std::string geometry_label,
                std::optional<::nodehammer::tessellation::WedgeCutParams> wedge_cut) override {
         logPreBuild(config_label, geometry_label);
         result_ = {};
 
-        // Re-serialize only when the scene identity changed. The App hands the
-        // *same* pristine shared_ptr back for a wedge re-aim, so pointer
-        // identity is a perfect cache key — the worker then reuses its cached
-        // deserialized scene and we skip both the serialize and the transfer.
-        const bool scene_changed = scene.get() != last_scene_;
+        // Both configuration and scene belong to the epoch. Keep a weak
+        // identity so closing a project cannot leave a recycled address here.
+        const bool scene_changed = inputs != last_inputs_.lock();
         if (scene_changed) {
             ++epoch_;
-            last_scene_ = scene.get();
-            scene_bytes_ = ::nodehammer::ir::semanticSceneToBytes(*scene);
-            config_toml_ = ::nodehammer::config::configToToml(*config);
+            last_inputs_ = inputs;
+            scene_bytes_ = ::nodehammer::ir::semanticSceneToBytes(*inputs->scene);
+            config_toml_ = ::nodehammer::config::configToToml(*inputs->config);
         }
 
         const int wedge = wedge_cut ? 1 : 0;
@@ -312,7 +309,7 @@ class WorkerBackend final : public IWebBackend {
 
     // Pristine-scene cache (main-thread side): identity + serialized bytes so a
     // re-aim reuses them instead of re-serializing.
-    const ::nodehammer::ir::semantic::Scene *last_scene_{nullptr};
+    std::weak_ptr<tessellation::BuildInputs> last_inputs_;
     std::uint32_t epoch_{0};
     std::vector<std::byte> scene_bytes_;
     std::string config_toml_;

@@ -29,7 +29,7 @@ struct ColorRenderTarget {
 };
 
 /// Raw or denoised GTAO output with a linear sampler. R stores ambient
-/// occlusion (1.0 = unoccluded), GB the octahedral world-space bent normal.
+/// occlusion (1.0 = unoccluded).
 struct AoRenderTarget : ColorRenderTarget {
     sg_sampler sampler{};
 
@@ -37,7 +37,7 @@ struct AoRenderTarget : ColorRenderTarget {
     void destroy();
 };
 
-/// Prefer filterable RGBA16F for bent-normal precision, falling back to RGBA8.
+/// Prefer filterable R16F, falling back to RGBA16F or RGBA8.
 [[nodiscard]] sg_pixel_format pickAoColorFormat();
 
 } // namespace nodehammer::viewer

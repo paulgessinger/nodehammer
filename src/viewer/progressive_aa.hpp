@@ -27,6 +27,7 @@ class ProgressiveAa {
         bool cut_ready{};
         bool detector_ready{};
         bool allow_aa{};
+        bool cut_preview{};
 
         bool operator==(const View &) const = default;
     };
@@ -37,7 +38,8 @@ class ProgressiveAa {
         int sample{}; // 1..N blends a fresh sample, 0 leaves history untouched
     };
 
-    [[nodiscard]] Frame update(const View &view, double now, bool busy, bool scene_resized) {
+    [[nodiscard]] Frame update(const View &view, double now, bool busy, bool scene_resized,
+                               bool motion_preview = false) {
         const bool changed = !initialized_ || view != previous_;
         if (busy || changed) {
             last_change_ = now;
@@ -46,18 +48,25 @@ class ProgressiveAa {
             previous_ = view;
             initialized_ = true;
         }
-        // A jump to the settled render scale also needs a fresh target,
-        // but the camera has already waited out the settle delay.
-        const bool reset = busy || changed || scene_resized;
+        // Restoring the render scale, full tubes or AO needs a new scene
+        // sample. The camera has already waited out the settle delay.
+        const bool reset = busy || changed || scene_resized || motion_preview != motion_preview_;
+        motion_preview_ = motion_preview;
         if (reset) {
             samples_ = 0;
         }
         const auto &q = view.quality;
+        // Keep the first unjittered preview until the cut arrives. Refining a
+        // temporary view competes with the cooperative build for frame time.
+        if (view.cut_preview) {
+            pending_ = false;
+            return {.render_scene = reset || !q.pause_when_static};
+        }
         const int goal =
             std::clamp(q.progressive_aa_samples, 1, RenderQualitySettings::kMaxProgressiveSamples);
         const bool enabled = view.allow_aa && q.debug_view == DebugView::Off && goal > 1;
         const double quiet = now - last_change_;
-        if (!enabled || quiet < DynamicRenderScale::kSettleDelaySeconds) {
+        if (!enabled || motion_preview || quiet < DynamicRenderScale::kSettleDelaySeconds) {
             pending_ = enabled && !busy;
             // Preserve the original settle window for ordinary rendering.
             return {.render_scene = reset || !q.pause_when_static || (!enabled && quiet < 1.0)};
@@ -72,6 +81,9 @@ class ProgressiveAa {
 
     /// Keep the focused viewer awake until the last sample has been presented.
     [[nodiscard]] bool pending() const { return pending_; }
+
+    /// A motion preview needs a settled redraw even with progressive AA off.
+    [[nodiscard]] bool motionPreview() const { return motion_preview_; }
 
     /// Visit a centered run of the R2 sequence in opposite pairs. Odd counts
     /// start at the center (0, -1, +1, ...), even counts straddle it (+1/2,
@@ -105,6 +117,7 @@ class ProgressiveAa {
 
   private:
     View previous_{};
+    bool motion_preview_{};
     bool initialized_{};
     bool pending_{};
     int samples_{};

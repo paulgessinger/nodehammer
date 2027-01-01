@@ -34,6 +34,20 @@ nh_compile_shader(scene.glsl
     INCLUDES         wedge.glsl.h
 )
 
+# The two-pass tube path needs compute, indirect draws and sampled reversed Z.
+if(APPLE OR EMSCRIPTEN)
+    if(EMSCRIPTEN)
+        set(_tube_slang wgsl)
+    else()
+        set(_tube_slang metal_macos)
+    endif()
+    nh_compile_shader(tube_occlusion.glsl
+        OUT_HEADER NH_SHADER_TUBE_HEADER
+        SLANGS ${_tube_slang}
+        DEPENDS_TARGET nodehammer_shaders
+    )
+endif()
+
 nh_compile_shader(shadow.glsl
     OUT_HEADER       NH_SHADER_SHADOW_HEADER
     SLANGS           ${NH_SCENE_SLANGS}

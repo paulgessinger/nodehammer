@@ -72,6 +72,33 @@ TEST_CASE("Progressive AA discards stale history before displaying a changed vie
     CHECK(next.sample == (enabled ? 1 : 0));
 }
 
+TEST_CASE("Restoring full detail after motion uses just one AA settle delay") {
+    ProgressiveAa aa;
+    ProgressiveAa::View view{.allow_aa = true};
+    view.quality.progressive_aa_samples = 4;
+    CHECK(aa.update(view, 0., true, false, true).render_scene);
+    CHECK_FALSE(aa.update(view, 0.19, false, false, true).use_history);
+    SECTION("first still frame starts accumulating") {
+        const auto frame = aa.update(view, 0.21, false, false);
+        CHECK(frame.render_scene);
+        CHECK(frame.sample == 1);
+    }
+    SECTION("a simultaneous edit still restarts the delay") {
+        ++view.revision;
+        CHECK_FALSE(aa.update(view, 0.21, false, false).use_history);
+        CHECK(aa.update(view, 0.42, false, false).sample == 1);
+    }
+    SECTION("without AA the settled frame still redraws after a long gap") {
+        ProgressiveAa no_aa;
+        view.allow_aa = false;
+        REQUIRE(no_aa.update(view, 0., true, false, true).render_scene);
+        CHECK(no_aa.motionPreview());
+        CHECK(no_aa.update(view, 2., false, false).render_scene);
+        CHECK_FALSE(no_aa.motionPreview());
+        CHECK_FALSE(no_aa.update(view, 2.1, false, false).render_scene);
+    }
+}
+
 TEST_CASE("Progressive AA restarts an incomplete average when scene resolution changes") {
     ProgressiveAa aa;
     ProgressiveAa::View view{.allow_aa = true};
@@ -83,6 +110,26 @@ TEST_CASE("Progressive AA restarts an incomplete average when scene resolution c
     CHECK(aa.update(view, 3.0, false, true).sample == 1);
     CHECK(aa.update(view, 4.0, true, false).sample == 0);
     CHECK(aa.update(view, 5.0, false, false).sample == 1);
+}
+
+TEST_CASE("A static cut preview reuses the scene until an edit or the capped upload") {
+    ProgressiveAa aa;
+    ProgressiveAa::View view{.allow_aa = true, .cut_preview = true};
+    REQUIRE(aa.update(view, 0., false, false).render_scene);
+    CHECK_FALSE(aa.update(view, 0.02, false, false).render_scene);
+    CHECK_FALSE(aa.update(view, 1., false, false).use_history);
+    CHECK_FALSE(aa.pending());
+    CHECK(aa.update(view, 1.1, true, false).render_scene);
+    CHECK(aa.update(view, 1.2, false, true).render_scene);
+    ++view.revision;
+    CHECK(aa.update(view, 1.3, false, false).render_scene);
+    view.cut_end = 45.f;
+    CHECK(aa.update(view, 1.4, false, false).render_scene);
+    CHECK_FALSE(aa.update(view, 1.5, false, false).render_scene);
+    view.cut_preview = false;
+    view.cut_ready = true;
+    CHECK(aa.update(view, 1.6, false, false).render_scene);
+    CHECK(aa.update(view, 2., false, false).sample == 1);
 }
 
 TEST_CASE("Progressive AA adjusts FXAA only while accumulating") {

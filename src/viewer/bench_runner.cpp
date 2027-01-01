@@ -256,6 +256,8 @@ BenchFrameOutput BenchRunner::update(const BenchFrameInput &in) {
 
     case Step::Kind::SetCut:
         if (frame_in_step_ == 0) {
+            // A saved live cut must not keep clipping the uncut control lap.
+            cfg_.angle_cut = false;
             cfg_.boolean_cut = s.cut_on;
             settle_confirm_ = 0;
         }
@@ -340,7 +342,8 @@ void BenchRunner::writeResults(const char *backend_name, std::uint32_t width,
         j += "},\n";
         j += "      \"draws\": " + std::to_string(r.stats.draws) +
              ", \"instances\": " + std::to_string(r.stats.instances) +
-             ", \"triangles\": " + std::to_string(r.stats.triangles) + ",\n";
+             ", \"triangles\": " + std::to_string(r.stats.triangles) +
+             ", \"indirect_draws\": " + std::to_string(r.stats.indirect_draws) + ",\n";
         j += "      \"screenshot\": \"" + escapeJson(r.screenshot) + "\"\n";
         j += i + 1 < results_.size() ? "    },\n" : "    }\n";
     }

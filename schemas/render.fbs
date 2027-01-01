@@ -57,6 +57,8 @@ table MeshAsset {
     indices:[uint];        // triangles: every 3 indices = one triangle
     provenance:Provenance;
     stack_average:StackAverage;
+    // Zero also covers older scenes and any mesh with cut faces.
+    solid_tube_radius:float;
 }
 
 // ── Material (per-instance binding) ──────────────────────────────────────────
@@ -120,6 +122,7 @@ table RenderNode {
     source_ordinal:ulong = null;
     merged_descendants:bool;
     merged_ordinals:[ulong];
+    tube_occlusion:bool;  // Per placement. Absent in older scenes means off.
     // Other free-form extras remain export-only and are omitted.
 }
 

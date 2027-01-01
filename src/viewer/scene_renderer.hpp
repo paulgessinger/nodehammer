@@ -12,6 +12,7 @@
 namespace nodehammer::viewer {
 
 struct Camera;
+struct SceneRenderTarget;
 struct IblBakeData;
 struct RenderQualitySettings;
 
@@ -48,7 +49,9 @@ class SceneRenderer {
     /// scene state. The renderer keeps `scene` alive until the upload
     /// completes (so the caller's shared_ptr can be released immediately).
     /// Pair with `advanceUpload`.
-    void beginUpload(std::shared_ptr<const ir::render::Scene> scene);
+    void beginUpload(std::shared_ptr<const ir::render::Scene> scene, const Config &config);
+
+    [[nodiscard]] bool hasTubeOcclusion() const;
 
     /// Make progress on a chunked upload started by `beginUpload`. Spends
     /// up to `budget_ns` creating shared GPU buffer batches and finalises the
@@ -87,6 +90,8 @@ class SceneRenderer {
 
     struct RenderFlags {
         bool wireframe{false};
+        bool motion_tube_lod{false};
+        bool tube_occlusion{false};
         /// Tri-state cull control. `Auto` picks per-group cull from
         /// `render::Material::doubleSided`; the two `Force*` variants are
         /// debug overrides that ignore the material flag globally.
@@ -149,17 +154,20 @@ class SceneRenderer {
         // shader — see composite_pass / app.cpp.
     };
 
-    /// Submit draw calls for the active scene. Caller must have an active
-    /// sg_begin_pass / sg_end_pass bracket around the call.
-    void render(const Camera &camera, const glm::mat4 &proj, uint32_t fb_width, uint32_t fb_height,
-                RenderFlags flags);
+    /// Begin the scene pass and draw the detector. May run compute before or
+    /// between draws. Always leave the pass open for the caller's event overlays.
+    void beginScenePass(const Camera &camera, const glm::mat4 &proj,
+                        const SceneRenderTarget &target, const sg_pass &pass, RenderFlags flags);
 
-    /// Stats for the most recent render() call. Useful for the perf experiment.
+    /// Stats for the most recent scene pass, including any recovery draws.
     struct FrameStats {
         uint32_t draw_calls{0};
+        uint32_t indirect_draw_calls{0};
+        // Counts before GPU rejection. Avoid a readback to count survivors.
         uint32_t instances{0};
         uint64_t triangles{0};
         double visibility_ms{0};
+        double wait_ms{0};
     };
     [[nodiscard]] FrameStats lastFrameStats() const;
 

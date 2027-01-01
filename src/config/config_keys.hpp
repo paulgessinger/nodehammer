@@ -82,6 +82,7 @@ inline constexpr std::string_view kSkipGeometry = "skip_geometry";
 inline constexpr std::string_view kMergeDescendants = "merge_descendants";
 inline constexpr std::string_view kDropCoincidentFaces = "drop_coincident_faces";
 inline constexpr std::string_view kAverageMaterialStack = "average_material_stack";
+inline constexpr std::string_view kTubeOcclusion = "tube_occlusion";
 inline constexpr std::string_view kMaxSegmentsCircle = "max_segments_circle";
 inline constexpr std::string_view kGenericTrapTolerance = "generic_trap_tolerance";
 inline constexpr std::string_view kShading = "shading";
@@ -97,23 +98,11 @@ inline constexpr std::string_view kWireLodHintPixels = "wire_lod_hint_pixels";
 inline constexpr std::string_view kWireLodPixels = "wire_lod_pixels";
 
 inline constexpr std::array kTessellationKeys = {
-    kSkipGeometry,
-    kMergeDescendants,
-    kDropCoincidentFaces,
-    kAverageMaterialStack,
-    kMaxSegmentsCircle,
-    kGenericTrapTolerance,
-    kShading,
-    kSmoothAngle,
-    kFallback,
-    kSubtractDaughters,
-    kSubtractDaughtersMatch,
-    kWireCut,
-    kWireLodPixels,
-    kWireLodDistance,
-    kWireLodDistanceFactors,
-    kWireLodFractions,
-    kWireLodHintPixels,
+    kSkipGeometry,     kMergeDescendants,  kDropCoincidentFaces,  kAverageMaterialStack,
+    kTubeOcclusion,    kMaxSegmentsCircle, kGenericTrapTolerance, kShading,
+    kSmoothAngle,      kFallback,          kSubtractDaughters,    kSubtractDaughtersMatch,
+    kWireCut,          kWireLodPixels,     kWireLodDistance,      kWireLodDistanceFactors,
+    kWireLodFractions, kWireLodHintPixels,
 };
 
 // ── [defaults] ───────────────────────────────────────────────────────────────

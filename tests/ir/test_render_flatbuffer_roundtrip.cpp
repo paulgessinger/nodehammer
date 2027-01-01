@@ -45,6 +45,7 @@ ir::render::Scene makeScene() {
     const auto meshB = scene.nextMeshId();
     scene.meshAssets[meshA] = makeMesh(meshA, "boxMesh");
     scene.meshAssets[meshB] = makeMesh(meshB, "tubeMesh");
+    scene.meshAssets[meshB].solidTubeRadius = 2.5f;
     // meshB carries a stack-average prefilter hint; meshA leaves it nullopt so
     // the round-trip covers both the present and absent paths.
     scene.meshAssets[meshB].stackAverage =
@@ -114,6 +115,7 @@ ir::render::Scene makeScene() {
         n.semanticNodeId = ir::expanded::NodeId{43};
         n.sourceOrdinal = 123;
         n.mergedDescendants = true;
+        n.tubeOcclusion = true;
         n.mergedOrdinals = {124, 9007199254740993ULL};
         scene.nodes[childId] = n;
         scene.nodes[rootId].children.push_back(childId);
@@ -228,6 +230,7 @@ TEST_CASE("Render FlatBuffer roundtrip: meshes preserve geometry", "[ir][render]
 
         // Stack-average prefilter hint survives (present on one mesh, nullopt on
         // the other) -- dropping it made the material prefilter a no-op in WASM.
+        REQUIRE(res.solidTubeRadius == orig.solidTubeRadius);
         REQUIRE(res.stackAverage.has_value() == orig.stackAverage.has_value());
         if (orig.stackAverage.has_value()) {
             REQUIRE(res.stackAverage->avgColorLinear.x ==
@@ -332,6 +335,8 @@ TEST_CASE("Render FlatBuffer roundtrip: hierarchy, transforms, bindings",
     REQUIRE(root->semanticNodeId == ir::expanded::NodeId{42});
     CHECK(root->sourceOrdinal == 0u);
     CHECK_FALSE(root->mergedDescendants);
+    CHECK_FALSE(root->tubeOcclusion);
+    CHECK(child->tubeOcclusion);
     CHECK(root->mergedOrdinals.empty());
     REQUIRE(restored.rootId == root->id);
 

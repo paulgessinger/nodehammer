@@ -257,6 +257,9 @@ toml::array buildRulesArray(const std::vector<Rule> &rules) {
             if (tess.averageMaterialStack) {
                 tessTbl.insert("average_material_stack", *tess.averageMaterialStack);
             }
+            if (tess.tubeOcclusion) {
+                tessTbl.insert("tube_occlusion", *tess.tubeOcclusion);
+            }
             if (tess.shading)
                 tessTbl.insert("shading", std::string(shadingToString(*tess.shading)));
             if (tess.smoothAngle)
@@ -312,7 +315,7 @@ toml::table buildDefaultsTable(const NHConfig &cfg) {
     toml::table out;
     const auto &td = cfg.tessellationDefaults;
     const bool any_tess = td.skipGeometry || td.mergeDescendants || td.dropCoincidentFaces ||
-                          td.averageMaterialStack || td.maxSegmentsCircle ||
+                          td.averageMaterialStack || td.tubeOcclusion || td.maxSegmentsCircle ||
                           td.genericTrapTolerance || td.shading || td.smoothAngle ||
                           td.subtractDaughters || td.subtractDaughtersMatch || td.wireCut ||
                           td.wireLodPixels || td.wireLodDistance || td.wireLodDistanceFactors ||
@@ -330,6 +333,9 @@ toml::table buildDefaultsTable(const NHConfig &cfg) {
         }
         if (td.averageMaterialStack) {
             tessTbl.insert("average_material_stack", *td.averageMaterialStack);
+        }
+        if (td.tubeOcclusion) {
+            tessTbl.insert("tube_occlusion", *td.tubeOcclusion);
         }
         if (td.shading)
             tessTbl.insert("shading", std::string(shadingToString(*td.shading)));

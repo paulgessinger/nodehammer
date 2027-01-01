@@ -20,6 +20,7 @@ struct BenchSceneStats {
     std::uint32_t draws{0};
     std::uint32_t instances{0};
     std::uint64_t triangles{0};
+    std::uint32_t indirect_draws{0}; ///< Nonzero means counts are pre-occlusion upper bounds.
 };
 
 /// State the App hands the runner each frame. All values reflect the *previous*
@@ -63,6 +64,11 @@ class BenchRunner {
     /// camera/state, accumulates the previous frame's timings when inside a
     /// measure window, and returns capture/quit requests.
     BenchFrameOutput update(const BenchFrameInput &in);
+
+    [[nodiscard]] bool orbiting() const {
+        return step_ < steps_.size() && steps_[step_].kind == Step::Kind::Measure &&
+               steps_[step_].orbit_deg_per_frame != 0.f;
+    }
 
     /// Emit the accumulated results as JSON — to `json_out_path` and to stdout.
     /// Call once, after update() reports `finished`.

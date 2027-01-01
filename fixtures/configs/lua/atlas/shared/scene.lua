@@ -67,7 +67,7 @@ return function(phase, detailed)
       -- out. Eight-sided tubes preserve every placement at detector-view scale.
       local straws = 'path ~= "/WorldLog/TRT/**" && material == "trt::Straw" && (volume == "Straw" || volume == "StrawM")'
       keep(straws)
-      rule { match = straws, tessellation = { max_segments_circle = 8 } }
+      rule { match = straws, tessellation = { max_segments_circle = 8, tube_occlusion = true } }
     end
   else
     -- Keep silicon solids for the irregular ITk layout; no service

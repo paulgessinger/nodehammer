@@ -77,6 +77,14 @@ class DynamicRenderScale {
     /// false change.
     float update(const RenderQualitySettings &q, const CameraSnapshot &cam, const Inputs &in);
 
+    [[nodiscard]] bool cameraMoving(double now_seconds) const {
+        return now_seconds < camera_settles_at_;
+    }
+
+    /// Limit only ambient occlusion during camera motion, independently of
+    /// dynamic scene resolution. Hold the limit across short gaps in input.
+    [[nodiscard]] float aoScale(float configured, float motion_cap, double now_seconds) const;
+
     /// The scale returned by the most recent `update()`.
     [[nodiscard]] float current() const { return scale_; }
 
@@ -96,6 +104,7 @@ class DynamicRenderScale {
     double frame_ms_ema_{0.0};
     bool was_moving_{false};
     double settle_anchor_sec_{0.0};
+    double camera_settles_at_{0.0};
     double climb_lock_sec_{0.0};
     double last_scale_change_sec_{0.0};
     bool interacting_{false};

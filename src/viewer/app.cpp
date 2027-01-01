@@ -635,7 +635,7 @@ struct App::Impl {
     // cut rebuild. The frame loop consults it to decide whether it may idle,
     // throttle to a low rate, or hold a cached still. Computed identically at
     // three sites in render()/onFrame(); centralized here.
-    [[nodiscard]] bool jobsRunning() const {
+    [[nodiscard]] bool jobsRunning(bool include_build = true) const {
         if (publication && (publication->busy || pending_change_ || !active_modals.empty())) {
             return true;
         }
@@ -645,8 +645,8 @@ struct App::Impl {
         }
 #endif
         const auto cut = booleanCutStatus();
-        return !ibl_baker_.installed() || cut.build_in_progress || cut.cut_upload_pending ||
-               cut.rebuild_pending ||
+        return !ibl_baker_.installed() || (include_build && cut.build_in_progress) ||
+               cut.cut_upload_pending || cut.rebuild_pending ||
                (scene && !scene_uploaded && scene_renderer.uploadError().empty());
     }
 
@@ -1547,7 +1547,7 @@ void App::Impl::benchFrame() {
         (active_renderer != nullptr ? active_renderer : &scene_renderer)->lastFrameStats();
     const auto overlay = event_renderer.lastFrameStats();
     in.stats = BenchSceneStats{fs.draw_calls + overlay.draw_calls, fs.instances + overlay.instances,
-                               fs.triangles + overlay.triangles};
+                               fs.triangles + overlay.triangles, fs.indirect_draw_calls};
     in.frame_ms = frame_interval_ms;
     in.cpu_submit_ms = encode_ms + present_ms;
     in.visibility_ms = fs.visibility_ms;
@@ -2251,6 +2251,8 @@ float App::Impl::sceneTargetBytesPerScenePx(bool xray) const {
     // HDR / AO toggles automatically.
     const auto bytes_per_pixel = [](sg_pixel_format f) -> float {
         switch (f) {
+        case SG_PIXELFORMAT_R16F:
+            return 2.f;
         case SG_PIXELFORMAT_RGBA16F:
             return 8.f;
         case SG_PIXELFORMAT_RGBA8:
@@ -2315,7 +2317,7 @@ void App::Impl::render(bool loading_screen) {
     // cut scenes live in separate renderers, so their uploads run independently.
     if (scene && !scene_uploaded && scene_renderer.uploadError().empty()) {
         if (!scene_renderer.uploadInProgress()) {
-            scene_renderer.beginUpload(scene);
+            scene_renderer.beginUpload(scene, cfg);
         }
         if (scene_renderer.advanceUpload()) {
             scene_uploaded = scene_renderer.uploadError().empty();
@@ -2339,7 +2341,7 @@ void App::Impl::render(bool loading_screen) {
     }
     if (cut_scene && !cut_uploaded && cut_renderer.uploadError().empty()) {
         if (!cut_renderer.uploadInProgress()) {
-            cut_renderer.beginUpload(cut_scene);
+            cut_renderer.beginUpload(cut_scene, cfg);
         }
         if (cut_renderer.advanceUpload()) {
             cut_uploaded = cut_renderer.uploadError().empty();
@@ -2513,9 +2515,12 @@ void App::Impl::render(bool loading_screen) {
     if (!draw_xray || scene_target_resized) {
         xray_rt.destroy();
     }
-    ensureSceneTarget(want_w, want_h);
-
     const bool cut_ready = cutReady();
+    SceneRenderer &renderer = cut_ready ? cut_renderer : scene_renderer;
+    // A benchmark camera jump before a static hold is not an orbit. Fast
+    // devices can finish the frame-count warmup before the motion timer ends.
+    const bool moving = !exporting_frame && quality.debug_view == DebugView::Off &&
+                        (bench_ ? bench_->orbiting() : dyn_scale_.cameraMoving(now));
     const ProgressiveAa::View view{
         .quality = quality,
         .output_size = output_size,
@@ -2530,10 +2535,26 @@ void App::Impl::render(bool loading_screen) {
         .cut_ready = cut_ready,
         .detector_ready = scene_uploaded,
         .allow_aa = dyn_scale_.historyFits(),
+        .cut_preview = build_controller_.buildingCut() && scene_uploaded,
     };
-    const bool busy =
-        dyn_scale_.interacting() || jobsRunning() || ibl_baker_.dirty(ibl_settings) || animating;
-    auto frame = progressive_aa_.update(view, dyn_inputs.now_seconds, busy, scene_target_resized);
+    // Keep transient motion settings out of the comparison of user edits.
+    const bool moving_tubes =
+        moving && draw_detector && (cut_ready || (!cfg.boolean_cut && !cfg.angle_cut));
+    const bool motion_tube_lod = moving_tubes && cfg.motion_tube_lod;
+    const bool tube_occlusion = moving_tubes && renderer.hasTubeOcclusion();
+    if (cfg.motion_ao_scale && moving && !bench_ && quality.enable_ao && aoSupported()) {
+        quality.ao_resolution_scale =
+            dyn_scale_.aoScale(quality.ao_resolution_scale, *cfg.motion_ao_scale, now);
+    }
+    const bool motion_preview = motion_tube_lod || tube_occlusion ||
+                                quality.ao_resolution_scale != view.quality.ao_resolution_scale;
+    ensureSceneTarget(want_w, want_h);
+    // The build still needs every frame to advance and draw progress. The
+    // temporary shader cut only needs another scene pass if the view changes.
+    const bool busy = dyn_scale_.interacting() || jobsRunning(!view.cut_preview) ||
+                      ibl_baker_.dirty(ibl_settings) || animating;
+    auto frame = progressive_aa_.update(view, dyn_inputs.now_seconds, busy, scene_target_resized,
+                                        motion_preview);
     // Keep one window-sized running mean, regardless of the sample count.
     // Allocate it on the first still sample, never on the navigation path.
     if (frame.sample == 1 && aa_history_.color.id == SG_INVALID_ID &&
@@ -2562,7 +2583,6 @@ void App::Impl::render(bool loading_screen) {
     if (frame.render_scene) {
         // Only the visible renderer needs shadow maps as we switch between
         // the live cut preview and the baked geometry.
-        SceneRenderer &renderer = cut_ready ? cut_renderer : scene_renderer;
         if (active_renderer && (active_renderer != &renderer || !draw_detector)) {
             active_renderer->clearShadows();
         }
@@ -2642,9 +2662,11 @@ void App::Impl::render(bool loading_screen) {
             sg_end_pass();
             gpu_pass_timer_.stamp("event xray");
         }
-        sg_begin_pass(&scene_pass);
-        if (!xray_ready) {
-            gpu_wait_ms = stm_sec(stm_diff(stm_now(), gpu_wait_start)) * 1000.0;
+        if (!draw_detector) {
+            sg_begin_pass(&scene_pass);
+            if (!xray_ready) {
+                gpu_wait_ms = stm_ms(stm_since(gpu_wait_start));
+            }
         }
 
         if (scene && scene_uploaded) {
@@ -2659,6 +2681,8 @@ void App::Impl::render(bool loading_screen) {
 
             SceneRenderer::RenderFlags flags;
             flags.cull = cfg.cull;
+            flags.motion_tube_lod = motion_tube_lod;
+            flags.tube_occlusion = tube_occlusion;
             if (cut_ready) {
                 // Geometry already carries watertight cut faces — no shader discard.
                 flags.angle_cut = false;
@@ -2695,11 +2719,16 @@ void App::Impl::render(bool loading_screen) {
             flags.sun_intensity = ibl_settings.sun_intensity;
             // AO is not consumed in the scene shader — it's applied in the
             // composite pass, current-frame (see the AO pass below + composite).
-            const uint64_t scene_submit_start = stm_now();
+            scene_submit_ms = 0.0;
             if (draw_detector) {
-                renderer.render(camera, proj, scene_rt.width, scene_rt.height, flags);
+                const auto scene_submit_start = stm_now();
+                renderer.beginScenePass(camera, proj, scene_rt, scene_pass, flags);
+                const double wait = renderer.lastFrameStats().wait_ms;
+                if (!xray_ready) {
+                    gpu_wait_ms = wait;
+                }
+                scene_submit_ms = stm_ms(stm_since(scene_submit_start)) - wait;
             }
-            scene_submit_ms = stm_sec(stm_diff(stm_now(), scene_submit_start)) * 1000.0;
         }
 
         // Only detector depth participates in the X-ray comparison. Normal
@@ -4474,6 +4503,20 @@ void App::Impl::onFrame() {
     ibl_settings.sky_model = quality.sky_model;
     ibl_baker_.poll(ibl_settings, std::chrono::steady_clock::now());
 
+    constexpr double kIdleInputSeconds = 0.2;
+    const bool input_recent = last_activity_time != 0 &&
+                              stm_sec(stm_diff(stm_now(), last_activity_time)) < kIdleInputSeconds;
+    // Trackpad pinch-zoom arrives via the platform gesture queue, not as a
+    // sokol input event, so it never bumps last_activity_time. Peek the
+    // queue here so an in-flight gesture keeps full rate from its very first
+    // frame; consuming the events below also bumps the activity clock, which
+    // carries the full rate through the brief settle tail after it ends.
+    const bool pending_gesture = platform_ && platform_->hasPendingGestures();
+    const bool stationary = build_controller_.buildingCut() && quality.pause_when_static &&
+                            !input_recent && !dyn_scale_.interacting() && !cfg.auto_orbit &&
+                            !camera_transition_.active() && !event_session.animation.playing() &&
+                            !pending_gesture;
+
     // Drive the CPU build orchestration: the in-flight tessellation job, the
     // project walk / session, and any queued Boolean-cut rebuild. Completed
     // scenes route back to the App's GPU/scene state via the callbacks wired in
@@ -4482,7 +4525,7 @@ void App::Impl::onFrame() {
     build_controller_.poll(
         project_.get(),
         BuildController::AngleCut{cfg.boolean_cut, cfg.angle_cut_start_deg, cfg.angle_cut_end_deg},
-        cut_uploaded);
+        cut_uploaded, stationary ? frame_interval_ms : 0.);
 
     // The build controller pumps filesystem watches. A manifest edit can
     // change event units without changing any tessellation input.
@@ -4551,7 +4594,10 @@ void App::Impl::onFrame() {
     // URL/CLI keep the `pauseWhenUnfocused` name for backwards
     // compatibility even though the rule no longer keys on focus
     // alone and the cadence is now dynamic.
-    if (idle && !keep_loop_awake) {
+    // Check the last rendered frame, not the current clock. The first frame
+    // past the motion deadline still has to replace the preview at full detail.
+    const bool restore_detail = progressive_aa_.motionPreview() && !cfg.auto_orbit;
+    if (idle && !keep_loop_awake && !restore_detail) {
         if (!jobsRunning()) {
             return;
         }
@@ -4572,23 +4618,13 @@ void App::Impl::onFrame() {
     // (This is the focused counterpart to the unfocused idle gate above; that
     // one skips entirely / 30 Hz when backgrounded.)
     if (quality.pause_when_static && !keep_loop_awake) {
-        constexpr double kIdleInputSeconds = 0.2;         // recent input keeps full rate
         constexpr double kIdleFrameInterval = 1.0 / 12.0; // ~12 Hz when parked
         const bool drag_hover = platform_ && platform_->windowState().drag_hover.active;
-        // Trackpad pinch-zoom arrives via the platform gesture queue, not as a
-        // sokol input event, so it never bumps last_activity_time. Peek the
-        // queue here so an in-flight gesture keeps full rate from its very first
-        // frame; consuming the events below also bumps the activity clock, which
-        // carries the full rate through the brief settle tail after it ends.
-        const bool pending_gesture = platform_ && platform_->hasPendingGestures();
-        const bool input_recent =
-            last_activity_time != 0 &&
-            stm_sec(stm_diff(stm_now(), last_activity_time)) < kIdleInputSeconds;
         // Toasts never render in surface mode, so they must not hold full rate there
         // (nothing expires them); the host camera animation does need it.
         const bool full_rate =
             input_recent || jobsRunning() || ibl_baker_.dirty(ibl_settings) || cfg.auto_orbit ||
-            drag_hover || pending_gesture || progressive_aa_.pending() ||
+            drag_hover || pending_gesture || restore_detail || progressive_aa_.pending() ||
             (cfg.presentation != PresentationMode::Surface && notifications.hasActiveToasts()) ||
             camera_transition_.active() || event_session.animation.playing();
         if (!full_rate && last_time != 0 &&

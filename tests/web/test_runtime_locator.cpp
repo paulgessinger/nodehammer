@@ -41,7 +41,17 @@ namespace {
 /// A directory that goes away when the test does.
 class TempDir {
   public:
-    TempDir() : path_(fs::temp_directory_path() / uniqueName()) { fs::create_directories(path_); }
+    TempDir() {
+        // Parallel CTest processes can see the same tick. Only own a directory
+        // this process created, so the fixtures cannot overwrite each other.
+        const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+        for (unsigned attempt = 0;; ++attempt) {
+            path_ = fs::temp_directory_path() / std::format("nh_runtime_test_{}_{}", tick, attempt);
+            if (fs::create_directory(path_)) {
+                break;
+            }
+        }
+    }
     ~TempDir() {
         std::error_code ec;
         fs::remove_all(path_, ec);
@@ -57,14 +67,6 @@ class TempDir {
     }
 
   private:
-    static std::string uniqueName() {
-        // No getpid(): it is POSIX-only, and the suite runs on Windows and
-        // under node. A steady tick plus a counter is unique enough for a
-        // directory that lives for one test case.
-        static int n = 0;
-        const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
-        return std::format("nh_runtime_test_{}_{}", tick, n++);
-    }
     fs::path path_;
 };
 

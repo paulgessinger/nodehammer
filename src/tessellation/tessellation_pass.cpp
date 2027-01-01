@@ -30,6 +30,7 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <queue>
 #include <set>
 #include <tuple>
@@ -119,6 +120,7 @@ struct ResolvedTessellation {
     // meshes with a StackAverage for the viewer's material-stack prefilter.
     // Only acted on when mergeDescendants is also true.
     bool averageMaterialStack{false};
+    bool tubeOcclusion{false};
     int maxSegmentsCircle{64};
     double genericTrapTolerance{0.01};
     config::Shading shading{config::Shading::Preserve};
@@ -405,6 +407,9 @@ ResolvedTessellation resolveTessellation(const std::vector<CompiledRule> &rules,
         if (t.averageMaterialStack.has_value()) {
             merged.averageMaterialStack = *t.averageMaterialStack;
         }
+        if (t.tubeOcclusion) {
+            merged.tubeOcclusion = t.tubeOcclusion;
+        }
         if (t.shading)
             merged.shading = t.shading;
         if (t.smoothAngle)
@@ -439,6 +444,7 @@ ResolvedTessellation resolveTessellation(const std::vector<CompiledRule> &rules,
             merged.dropCoincidentFaces.value_or(defaults.dropCoincidentFaces.value_or(false)),
         .averageMaterialStack =
             merged.averageMaterialStack.value_or(defaults.averageMaterialStack.value_or(false)),
+        .tubeOcclusion = merged.tubeOcclusion.value_or(defaults.tubeOcclusion.value_or(false)),
         .maxSegmentsCircle =
             merged.maxSegmentsCircle.value_or(defaults.maxSegmentsCircle.value_or(64)),
         .genericTrapTolerance =
@@ -855,6 +861,7 @@ struct TessellationJob::Impl {
     std::unique_ptr<OccurrenceNodes> occurrences;
     const OccurrenceMapping *sourceMapping{};
     const OccurrenceOverrides *cutOverrides{};
+    WedgeOperandCache wedgeOperand;
     ir::expanded::NodeId rootId;
 
     bool contains(ir::expanded::NodeId id) const {
@@ -870,6 +877,21 @@ struct TessellationJob::Impl {
             return {occurrences->at(id), nullptr};
         }
         return {std::nullopt, &expanded->nodes.at(id)};
+    }
+    bool isWedgeCut(const ir::expanded::Node &node,
+                    const ir::semantic::BooleanSubtraction &cut) const {
+        return (cutOverrides && cutOverrides->wedgeShapeId == cut.right) ||
+               (node.tags.contains(kWedgeCutTag) && node.tags.at(kWedgeCutTag) == "azimuthal_v1");
+    }
+    TessellationOutput booleanMesh(const ir::expanded::Node &node, const ir::semantic::Shape &shape,
+                                   const TessellationParams &params) {
+        // The shared tree records the sector ID in its overrides. Expanded
+        // scenes mark each generated subtraction on the placement instead.
+        const auto *cut = std::get_if<ir::semantic::BooleanSubtraction>(&shape.data);
+        if (!wedgeOperand.wedge && cut && isWedgeCut(node, *cut)) {
+            wedgeOperand.wedge = cut->right;
+        }
+        return tessellateBooleanShape(shape.data, *scene, tess, params, &wedgeOperand);
     }
     glm::dmat4 childLocalTransform(const ir::expanded::Node &parent, std::size_t index) const {
         if (occurrences) {
@@ -951,7 +973,12 @@ struct TessellationJob::Impl {
         compiledRules = compileRulePredicates(config->rules);
         // countEffectiveNodes uses compiledRules + config + scene set above,
         // so it must run after those are wired in.
-        totalNodes.store(countEffectiveNodes(), std::memory_order_relaxed);
+        const auto count = countEffectiveNodes();
+        totalNodes.store(count, std::memory_order_relaxed);
+        // The dense maps store their values inline. Growing them in the middle
+        // of a slice can move hundreds of thousands of render nodes at once.
+        result.scene.nodes.reserve(count);
+        nodeMap.reserve(count);
         if (contains(rootId)) {
             q.push(rootId);
         } else {
@@ -1031,6 +1058,17 @@ struct TessellationJob::Impl {
     size_t countEffectiveNodes() const {
         if (scene == nullptr || !contains(rootId)) {
             return 0;
+        }
+        // Only a merge can stop the walk early. For the shared tree we already
+        // know the exact occurrence count, and wedge pruning marks every member
+        // of each removed subtree. Avoid reconstructing paths, tags and rules
+        // for every placement a second time just to report progress.
+        if (occurrences && !config->tessellationDefaults.mergeDescendants.value_or(false) &&
+            std::ranges::none_of(config->rules, [](const config::Rule &rule) {
+                return rule.tessellation && rule.tessellation->mergeDescendants.value_or(false);
+            })) {
+            const auto removed = cutOverrides ? std::ranges::count(cutOverrides->pruned, true) : 0;
+            return static_cast<size_t>(occurrences->size()) - static_cast<size_t>(removed);
         }
         size_t n = 0;
         std::queue<ir::expanded::NodeId> qq;
@@ -1215,6 +1253,9 @@ bool TessellationJob::Impl::stepOneNode() {
     if (ir::semantic::isBooleanShape(shape.data)) {
         return tessellateBooleanNode(semNode, lv, shape, rn, rnId, rule, params);
     }
+    // Placement policy is independent of the shared primitive mesh cache.
+    rn.tubeOcclusion = rule.tubeOcclusion && !rn.wireLod &&
+                       std::holds_alternative<ir::semantic::TubeShape>(shape.data);
     return tessellatePrimitiveNode(semNode, lv, shape, rn, rnId, params);
 }
 
@@ -1378,7 +1419,7 @@ bool TessellationJob::Impl::tessellateMergeDescendants(const ir::expanded::Node 
                                   descParams.shading, descParams.smoothAngle})) {
             TessellationOutput tessOut;
             if (descIsBoolean) {
-                tessOut = tessellateBooleanShape(descShape.data, *scene, tess, descParams);
+                tessOut = booleanMesh(descNode, descShape, descParams);
             } else {
                 tessOut = tess.tessellate(descShape.data, descParams);
             }
@@ -1673,15 +1714,13 @@ bool TessellationJob::Impl::tessellateWireNode(const ir::expanded::Node &semNode
         if (!cut) {
             intervals = std::vector<WireInterval>{{-tube->dz, tube->dz}};
         } else {
-            const bool generated = (cutOverrides && cutOverrides->wedgeShapeId &&
-                                    cut->right == *cutOverrides->wedgeShapeId) ||
-                                   (semNode.tags.contains(kWedgeCutTag) &&
-                                    semNode.tags.at(kWedgeCutTag) == "azimuthal_v1");
-            if (generated && scene->shapes.contains(cut->right))
+            if (isWedgeCut(semNode, *cut) && scene->shapes.contains(cut->right)) {
                 if (const auto *sector =
-                        std::get_if<ir::semantic::TubeShape>(&scene->shapes.at(cut->right).data))
+                        std::get_if<ir::semantic::TubeShape>(&scene->shapes.at(cut->right).data)) {
                     intervals =
                         clipWireCenterline(*tube, *sector, glm::inverse(cut->rightTransform));
+                }
+            }
         }
     }
     if (!intervals) {
@@ -1770,7 +1809,7 @@ bool TessellationJob::Impl::tessellateBooleanNode(const ir::expanded::Node &semN
                                  params.shading, params.smoothAngle});
         fullyRemoved = (boolMid == kFullyRemoved);
     } else {
-        auto boolOut = tessellateBooleanShape(shape.data, *scene, tess, params);
+        auto boolOut = booleanMesh(semNode, shape, params);
         result.diags.append(boolOut.diags);
         applyShading(boolOut, params.shading, params.smoothAngle);
         if (!boolOut.vertices.empty()) {
@@ -1876,6 +1915,13 @@ bool TessellationJob::Impl::tessellatePrimitiveNode(const ir::expanded::Node &se
         ma.indices = std::move(tessOut.indices);
         ma.provenance.sourceSystem = "tessellation_pass";
         ma.provenance.sourceName = lv.name;
+        // Only primitive tubes can use a closed proxy. Boolean results (including
+        // wedge crossings), hollow tubes and partial sweeps keep their own mesh.
+        if (const auto *tube = std::get_if<ir::semantic::TubeShape>(&shape.data);
+            tube && tube->rMin == 0. && tube->rMax > 0. &&
+            std::abs(tube->phiDelta - 2. * std::numbers::pi) < 1e-6) {
+            ma.solidTubeRadius = static_cast<float>(tube->rMax);
+        }
         mid = ma.id;
         result.scene.meshAssets[mid] = std::move(ma);
         segMap[{params.maxSegmentsCircle, params.genericTrapTolerance, params.shading,

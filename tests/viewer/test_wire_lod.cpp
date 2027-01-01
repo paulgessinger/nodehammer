@@ -17,6 +17,26 @@ float fade(const WireLodBounds &wire) {
 }
 } // namespace
 
+TEST_CASE("Ordinary instances need no wire data and mixed groups preserve placement indices",
+          "[viewer][wire_lod]") {
+    std::vector<WireLodBounds> wires;
+    const glm::mat4 world = glm::translate(glm::mat4{1}, {0, 0, -100});
+    for (size_t i = 0; i < 128; ++i) {
+        appendWireLod(wires, i, std::nullopt, world);
+    }
+    CHECK(wires.empty());
+    CHECK(buildWireLodIndex(wires).blocks.empty());
+
+    appendWireLod(wires, 128, metadata(), world);
+    appendWireLod(wires, 129, std::nullopt, world);
+    REQUIRE(wires.size() == 130);
+    CHECK(fade(wires.front()) == 0);
+    CHECK(fade(wires.at(127)) == 0);
+    CHECK(fade(wires.at(128)) == 1);
+    CHECK(fade(wires.back()) == 0);
+    CHECK(buildWireLodIndex(wires).blocks.empty());
+}
+
 TEST_CASE("wire LOD measures radial thickness with a smooth visibility band",
           "[viewer][wire_lod]") {
     auto bounds = wireLodBounds(metadata(), glm::translate(glm::mat4{1}, {0, 0, -100}));

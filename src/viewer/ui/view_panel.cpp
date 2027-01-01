@@ -300,8 +300,14 @@ void sceneReadouts(const ViewerUiContext &ctx) {
         if (ImGui::TreeNode("Frame statistics")) {
             const auto fs = ctx.scene_renderer.lastFrameStats();
             readout("Draw calls", std::to_string(fs.draw_calls));
-            readout("Instances", std::to_string(fs.instances));
-            readout("Triangles per frame", std::to_string(fs.triangles));
+            if (fs.indirect_draw_calls) {
+                readout("Indirect draws", std::to_string(fs.indirect_draw_calls));
+                readout("Instances before occlusion", std::to_string(fs.instances));
+                readout("Triangles before occlusion", std::to_string(fs.triangles));
+            } else {
+                readout("Instances", std::to_string(fs.instances));
+                readout("Triangles per frame", std::to_string(fs.triangles));
+            }
             ImGui::TreePop();
         }
     } else {

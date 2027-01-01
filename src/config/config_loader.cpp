@@ -36,6 +36,13 @@ void parseTessellationSpecialSettings(const toml::table &table, Rule::Tessellati
                         context);
     }
     diags.append(ConfigValidator::validateDaughterSettings(tess));
+    if (const auto node = table[keys::kTubeOcclusion]; node) {
+        if (node.is_boolean()) {
+            tess.tubeOcclusion = *node.value<bool>();
+        } else {
+            diags.error(codes::kErrConfigParse, "tube_occlusion must be a boolean", context);
+        }
+    }
     if (const auto node = table["wire_cut"]; node) {
         if (auto value = node.value<std::string>())
             tess.wireCut = *value;

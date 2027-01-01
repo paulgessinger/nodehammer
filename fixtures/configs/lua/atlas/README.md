@@ -49,6 +49,10 @@ is applied.
 
 Phase 1 detailed keeps all 298,304 TRT `Straw` / `StrawM` outer cylinders with
 eight segments each, sharing two base meshes. Straw gas and wires are omitted.
+The detailed straw rule sets `tube_occlusion = true` so Metal and WebGPU
+can skip fully hidden blocks during navigation. It preserves the eight-sided
+meshes. The optional motion LOD is a separate viewer setting. See
+[GPU occlusion for dense tubes](../../../../docs/viewer-embed.md#gpu-occlusion-for-dense-tubes).
 Its restored tracker structures are Pixel half-shells, stave/assembly rings
 and frame cones; SCT cylinders, disk supports and frames; and TRT inner/outer
 supports. The initial subset added 105 structural placements; the expanded

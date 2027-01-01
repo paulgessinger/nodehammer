@@ -558,6 +558,24 @@ rule { match = 'name == "DCH"', geometry = { drift_chamber = {
                 .diags.hasErrors());
 }
 
+TEST_CASE("Lua config: tube occlusion preserves explicit overrides in TOML", "[config][lua]") {
+    for (const auto *prefix : {"defaults", "rule"}) {
+        const auto start = std::string{prefix} + " { tessellation = { tube_occlusion = ";
+        for (bool enabled : {true, false}) {
+            const auto valid = eval(start + (enabled ? "true" : "false") + " } }");
+            REQUIRE_FALSE(valid.diags.hasErrors());
+            const auto rt = ConfigLoader::collectFromString(configToToml(valid.config));
+            REQUIRE_FALSE(rt.diags.hasErrors());
+            const auto &tess = rt.config.rules.empty() ? rt.config.tessellationDefaults
+                                                       : *rt.config.rules.front().tessellation;
+            CHECK(tess.tubeOcclusion == enabled);
+        }
+        CHECK(eval(start + "1 } }").diags.hasErrors());
+    }
+    CHECK(ConfigLoader::collectFromString("[defaults.tessellation]\ntube_occlusion = 1\n")
+              .diags.hasErrors());
+}
+
 TEST_CASE("Lua config: wire cutting and LOD settings", "[config][lua][wire]") {
     for (const auto *prefix : {"defaults", "rule"}) {
         auto valid =

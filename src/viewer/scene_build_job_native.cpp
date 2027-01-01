@@ -51,8 +51,7 @@ SceneBuildJob::SceneBuildJob() : impl_(std::make_unique<Impl>()) {}
 
 SceneBuildJob::~SceneBuildJob() = default;
 
-void SceneBuildJob::start(std::shared_ptr<const ::nodehammer::config::NHConfig> config,
-                          std::shared_ptr<const ::nodehammer::ir::semantic::Scene> scene,
+void SceneBuildJob::start(std::shared_ptr<tessellation::BuildInputs> inputs,
                           std::string config_label, std::string geometry_label,
                           std::optional<::nodehammer::tessellation::WedgeCutParams> wedge_cut) {
     impl_->worker_phase.store(Phase::Preparing, std::memory_order_relaxed);
@@ -61,10 +60,9 @@ void SceneBuildJob::start(std::shared_ptr<const ::nodehammer::config::NHConfig> 
     impl_->cut_total = 0;
     impl_->cut_processed = 0;
     logPreBuild(config_label, geometry_label);
-    impl_->job.start([impl = impl_.get(), config = std::move(config), scene = std::move(scene),
-                      wedge_cut]() mutable {
+    impl_->job.start([impl = impl_.get(), inputs = std::move(inputs), wedge_cut]() mutable {
         tessellation::BuildPipeline pipe;
-        pipe.start(std::move(config), std::move(scene), wedge_cut);
+        pipe.start(std::move(inputs), wedge_cut);
         while (!pipe.advance(kNativeSliceNs)) {
             impl->publishProgress(pipe);
         }

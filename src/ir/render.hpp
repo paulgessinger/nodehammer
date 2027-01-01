@@ -57,6 +57,9 @@ struct MeshAsset {
     Provenance provenance;
     /// Set only on merged sampling-stack meshes; nullopt otherwise. See StackAverage.
     std::optional<StackAverage> stackAverage;
+    /// Positive only for an intact, full-azimuth solid cylinder along local Z.
+    /// A renderer may use its diameter to select a simpler mesh during motion.
+    float solidTubeRadius{};
 };
 
 // ── Material (per-instance binding) ──────────────────────────────────────────
@@ -147,6 +150,7 @@ struct Node {
     std::optional<std::uint64_t> sourceOrdinal;
     /// A merged mesh or a replacement hull represents a whole subtree.
     bool mergedDescendants{};
+    bool tubeOcclusion{}; ///< Placement opts in. The viewer still checks the mesh and workload.
     /// Source placements contributing to a merge, local to this instance.
     /// A replacement hull has no individually recoverable contributors.
     std::vector<std::uint64_t> mergedOrdinals;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <viewer/tube_lod.hpp>
+
 #include <glm/glm.hpp>
 #include <ir/render.hpp>
 
@@ -38,11 +40,7 @@ inline WireLodBounds wireLodBounds(const std::optional<ir::render::WireLod> &met
     if (!(radius > 0 && halfLength > 0 && (pixels > 0 || distance > 0)) || !std::isfinite(radius) ||
         !std::isfinite(halfLength) || !std::isfinite(pixels) || !std::isfinite(distance))
         return {};
-    // Largest singular value of the radial 3x2 basis, also safe for shear and
-    // nonuniform scale. Axial scaling must not inflate the radial size.
-    const glm::vec3 x{world[0]}, y{world[1]};
-    const float a = glm::dot(x, x), b = glm::dot(x, y), c = glm::dot(y, y);
-    const float scale = std::sqrt(0.5f * (a + c + std::sqrt((a - c) * (a - c) + 4 * b * b)));
+    const float scale = radialScale(world);
     WireLodBounds bounds{glm::vec3{world * glm::vec4{0, 0, -halfLength, 1}},
                          glm::vec3{world * glm::vec4{0, 0, halfLength, 1}}, radius * scale, pixels,
                          distance};
@@ -107,6 +105,22 @@ inline WireLodBounds wireHintBounds(WireLodBounds wire) {
     }
     return wire;
 }
+
+// Ordinary instanced meshes need no wire data. If a shared mesh first gets
+// wire metadata partway through a group, backfill its earlier placements so
+// wire bounds, ranks and display masks still use the same instance indices.
+inline void appendWireLod(std::vector<WireLodBounds> &bounds, size_t index,
+                          const std::optional<ir::render::WireLod> &metadata,
+                          const glm::mat4 &world) {
+    if (bounds.empty()) {
+        if (!metadata) {
+            return;
+        }
+        bounds.resize(index);
+    }
+    bounds.push_back(wireHintBounds(wireLodBounds(metadata, world)));
+}
+
 inline float wireHintScale(const WireLodBounds &wire, const glm::mat4 &view, float focalPixels,
                            bool perspective, float nearPlane) {
     if (!wire.hint || !(wire.radius > 0 && focalPixels > 0))

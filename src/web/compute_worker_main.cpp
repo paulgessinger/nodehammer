@@ -162,10 +162,8 @@ void reportFailure(const Error &e, const char *what) {
 // Cached pristine inputs, reused across builds with the same epoch so a wedge
 // re-aim doesn't pay the deserialize/parse cost again.
 struct ComputeCache {
-    bool valid{false};
     std::uint32_t epoch{0};
-    ir::semantic::Scene scene;
-    NHConfig config;
+    std::shared_ptr<BuildInputs> inputs;
 };
 
 ComputeCache &cache() {
@@ -261,30 +259,21 @@ std::uint8_t *nh_compute_build(std::uint32_t epoch, const std::uint8_t *scene_by
         profileDiagnostics(imported.diags);
         profileDiagnostics(loaded.diags);
 #endif
-        c.scene = std::move(imported.scene);
-        c.config = std::move(loaded.config);
+        c.inputs = std::make_shared<BuildInputs>(
+            std::make_shared<const NHConfig>(std::move(loaded.config)),
+            std::make_shared<const ir::semantic::Scene>(std::move(imported.scene)));
         c.epoch = epoch;
-        c.valid = true;
-    } else if (!c.valid || c.epoch != epoch) {
+    } else if (!c.inputs || c.epoch != epoch) {
         nh_compute_emit_error("compute: no cached scene for requested epoch");
         return nullptr;
     }
 
-    // Drive the shared core BuildPipeline. Prep copies the cached scene + config
-    // internally and never mutates the pointee, so the cache stays pristine for
-    // the next wedge re-aim; the wedge is deferred to a WedgeCutJob for progress,
-    // exactly like the native/cooperative backends. The inputs are handed in as
-    // *non-owning* aliasing shared_ptrs over the cache — the pipeline never takes
-    // ownership of the cached scene/config (invariant #5).
-    auto cfg = std::shared_ptr<const NHConfig>(std::shared_ptr<void>{}, &c.config);
-    auto scn = std::shared_ptr<const ir::semantic::Scene>(std::shared_ptr<void>{}, &c.scene);
-
+    // Reuse the uncut selection for subsequent wedge builds in this epoch.
     nh_compute_emit_progress(kPreparing, 0, 0);
     BuildPipeline pipe;
-    pipe.start(cfg, scn,
-               has_wedge != 0 ? std::optional<WedgeCutParams>{WedgeCutParams{
-                                    wedge_start_deg, wedge_end_deg, wedge_margin}}
-                              : std::nullopt);
+    pipe.start(c.inputs, has_wedge != 0 ? std::optional<WedgeCutParams>{WedgeCutParams{
+                                              wedge_start_deg, wedge_end_deg, wedge_margin}}
+                                        : std::nullopt);
     // Throttle progress emits to ~kProgressUpdates per phase: advance() may
     // yield far more often than that on a coarsened worker clock (see
     // kClockCheckStride in tessellation_pass.cpp/wedge_cut.cpp), and a
