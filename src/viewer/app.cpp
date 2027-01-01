@@ -38,6 +38,7 @@
 #include "scene_build_job.hpp"
 #include "scene_render_target.hpp"
 #include "scene_renderer.hpp"
+#include "ui/controls.hpp"
 #include "ui/icon_font.hpp"
 #include "ui/notifications.hpp"
 #include "ui/perf_history.hpp"
@@ -300,15 +301,16 @@ struct App::Impl {
             requestEvents();
         }
     }
-    bool canStartCycling() const {
+    bool eventReadPending() const {
 #ifndef __EMSCRIPTEN__
-        if (event_load.pending()) {
-            return false;
-        }
+        return event_load.pending();
+#else
+        return browser_file_pending || pending_recording;
 #endif
-        return event_session.canCycle() && !browser_file_pending && !pending_recording &&
-               undecided_json.empty() && quality.debug_view == DebugView::Off &&
-               !exporter_.active() && !bench_;
+    }
+    bool canStartCycling() const {
+        return event_session.canCycle() && !eventReadPending() && undecided_json.empty() &&
+               quality.debug_view == DebugView::Off && !exporter_.active() && !bench_;
     }
     void fetchRecord(std::shared_ptr<const BrowserRecording> source, std::size_t ordinal) {
         const auto request =
@@ -465,8 +467,8 @@ struct App::Impl {
     ui::UiState ui_state;
 #ifdef __EMSCRIPTEN__
     WebTouchInput touch;
-    bool first_frame_pending{true};
 #endif
+    bool web_starting{platform::kIsWeb};
     /// Project-tree directory keys the user has expanded, persisted across
     /// sessions through a custom ImGui .ini settings handler (registered in
     /// onInit). The Project panel reads/writes this via ViewerUiContext.
@@ -650,7 +652,7 @@ struct App::Impl {
 
     void updateCameraInput();
     void applyInitialCamera();
-    void render();
+    void render(bool loading_screen = false);
     // Present-cache helpers. ensurePresentCache (re)allocates present_cache_ to
     // the window size + swapchain formats; blitPresentCacheToSwapchain copies it
     // into the current frame's swapchain; presentCachedFrame issues a complete
@@ -659,6 +661,7 @@ struct App::Impl {
     // stale flip-model buffer. Returns false (does nothing) if no valid cache
     // exists yet or the window size changed, so the caller renders normally.
     void ensurePresentCache();
+    void beginPresentPass(bool clear);
     void blitPresentCacheToSwapchain();
     [[nodiscard]] bool presentCachedFrame();
     // Per-pixel byte cost of the resolution-scaling offscreen targets (scene
@@ -817,7 +820,8 @@ void App::Impl::loadImGuiState() {
         }
     }
     last_saved_imgui_state = *bytes;
-    ui_state.dockspace_built = true;
+    // A Basic-only session can save project tree state before the first dock exists.
+    ui_state.dockspace_built = ui::hasViewerDockspace();
 }
 
 std::string App::Impl::currentViewerConfigStateToml() const {
@@ -930,6 +934,7 @@ void App::Impl::savePersistentState(bool force) {
 }
 
 void App::Impl::onInit() {
+    ui_state.mode = ui::initialDesktopMode(cfg);
     platform::webStartupStatus("Preparing graphics");
 #ifdef __EMSCRIPTEN__
     // Choose the profile before restoring settings. Rotating a phone or
@@ -1122,6 +1127,7 @@ void App::Impl::onInit() {
     }
 
     loadImGuiState();
+    ui::applyViewerStyle();
     ui::icon_font::mergeIntoLastFont();
     project_->setLogSink(&notifications);
     build_controller_.session().setLogSink(&notifications);
@@ -1130,7 +1136,7 @@ void App::Impl::onInit() {
     fb_height = static_cast<uint32_t>(sapp_height());
     platform_->attachWindow(window_customization);
 #ifdef __EMSCRIPTEN__
-    platform::webStartupStatus("Preparing lighting");
+    platform::webStartupStatus(archive_fetch_pending ? "Loading project" : "Preparing lighting");
 #endif
     initialized = true;
 
@@ -1992,9 +1998,6 @@ void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport, bool focus) {
         if (row) {
             stopCycling();
             changeGeometry(GeometryAction::Clear, 0);
-            if (!ui_state.compact) {
-                ui_state.show_events = ui_state.focus_events = true;
-            }
             if (focus) {
                 if (const auto box = eventSelectionBounds(events.current)) {
                     camera.frameBounds(box->min, box->max, frameMargin(1.65f));
@@ -2037,9 +2040,6 @@ void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport, bool focus) {
         return;
     }
     if (index != DetectorTree::none) {
-        if (!ui_state.compact) {
-            ui_state.show_geometry = ui_state.focus_geometry = true;
-        }
         changeGeometry(GeometryAction::Reveal, index);
         if (focus) {
             changeGeometry(GeometryAction::Frame, index);
@@ -2065,10 +2065,14 @@ void App::Impl::tapScene(glm::vec2 pixel, bool focus) {
 
 void App::Impl::updateCameraInput() {
     ImGuiIO &io = ImGui::GetIO();
+    // A published event can already be pickable while the detector builds.
+    // Keep clicks on the loading screen out of the scene, including releases
+    // that arrive after the first detector frame.
+    const bool covered = ui_state.chamber.has_value() || web_starting;
 #ifdef __EMSCRIPTEN__
     const auto motion = touch.takeMotion();
     const auto tap = touch.takeTap();
-    if (content().interactive()) {
+    if (!covered && content().interactive()) {
         if (motion.orbit != glm::vec2{}) {
             camera.orbit(motion.orbit.x * 0.005f, motion.orbit.y * 0.005f);
         }
@@ -2081,11 +2085,13 @@ void App::Impl::updateCameraInput() {
             camera.pan(-motion.pan.x * scale, motion.pan.y * scale);
         }
     }
-    if (tap && (content().interactive() || ui_state.sheet_open || ui_state.controls_hidden)) {
+    if (!covered && tap &&
+        (content().interactive() || ui_state.sheet_open || ui_state.controls_hidden)) {
         tapScene(tap->position, tap->double_tap);
     }
 #endif
-    if (!content().interactive()) {
+    if (covered || !content().interactive()) {
+        scene_click_armed = false;
         pending_scroll_x = 0.f;
         pending_scroll_y = 0.f;
         platform_gesture_events.clear();
@@ -2280,7 +2286,7 @@ float App::Impl::sceneTargetBytesPerScenePx(bool xray) const {
     return bytes_per_scene_px;
 }
 
-void App::Impl::render() {
+void App::Impl::render(bool loading_screen) {
     const uint64_t render_submit_start = stm_now();
     scene_submit_ms = 0.0;
 
@@ -2344,6 +2350,18 @@ void App::Impl::render() {
                 std::println(stderr, "viewer: {}", cut_renderer.uploadError());
             }
         }
+    }
+
+    // Keep advancing uploads above, but skip the scene, AO and post-processing
+    // passes while the opaque HTML or ImGui loader covers the viewport.
+    if (loading_screen && !exporting_frame) {
+        beginPresentPass(true);
+        ImGui_ImplSokol_Draw();
+        sg_end_pass();
+        blitPresentCacheToSwapchain();
+        sg_commit();
+        quality = saved_quality;
+        return;
     }
 
     if (geometry_dirty && geometry) {
@@ -2843,14 +2861,7 @@ void App::Impl::render() {
     // after every frame callback) scans out a valid frame instead of a stale
     // flip-model back buffer. present_cache_ mirrors the swapchain's color/depth
     // format + (single-sample) count so the composite / ImGui pipelines match.
-    ensurePresentCache();
-    sg_pass cache_pass{};
-    cache_pass.action.colors[0].load_action = SG_LOADACTION_DONTCARE;
-    cache_pass.action.depth.load_action = SG_LOADACTION_DONTCARE;
-    cache_pass.attachments = present_cache_.passAttachments();
-    cache_pass.label = "present_cache_pass";
-    ImGui_ImplSokol_Flush();
-    sg_begin_pass(&cache_pass);
+    beginPresentPass(false);
     if (frame.use_history) {
         blit_pass_.draw(aa_history_.color_texture_view);
     } else {
@@ -2943,6 +2954,18 @@ void App::Impl::ensurePresentCache() {
     }
 }
 
+void App::Impl::beginPresentPass(bool clear) {
+    ensurePresentCache();
+    sg_pass pass{};
+    pass.action.colors[0].load_action = clear ? SG_LOADACTION_CLEAR : SG_LOADACTION_DONTCARE;
+    pass.action.colors[0].clear_value = {16.f / 255, 17.f / 255, 19.f / 255, 1.f};
+    pass.action.depth.load_action = SG_LOADACTION_DONTCARE;
+    pass.attachments = present_cache_.passAttachments();
+    pass.label = "present_cache_pass";
+    ImGui_ImplSokol_Flush();
+    sg_begin_pass(&pass);
+}
+
 void App::Impl::blitPresentCacheToSwapchain() {
     sg_pass swap_pass{};
     swap_pass.action.colors[0].load_action = SG_LOADACTION_DONTCARE;
@@ -2999,7 +3022,11 @@ std::string App::Impl::browserUrlStateQuery(bool include_view, bool include_came
         appendUrlFloat(query, "orbitSpeed", cfg.auto_orbit_speed_deg, 15.f);
         appendUrlBool(query, "angleCut", cfg.angle_cut, false);
         appendUrlBool(query, "shaderAngleCut", cfg.shader_angle_cut, true);
-        appendUrlBool(query, "booleanCut", cfg.boolean_cut, false);
+        // A bare angleCut=1 now requests caps. Pin the method in shared
+        // links so an open cut stays open, even over a capped publication.
+        if (cfg.angle_cut || cfg.boolean_cut) {
+            appendUrlParam(query, "booleanCut", cfg.boolean_cut ? "1" : "0");
+        }
         appendUrlFloat(query, "cutStart", cfg.angle_cut_start_deg, 0.f);
         appendUrlFloat(query, "cutEnd", cfg.angle_cut_end_deg, 90.f);
         appendUrlBool(query, "pbr", cfg.enable_pbr, true);
@@ -3812,13 +3839,12 @@ void App::Impl::applyProjectManifest() {
         }
         if (!startup_overrides.angle_cut) {
             eff.angle_cut = ov->angle_cut;
+            // A launch-time angleCut already chose a method. If only the
+            // method was pinned, keep it when the archive enables its cut.
+            eff.boolean_cut = startup_overrides.boolean_cut ? cfg.boolean_cut : ov->boolean_cut;
         }
-        if (!startup_overrides.shader_angle_cut) {
-            eff.shader_angle_cut = ov->shader_angle_cut;
-        }
-        if (!startup_overrides.boolean_cut) {
-            eff.boolean_cut = ov->boolean_cut;
-        }
+        eff.shader_angle_cut =
+            startup_overrides.shader_angle_cut ? cfg.shader_angle_cut : ov->shader_angle_cut;
         if (!startup_overrides.angle_cut_start_deg) {
             eff.angle_cut_start_deg = ov->angle_cut_start_deg;
         }
@@ -3874,7 +3900,7 @@ void App::Impl::reportArchiveError(std::string message) {
     archive_fetch_pending = false;
     // Status owns the persistent message. A second sticky toast would obscure
     // progress and errors from the next project even after recovery.
-    if (!ui_state.show_status || displayReady()) {
+    if (ui_state.mode != ui::DesktopMode::Advanced || !ui_state.show_status || displayReady()) {
         notifications.error(message, ui::Notifications::kDefaultDuration);
     }
     build_controller_.setProjectError(std::move(message));
@@ -4061,6 +4087,7 @@ void App::Impl::beginPublish() try {
         (upload_target == 1 && cfg.web_archive_url.empty() && cfg.published_events)) {
         auto site = platform_->publishedSite();
         draft.published = std::move(site.events);
+        draft.locked_copy = viewer_locked_;
         draft.lock = site.lock;
         draft.title = std::move(site.title);
         draft.view_defaults = std::move(site.view_defaults);
@@ -4110,7 +4137,7 @@ void App::Impl::publishPackage() try {
     if (draft.source != ui::PublishSource::Project) {
         nhe = !draft.isJson();
     }
-    web_package.emplace(std::move(bytes), draft.lock, options, nhe, draft.title,
+    web_package.emplace(std::move(bytes), draft.outputLocked(), options, nhe, draft.title,
                         draft.view_defaults);
     platform_->fetchRuntimeForPublish(nhe.has_value(), reuse);
 #else
@@ -4354,10 +4381,11 @@ void App::Impl::renderActiveModal() {
         modal.opened = true;
     }
 
-    const float max_width = std::min(640.f, viewport->Size.x * 0.85f);
+    const float max_width = std::min(640.f, viewport->WorkSize.x * 0.85f);
     const float min_width = std::min(360.f, max_width);
-    ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
-    ImGui::SetNextWindowSizeConstraints({min_width, 0.f}, {max_width, viewport->Size.y * 0.85f});
+    ImGui::SetNextWindowPos(viewport->GetWorkCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
+    ImGui::SetNextWindowSizeConstraints({min_width, 0.f},
+                                        {max_width, viewport->WorkSize.y * 0.85f});
     if (ImGui::BeginPopupModal(popup_id.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped("%s", modal.message.c_str());
         if (!modal.event_files.empty()) {
@@ -4491,8 +4519,18 @@ void App::Impl::onFrame() {
                                   camera_framed && booleanCutStalled(booleanCutStatus());
     // Screenshot exports span several frames and must also bypass idle gates.
     const bool exporting = exporter_.active();
-    const bool keep_loop_awake =
-        exporting || startup_screenshot_pending || present_fallback || pending_change_.has_value();
+    // Events can arrive before the detector. Keep a single loading surface until
+    // the first usable detector frame, then let the capped cut finish interactively.
+    // Wait only for active work so errors and requests for missing files stay reachable.
+    const bool loading_project =
+        web_starting && active_modals.empty() && !pending_change_ &&
+        (archive_fetch_pending ||
+         (cfg.web_archive_url.empty() && cfg.published_events && eventReadPending()) ||
+         (!cfg.web_archive_url.empty() && !scene_uploaded &&
+          (build_controller_.inProgress() || (scene && scene_renderer.uploadError().empty()))));
+    const bool keep_loop_awake = exporting || startup_screenshot_pending || present_fallback ||
+                                 (ui_state.chamber && !jobsRunning()) ||
+                                 pending_change_.has_value() || (web_starting && !loading_project);
 
     // Idle gate, with a dynamic cadence based on whether there's
     // anything that wants visible progress. Two cases:
@@ -4626,10 +4664,6 @@ void App::Impl::onFrame() {
                            cfg.compact_ui.value_or(platform_window_state.prefers_compact_ui);
         if (!ui_state.compact) {
             ui_state.sheet_open = ui_state.controls_hidden = false;
-        } else if (!ui_state.compact_font) {
-            // ImGui's default bitmap font is optimized for the desktop's 13 px.
-            ui_state.compact_font = ImGui::GetIO().Fonts->AddFontDefaultVector();
-            ui::icon_font::mergeIntoLastFont();
         }
     }
 
@@ -4659,12 +4693,17 @@ void App::Impl::onFrame() {
     bool is_archive_mode = false;
     bool archive_dirty = false;
     bool archive_unbound = false;
+    bool download_published_copy = false;
     ProjectManifest archive_manifest;
     if (auto *archive = dynamic_cast<ArchiveProjectFs *>(project_.get())) {
         archive_manifest = archive->manifest();
         is_archive_mode = true;
         archive_dirty = archive->dirty();
         archive_unbound = !archive->isBound();
+        if constexpr (platform::kIsWeb) {
+            download_published_copy =
+                viewer_locked_ && canDownloadPublishedCopy(*archive, archive_fetch_pending);
+        }
     }
     const bool can_create_archive = static_cast<bool>(scene) && !is_archive_mode;
 
@@ -4725,6 +4764,7 @@ void App::Impl::onFrame() {
         .has_scene = content().interactive(),
         .scene_uploaded = displayReady(),
         .build_in_progress = build_controller_.inProgress(),
+        .event_read_pending = eventReadPending(),
         .export_in_progress = exporting,
         .ibl_installed = ibl_baker_.installed(),
         .hdr_supported = hdrSupported(),
@@ -4750,7 +4790,10 @@ void App::Impl::onFrame() {
         .viewer_locked = viewer_locked_,
     };
 
+    using ProjectRequest = ui::UiActions::ProjectRequest;
+    auto project_request = ProjectRequest::None;
     ui::UiActions ui_actions;
+    ui_actions.bindProjectRequests(project_request);
     bindEventAuthoring(ui_actions, archive_manifest);
     ui_actions.geometry_tree = [this]() { return geometryTree(); };
     ui_actions.geometry_action = [this](GeometryAction action, std::size_t index) {
@@ -4772,6 +4815,13 @@ void App::Impl::onFrame() {
         ui_actions.stop_step = [this, step] { event_session.stop(step); };
     }
     ui_actions.demo_events = [this]() { openEvents(requestEvents(), demoEvents()); };
+    if (!archive_manifest.event_source.empty() && !cfg.published_events) {
+        ui_actions.open_default_events = [this]() {
+            if (const auto *archive = dynamic_cast<const ArchiveProjectFs *>(project_.get())) {
+                openProjectEvent(*archive, archive->manifest());
+            }
+        };
+    }
     ui_actions.clear_events = [this]() { clearEvents(); };
     ui_actions.frame_event = [this]() { frameEvent(); };
     ui_actions.play_collision = [this](bool play) {
@@ -4912,7 +4962,6 @@ void App::Impl::onFrame() {
     ui_actions.open_file_picker = [this]() { platform_->openFilePicker(); };
     ui_actions.open_folder_picker = [this]() { platform_->openFolderPicker(); };
     ui_actions.open_archive = [this]() { platform_->openArchivePicker(); };
-    ui_actions.create_archive_from_scene = [this]() { createArchiveFromScene(); };
     ui_actions.save_archive = [this]() {
         auto *archive = dynamic_cast<ArchiveProjectFs *>(project_.get());
         if (archive == nullptr) {
@@ -4955,8 +5004,12 @@ void App::Impl::onFrame() {
     };
     // An empty native bag can publish a recording on its own. Loose detector
     // files or a watched directory need Create archive from scene first.
-    if (!archive_fetch_pending && (is_archive_mode || (!scene && project_->listingIsComplete() &&
-                                                       project_->list().empty()))) {
+    const bool can_publish =
+        !viewer_locked_ && !archive_fetch_pending &&
+        (is_archive_mode || (!scene && project_->listingIsComplete() && project_->list().empty()));
+    // The browser serializes a snapshot into a new ZIP. This grants no project
+    // editing, save-in-place or replacement actions to the published viewer.
+    if (can_publish || download_published_copy) {
         ui_actions.begin_publish = [this]() { beginPublish(); };
     }
 #ifdef __EMSCRIPTEN__
@@ -5013,7 +5066,6 @@ void App::Impl::onFrame() {
             scene_radius = camera.frameBounds(bmin, bmax, frameMargin(1.2f));
         }
     };
-    ui_actions.close_project = [this]() { requestProjectChange(ProjectChange::Close); };
     ui_actions.rescan_project = [this]() {
         if (project_) {
             project_->rescan();
@@ -5034,7 +5086,7 @@ void App::Impl::onFrame() {
         moveProjectKey(from_key, dest_dir_key);
     };
 
-    if (cfg.presentation == PresentationMode::Surface) {
+    if (loading_project || cfg.presentation == PresentationMode::Surface) {
         // Surface mode draws the scene only: no dockspace, panels, menu bar, drop
         // overlay, modals or toasts. The ImGui frame still runs (empty, like
         // bench mode) so render()'s ImGui draw has valid data, and with no
@@ -5042,12 +5094,20 @@ void App::Impl::onFrame() {
         // updateCameraInput unchanged.
     } else {
         ui::renderViewerUi(ui_state, ui_ctx, ui_actions);
+        // No panel can read ui_ctx after this point. Keep the existing save
+        // prompt and publishing coordination when a close is requested.
+        if (project_request == ProjectRequest::Close) {
+            requestProjectChange(ProjectChange::Close);
+        } else if (project_request == ProjectRequest::CreateArchive) {
+            createArchiveFromScene();
+        }
         if (publication) {
             drawPublishDialog(ui_actions);
         } else {
             renderActiveModal();
         }
-        notifications.render(ui_state.compact);
+        notifications.render(ui_state.compact || ui_state.mode == ui::DesktopMode::Kiosk,
+                             ui_state.chamber.has_value());
     }
 
     // Headless screenshot: once the scene is loaded, uploaded, lit and framed,
@@ -5107,13 +5167,11 @@ void App::Impl::onFrame() {
     // flags) before render() reads it; advance the export state machine after.
     exporter_.preRender();
 
-    render();
-#ifdef __EMSCRIPTEN__
-    if (first_frame_pending) {
-        first_frame_pending = false;
+    render(cfg.presentation != PresentationMode::Surface && (loading_project || ui_state.chamber));
+    if (web_starting && !loading_project) {
+        web_starting = false;
         platform::webStartupStatus("");
     }
-#endif
 
     exporter_.postRender();
 

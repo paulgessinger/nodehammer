@@ -1,4 +1,7 @@
 #include "project_panel.hpp"
+
+#include "controls.hpp"
+
 #include <nodehammer/event_io.hpp>
 
 #include <viewer/project_fs.hpp>
@@ -119,32 +122,42 @@ void projectEventSettings(const ProjectManifest &manifest, std::optional<float> 
     ImGui::EndPopup();
 }
 
-} // namespace
-
-void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions &actions) {
-    if (!ImGui::Begin("Project", open)) {
-        ImGui::End();
-        return;
-    }
-
-    if (ctx.project == nullptr) {
-        ImGui::TextDisabled("(no project)");
-        ImGui::End();
-        return;
-    }
-
-    const auto backend_name = ctx.project->name();
-    ImGui::Text("backend: %.*s   status: %s", static_cast<int>(backend_name.size()),
-                backend_name.data(), statusLabel(ctx.project->status()));
-
-    if (actions.set_project_scale && actions.set_default_events && ctx.archive_manifest) {
+void projectFiles(const ViewerUiContext &ctx, const UiActions &actions, bool basic) {
+    const bool editable = !ctx.viewer_locked && !ctx.archive_fetch_pending;
+    if (!basic && editable && actions.set_project_scale && actions.set_default_events &&
+        ctx.archive_manifest) {
         projectEventSettings(*ctx.archive_manifest, ctx.published_world_scale, actions);
     }
     const auto root_nodes = ctx.project->list("");
     if (root_nodes.empty()) {
-        ImGui::TextDisabled("(no files yet)");
-        ImGui::End();
+        if (basic) {
+            ImGui::TextWrapped("Open a .nhproj archive or drop a config and geometry file "
+                               "(.nhb or .nhb.zst) into the viewer.");
+        } else {
+            ImGui::TextDisabled("(no files yet)");
+        }
         return;
+    }
+    if (basic) {
+        if (ctx.has_detector) {
+            if (!ctx.root_config_key.empty()) {
+                heading("Configuration");
+                ImGui::TextWrapped("%s", ctx.root_config_key.c_str());
+            }
+            if (!ctx.root_geometry_key.empty()) {
+                heading("Geometry");
+                ImGui::TextWrapped("%s", ctx.root_geometry_key.c_str());
+            }
+            ImGui::Spacing();
+            if (!ImGui::CollapsingHeader("Project files")) {
+                return;
+            }
+        } else {
+            heading("Files");
+        }
+        ImGui::PushTextWrapPos();
+        ImGui::TextDisabled("Double-click a config or geometry to use it. Right-click for more.");
+        ImGui::PopTextWrapPos();
     }
 
     const auto selected_config_key = normalizedSelectionKey(ctx.root_config_key);
@@ -183,7 +196,7 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
                 // Drop a dragged file here to move it into this folder. Must be
                 // registered against the directory's tree node before any child
                 // items are submitted below.
-                if (actions.move_key && ImGui::BeginDragDropTarget()) {
+                if (editable && actions.move_key && ImGui::BeginDragDropTarget()) {
                     if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload(kFileDragType)) {
                         move.emplace(static_cast<const char *>(pl->Data), node.key);
                     }
@@ -236,13 +249,15 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
 
             // Drag a file onto a directory node to move it into that folder. The
             // payload is the file's full key (null-terminated).
-            if (actions.move_key && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
+            if (editable && actions.move_key &&
+                ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
                 ImGui::SetDragDropPayload(kFileDragType, node.key.c_str(), node.key.size() + 1);
                 ImGui::Text("Move %s", node.name.c_str());
                 ImGui::EndDragDropSource();
             }
 
-            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            if (editable && ImGui::IsItemHovered() &&
+                ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                 if (isConfigKey(node.key)) {
                     if (actions.select_config_key) {
                         actions.select_config_key(node.key);
@@ -262,7 +277,7 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
                     ImGui::MenuItem("Open events")) {
                     actions.open_events(node.key, "nhe", std::nullopt);
                 }
-                if (actions.set_default_events &&
+                if (editable && actions.set_default_events &&
                     (is_default || lowerExtension(node.name) == ".nhe")) {
                     if (ImGui::MenuItem(is_default ? "Remove as default"
                                                    : "Set as default event source")) {
@@ -299,7 +314,7 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
                         ImGui::Separator();
                     }
                 }
-                if (ImGui::MenuItem("Remove…")) {
+                if (ImGui::MenuItem("Remove…", nullptr, false, editable)) {
                     actions.remove_key(node.key);
                 }
                 ImGui::EndPopup();
@@ -318,7 +333,74 @@ void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions 
     if (ImGui::Button("Rescan") && actions.rescan_project) {
         actions.rescan_project();
     }
+}
 
+} // namespace
+
+void renderBasicProject(const ViewerUiContext &ctx, const UiActions &actions) {
+    if (ctx.archive_fetch_pending) {
+        return;
+    }
+    if (ctx.viewer_locked) {
+        heading("Published project");
+        ImGui::TextWrapped("This project is read-only. Use Events to overlay local data. "
+                           "To edit a copy, download the archive and open it in the app.");
+        if (!ctx.root_config_key.empty()) {
+            heading("Configuration");
+            ImGui::TextWrapped("%s", ctx.root_config_key.c_str());
+        }
+        if (!ctx.root_geometry_key.empty()) {
+            heading("Geometry");
+            ImGui::TextWrapped("%s", ctx.root_geometry_key.c_str());
+        }
+        ImGui::Spacing();
+        if (primaryButton("Open your events…", {-1.f, 30.f}) && actions.pick_events) {
+            actions.pick_events("auto", std::nullopt);
+        }
+        if (ctx.is_archive_mode && ImGui::Button("Download archive…", {-1.f, 30.f}) &&
+            actions.save_archive) {
+            actions.save_archive();
+        }
+        return;
+    }
+
+    heading("Project");
+    const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * .5f;
+    const bool split =
+        half >= ImGui::CalcTextSize("Open archive…").x + 2.f * ImGui::GetStyle().FramePadding.x;
+    const ImVec2 size{split ? half : -1.f, 30.f};
+    if (primaryButton("Open archive…", size) && actions.open_archive) {
+        actions.open_archive();
+        return;
+    }
+    ImGui::SetItemTooltip("Open a .nhproj archive as a new project.");
+    if (split) {
+        ImGui::SameLine();
+    }
+    if (ImGui::Button("Open files…", size) && actions.open_file_picker) {
+        actions.open_file_picker();
+        return;
+    }
+    ImGui::SetItemTooltip("Add files to this project. Use Events for a private overlay.");
+    if (ctx.archive_dirty) {
+        ImGui::TextDisabled("Unsaved changes");
+    }
+    if (ctx.project) {
+        projectFiles(ctx, actions, true);
+    }
+}
+
+void renderProjectPanel(bool *open, const ViewerUiContext &ctx, const UiActions &actions) {
+    if (ImGui::Begin("Project", open)) {
+        if (ctx.project) {
+            const auto backend_name = ctx.project->name();
+            ImGui::Text("backend: %.*s   status: %s", static_cast<int>(backend_name.size()),
+                        backend_name.data(), statusLabel(ctx.project->status()));
+            projectFiles(ctx, actions, false);
+        } else {
+            ImGui::TextDisabled("(no project)");
+        }
+    }
     ImGui::End();
 }
 

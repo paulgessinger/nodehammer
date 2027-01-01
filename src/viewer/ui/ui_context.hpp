@@ -1,12 +1,14 @@
 #pragma once
 
 #include "../gpu_pass_timer.hpp"
+#include "cloud_chamber.hpp"
 
 #include <viewer/config.hpp>
 #include <viewer/platform.hpp>
 #include <viewer/png_export.hpp>
 #include <viewer/render_quality.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -14,8 +16,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
-
-struct ImFont;
 
 namespace nodehammer::viewer {
 
@@ -40,21 +40,51 @@ class Notifications;
 struct PerfHistory;
 enum class PublishPath;
 
+// Desktop chrome is independent of both the archive lock and the mobile overlay.
+// Choose it once, before the asynchronous publication fetch, so a late result
+// never closes panels the user has already opened.
+enum class DesktopMode { Kiosk, Basic, Advanced };
+enum class ExploreTab { Project, Events, Detector };
+
+inline DesktopMode initialDesktopMode(const Config &cfg) {
+    const bool published = !cfg.web_archive_url.empty() || cfg.published_events;
+    return (published || cfg.start_in_present) && !cfg.live_events ? DesktopMode::Kiosk
+                                                                   : DesktopMode::Basic;
+}
+
+struct TreeStyle {
+    int height{22};
+    int indent{16};
+    bool guides{true};
+    bool eyes_right{true};
+};
+
 struct UiState {
+    DesktopMode mode{DesktopMode::Basic};
+    ExploreTab tab{ExploreTab::Project};
+    double last_activity{-1.};
+    DesktopMode previous_mode{DesktopMode::Basic};
+    std::optional<CloudChamber> chamber;
+    int droplet_sprite{-1};
     bool show_project{true};
-    bool show_status{true};
+    bool focus_project{};
+    bool show_status{false};
     bool show_view{true};
-    bool show_debug{true};
-    bool show_events{false};
+    bool focus_view{};
+    bool show_debug{false};
+    bool show_events{true};
     bool focus_events{false};
     bool show_geometry{true};
     bool focus_geometry{};
     char geometry_search[128]{};
+    TreeStyle tree_style;
+    bool inspect_event{};
+    bool focus_selection{};
+    bool reset_selection_layout{};
     bool dockspace_built{false};
 
     // Transient controls. Leave the user's desktop panel configuration intact.
     bool compact{};
-    ImFont *compact_font{};
     bool sheet_open{};
     bool controls_hidden{};
 
@@ -64,9 +94,51 @@ struct UiState {
     bool url_sync_continuous{false};
     bool url_sync_camera{true};
     bool url_sync_view{true};
+
+    void setMode(DesktopMode next) {
+        if (mode != DesktopMode::Kiosk) {
+            previous_mode = mode;
+        }
+        last_activity = -1.;
+        if (mode == DesktopMode::Basic && next == DesktopMode::Advanced) {
+            focus_geometry = show_geometry && tab == ExploreTab::Detector;
+            focus_events = show_events && tab == ExploreTab::Events;
+        }
+        mode = next;
+    }
+
+    // Keep controls visible during loading. Once the scene is ready, fade to a
+    // truly empty viewport and stop submitting the invisible hit targets.
+    float presentationAlpha(double now, bool ready, bool active) {
+        if (!ready || last_activity < 0.) {
+            last_activity = now + 1.;
+        } else if (active) {
+            last_activity = now;
+        }
+        return static_cast<float>(std::clamp((last_activity + 3.25 - now) * 4., 0., 1.));
+    }
+
+    void updateExploreTab(bool has_detector) {
+        if (focus_events) {
+            tab = ExploreTab::Events;
+        } else if (focus_geometry && has_detector) {
+            tab = ExploreTab::Detector;
+        } else if (!has_detector && tab == ExploreTab::Detector) {
+            tab = ExploreTab::Project;
+        }
+        focus_events = focus_geometry = false;
+    }
 };
 
 struct UiActions {
+    // Both commands can destroy the project and scene borrowed by every panel.
+    // Record the request in the caller's frame and apply it after rendering.
+    enum class ProjectRequest { None, Close, CreateArchive };
+    void bindProjectRequests(ProjectRequest &request) {
+        close_project = [&request] { request = ProjectRequest::Close; };
+        create_archive_from_scene = [&request] { request = ProjectRequest::CreateArchive; };
+    }
+
     std::function<void()> sync_browser_url;
     std::function<void(const std::string &)> open_url;
     std::function<void()> open_file_picker;
@@ -88,7 +160,7 @@ struct UiActions {
     std::function<DetectorTree *()> geometry_tree;
     std::function<void(GeometryAction, std::size_t)> geometry_action;
     std::function<void(std::uint64_t)> reveal_placement;
-    std::function<void()> demo_events, clear_events, frame_event;
+    std::function<void()> demo_events, open_default_events, clear_events, frame_event;
     std::function<void()> include_event;
     std::function<void(std::string_view)> set_default_events;
     std::function<void(std::optional<float>)> set_project_scale;
@@ -210,6 +282,7 @@ struct ViewerUiContext {
     bool has_scene{false};
     bool scene_uploaded{false};
     bool build_in_progress{false};
+    bool event_read_pending{false};
     /// A high-resolution PNG export is currently rendering / reading back.
     bool export_in_progress{false};
     bool ibl_installed{false};

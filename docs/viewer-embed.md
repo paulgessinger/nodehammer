@@ -38,6 +38,10 @@ Solid colours bypass exposure and tonemapping. The sky continues to light
 the detector. Use `background=sky` to show the sky even when an archive
 sets a solid colour.
 
+`angleCut=1` requests a capped Boolean cut by default. Set
+`angleCut=1&booleanCut=0` for an open shader cut. The standalone
+`booleanCut=1` option also requests a capped cut.
+
 ## Message protocol
 
 All messages are plain objects with a string `type`. The viewer posts to
@@ -50,7 +54,7 @@ controls).
 
 | type | when | payload |
 |---|---|---|
-| `nh:ScenePresented` | **Exactly once**, after the first rendered scene frame. With `booleanCut=1`, the viewer waits for a frame showing the finished, capped cut. If the cut fails to build or upload, the viewer announces the shader preview instead. | `{ type: 'nh:ScenePresented', camera }` — the pose used to draw that frame, including any camera supplied before presentation. |
+| `nh:ScenePresented` | **Exactly once**, after the first rendered scene frame. For a capped cut, the viewer waits for a frame showing the finished cut. If the cut fails to build or upload, the viewer announces the shader preview instead. | `{ type: 'nh:ScenePresented', camera }` — the pose used to draw that frame, including any camera supplied before presentation. |
 | `nh:CameraChanged` | whenever the pose differs from the last one posted, throttled to **10 Hz** (one post per 100 ms at most; the final pose after a gesture is always delivered). Never before `nh:ScenePresented`. | `{ type: 'nh:CameraChanged', camera }` |
 | `nh:CameraResponse` | Immediately in reply to `nh:GetCamera`, after initial readiness. | `{ type: 'nh:CameraResponse', requestId, camera }` |
 

@@ -10,6 +10,9 @@ namespace nodehammer::viewer {
 
 class ArchiveProjectFs;
 
+/// Only a completed remote publication can supply a read-only package copy.
+[[nodiscard]] bool canDownloadPublishedCopy(const ArchiveProjectFs &archive, bool fetch_pending);
+
 /// Include ordinary project files that could hold events, even when inactive.
 [[nodiscard]] std::vector<std::string> archiveEventFiles(const ArchiveProjectFs &archive);
 

@@ -29,9 +29,9 @@ struct ViewerContent {
 struct ViewerConfigState {
     bool show_project{true};
     bool show_geometry{true};
-    bool show_status{true};
+    bool show_status{false};
     bool show_view{true};
-    bool show_debug{true};
+    bool show_debug{false};
     bool show_sync{false};
     bool url_sync_continuous{false};
     bool url_sync_camera{true};

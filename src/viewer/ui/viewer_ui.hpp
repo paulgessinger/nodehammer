@@ -4,6 +4,7 @@
 
 namespace nodehammer::viewer::ui {
 
+bool hasViewerDockspace();
 void renderViewerUi(UiState &state, const ViewerUiContext &ctx, const UiActions &actions);
 void renderCompactUi(UiState &state, const ViewerUiContext &ctx, const UiActions &actions);
 

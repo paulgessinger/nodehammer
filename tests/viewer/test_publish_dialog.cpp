@@ -1,4 +1,6 @@
 #include <event/event_record_internal.hpp>
+#include <viewer/archive_project_fs.hpp>
+#include <viewer/publication.hpp>
 #include <viewer/ui/publish_dialog.hpp>
 #include <viewer/web_package.hpp>
 
@@ -73,6 +75,33 @@ TEST_CASE("Publish chooses a starting event only within its recording", "[viewer
     CHECK(result.listAtPrefix("").size() == std::size(web::kRuntimeFiles) + 2);
 }
 
+TEST_CASE("A locked publication downloads a separate read-only copy", "[viewer][publish]") {
+    using Origin = ArchiveProjectFs::Provenance;
+    const ArchiveProjectFs site(ZipWorkingSet::openFromBytes(project()), Origin::Remote);
+    const ArchiveProjectFs local(ZipWorkingSet::openFromBytes(project()), Origin::Local);
+    CHECK_FALSE(canDownloadPublishedCopy(site, true));
+    CHECK_FALSE(canDownloadPublishedCopy(local, false));
+    REQUIRE(canDownloadPublishedCopy(site, false));
+
+    const auto original = site.serialize();
+    const auto generation = site.generation();
+    ui::PublishDialog draft;
+    draft.locked_copy = true;
+    draft.lock = false; // A URL can lock a site whose manifest defaults to editable.
+    WebPackage package(original, draft.outputLocked(), draft.selection(), std::nullopt);
+    addRuntime(package);
+    auto result = ZipWorkingSet::openFromBytes(package.finish());
+    const auto manifest = readManifest(result);
+    CHECK(manifest.at("lock") == true);
+    CHECK_FALSE(manifest.contains("events"));
+    const auto copy = result.read(manifest.at("archive").get<std::string>());
+    REQUIRE(copy);
+    CHECK(std::ranges::equal(copy->span(), original));
+    CHECK(site.generation() == generation);
+    CHECK_FALSE(site.dirty());
+    CHECK_FALSE(site.isBound());
+}
+
 TEST_CASE("Browser publication preserves its recording outside the project", "[viewer][publish]") {
     const auto data = detail::encodeEventExample(EventBuilder("run/3").finish());
     ui::PublishDialog draft;
@@ -86,6 +115,7 @@ TEST_CASE("Browser publication preserves its recording outside the project", "[v
     package.add("", data);
     auto result = ZipWorkingSet::openFromBytes(package.finish());
     const auto manifest = readManifest(result);
+    CHECK(manifest.at("lock") == true);
     const auto &events = manifest.at("events");
     CHECK(events.at("initialEvent") == "run/3");
     CHECK(events.at("worldScale") == 0.1);

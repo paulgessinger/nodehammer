@@ -14,6 +14,7 @@
 #include <web/runtime_locator.hpp>
 
 #include <emscripten/emscripten.h>
+#include <imgui.h>
 #include <nlohmann/json.hpp>
 #include <sokol_app.h>
 
@@ -575,6 +576,15 @@ EM_JS(int, nh_viewer_prefers_compact, (), {
     return Module['compactDevice'] && Module['compactDevice'].matches ? 1 : 0;
 });
 
+EM_JS(void, nh_viewer_safe_area, (float *out), {
+    var insets = Module['safeAreaInsets'];
+    if (insets && insets.length === 4) HEAPF32.set(insets, out >>> 2);
+});
+
+EM_JS(int, nh_viewer_reduced_motion, (), {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0;
+});
+
 EM_JS(void, nh_viewer_startup_status, (const char *message), {
     if (Module['onViewerStatus']) { Module['onViewerStatus'](UTF8ToString(message)); }
 });
@@ -770,6 +780,14 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
     impl_->window_request = request;
     impl_->window_state.drag_hover.supported = request.track_drag_hover;
     impl_->window_state.supports_pinch_gesture = request.track_platform_gestures;
+    impl_->window_state.prefers_reduced_motion = nh_viewer_reduced_motion() != 0;
+    // Reserve space for UI only. The framebuffer and touch positions stay in
+    // the full canvas coordinate system, including during device rotation.
+    ImGui::GetPlatformIO().Platform_GetWindowWorkAreaInsets = [](ImGuiViewport *) {
+        float edges[4]{};
+        nh_viewer_safe_area(edges);
+        return ImVec4{edges[0], edges[1], edges[2], edges[3]};
+    };
     nh_viewer_install_event_files();
     nh_viewer_install_window_observers(reinterpret_cast<std::uintptr_t>(impl_.get()));
 #if defined(SOKOL_WGPU)

@@ -54,6 +54,7 @@ case "$cmd" in
     conan export recipes/imgui --version=1.93.1
     conan export recipes/implot --version=1.1.0
     conan export recipes/fontawesome --version=7.3.1
+    conan export recipes/inter --version=4.1
     conan export recipes/nfd --version=1.4.1
     conan export recipes/sokol-shdc --version=2026.11.24
     python3 ci/conan-cache.py . --build=missing "${conan_args[@]}" "$@"
