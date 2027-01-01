@@ -201,6 +201,21 @@ if(NODEHAMMER_WITH_VIEWER AND NOT EMSCRIPTEN)
         PASS_REGULAR_EXPRESSION "nodehammer \\[OPTIONS\\]")
 endif()
 
+if(TARGET nodehammer_app AND Python3_Interpreter_FOUND)
+    add_test(NAME macos_app_bundle
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/viewer/check_macos_bundle.py"
+                "$<TARGET_BUNDLE_DIR:nodehammer_app>" "${PROJECT_VERSION}"
+                --sparkle-version "${NH_SPARKLE_VERSION}")
+    add_test(NAME macos_sparkle_signing
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/viewer/check_sparkle_signing.py"
+                "${nh_sparkle_SOURCE_DIR}")
+    if(Python3_VERSION VERSION_GREATER_EQUAL 3.11)
+        add_test(NAME macos_app_candidate_inputs
+            COMMAND Python3::Interpreter -m unittest discover
+                    -s "${CMAKE_CURRENT_SOURCE_DIR}/viewer" -p "test_macos_*.py")
+    endif()
+endif()
+
 # ── The viewer command, over the built executable ─────────────────────────────
 #
 # The only place its fifteen converted `std::exit` sites can be reached. The

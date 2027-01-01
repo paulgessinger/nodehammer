@@ -27,8 +27,9 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR
 endif()
 
 # A vendored source snapshot has no .git. Do not search the parent repository.
+# Match the wheel configurations so macos-build-N tags cannot change the version.
 execute_process(
-    COMMAND git --git-dir=.git describe --tags --long --always
+    COMMAND git --git-dir=.git describe --tags --long --always --match "v[0-9]*"
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     OUTPUT_VARIABLE _git_describe
     OUTPUT_STRIP_TRAILING_WHITESPACE

@@ -35,6 +35,52 @@ build:
 build-nodehammer:
     {{build_nodehammer_cmd}}
 
+# Build an ad hoc signed development app. Run `just deps` first.
+[macos]
+app:
+    {{configure_native_incremental_cmd}} -DNODEHAMMER_BUILD_APP=ON
+    cmake --build --preset conan-relwithdebinfo --target nodehammer_app
+    cmake --install build/RelWithDebInfo --component Desktop --prefix "{{justfile_directory()}}/build/app"
+    codesign --verify --deep --strict build/app/Nodehammer.app
+
+# Run once, after saving the dedicated signing key in 1Password.
+[macos]
+sparkle-public-key:
+    op read --cache=false 'op://Private/Nodehammer Sparkle/password' | xcrun swift scripts/sparkle_public_key.swift packaging/macos/sparkle-ed25519.pub
+
+# Build the same transferable Release app as CI. Activate emsdk first.
+[macos]
+app-candidate: wasm-release
+    ci/build.sh test wasm
+    ci/build.sh conan-install native -o viewer=True -s:h build_type=Release
+    ci/build.sh configure native --fresh -DNODEHAMMER_WITH_VIEWER=ON -DNODEHAMMER_BUILD_APP=ON
+    ci/build.sh build native
+    ci/build.sh test native -j14
+    python3 scripts/package_macos_app.py
+
+# Prepare a local stapled DMG without writing to GitHub.
+[macos]
+[positional-arguments]
+notarize-app *args:
+    python3 scripts/publish_macos.py notarize "$@"
+
+# Finish a stable project draft or publish a numbered build from main.
+[macos]
+[positional-arguments]
+publish-macos *args:
+    python3 scripts/publish_macos.py publish "$@"
+
+# Remove only the named Mac build from an unpublished stable project draft.
+[macos]
+[positional-arguments]
+discard-macos-staging *args:
+    python3 scripts/publish_macos.py discard "$@"
+
+# Re-advertise a verified release after an interrupted feed push.
+[macos]
+recover-macos tag:
+    python3 scripts/publish_macos.py recover {{quote(tag)}}
+
 test:
     ctest --preset conan-relwithdebinfo --output-on-failure -j14
 

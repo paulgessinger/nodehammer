@@ -110,8 +110,9 @@ detector" to "just the Pixel barrel" without touching code.
   HDR environments from files, bloom and additional material properties.
 - **[Project editing](docs/viewer-project-strategy.md)** includes planned
   editor windows, per-file saves and switching between named projects.
-- **[Single-instance viewing](docs/viewer-single-instance.md)** and a macOS
-  `.app` bundle are still at the design stage.
+- The [desktop release plan](docs/desktop-app.md) covers CI builds, local
+  notarization and Sparkle updates for the macOS app.
+  [Single-instance viewing](docs/viewer-single-instance.md) is a separate proposal.
 
 ## Project model: the archive is the project
 
@@ -284,6 +285,21 @@ just build
 just test
 ```
 
+On macOS with Xcode 26 or newer, run `just app` after `just deps` to build
+[the desktop viewer](docs/desktop-app.md). Open `build/app/Nodehammer.app`
+in Finder or run `open build/app/Nodehammer.app`. This development build
+is signed ad hoc and has no automatic updates.
+
+For an Apple silicon app with the web runtime included, activate Emscripten
+and run [`just app-candidate`](docs/desktop-app.md#2-build-a-movable-app-locally-and-in-ci).
+The ZIP and its build manifest go to `build/app-candidate/`. CI packages
+the same files as `macos-app-candidate-arm64-<attempt>`. Both builds include
+[Sparkle](docs/desktop-app.md#3-add-sparkle-to-the-app) with checks disabled.
+The [maintainer workflow](docs/desktop-app.md#maintainer-commands) enables
+updates, signs with Developer ID and notarizes the disk image locally.
+Stable GitHub releases wait in draft until `just publish-macos vX.Y.Z`
+verifies the CI assets and attaches the signed Mac build.
+
 To build the native executable with a co-shipped WASM runtime for `viewer serve`
 and `project publish`, activate Emscripten and build the bundle:
 
@@ -325,6 +341,7 @@ Key CMake options:
 | Option | Purpose | Status |
 |---|---|---|
 | `NODEHAMMER_WITH_VIEWER` | Build the sokol/Dear ImGui interactive viewer | ✅ |
+| `NODEHAMMER_BUILD_APP` | Build Nodehammer.app with the viewer and native dialogs (macOS, default OFF) | [Desktop app](docs/desktop-app.md) |
 | `NODEHAMMER_WITH_TGEO` | ROOT/TGeo importer | ✅ |
 | `NODEHAMMER_WITH_DD4HEP` | DD4hep importer | ✅ |
 | `NODEHAMMER_WITH_GEANT4` | GDML/Geant4 importer | ✅ GDML via Geant4 (requires GDML support) |

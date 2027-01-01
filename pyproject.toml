@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core>=1.0,<2", "nanobind>=2.5", "setuptools_scm>=8"]
+requires = ["scikit-build-core>=1.0,<2", "nanobind>=2.5", "setuptools_scm>=9.2"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -44,11 +44,11 @@ Homepage = "https://github.com/paulgessinger/nodehammer"
 
 # The environment the bindings are built against and tested in, named once so
 # `just python-deps` and CI's own venv cannot drift apart -- they now install
-# this group rather than each repeating the list. nanobind's floor matches
-# build-system.requires above: the same nanobind compiles the extension either
-# way. Not project dependencies; the wheel needs none of this at runtime.
+# this group rather than each repeating the list. Keep the nanobind and
+# setuptools_scm floors in sync with build-system.requires. The release
+# version tests invoke setuptools_scm directly outside the build environment.
 [dependency-groups]
-dev = ["nanobind>=2.5", "pytest", "tomli-w"]
+dev = ["nanobind>=2.5", "pytest", "setuptools_scm>=9.2", "tomli-w"]
 
 # ── scikit-build-core ────────────────────────────────────────────────────────
 [tool.scikit-build]
@@ -133,6 +133,8 @@ provider = { path = "packaging/plugins", module = "nh_web_pin:Provider" }
 # commit that is not exactly on one. This keeps the base at the tag actually
 # found: "0.1.3.post1.dev398+g920e6c5". On a tag both schemes give plain "0.1.3".
 version_scheme = "no-guess-dev"
+# Ignore macos-build-N, as in cmake/Version.cmake and packaging/web/pyproject.toml.
+scm.git.describe_command = "git describe --dirty --tags --long --abbrev=40 --match 'v[0-9]*'"
 
 [tool.scikit-build.sdist]
 exclude = [

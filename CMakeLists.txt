@@ -98,6 +98,7 @@ option(NODEHAMMER_WITH_TGEO     "Enable TGeo/ROOT importer"                     
 option(NODEHAMMER_WITH_DD4HEP   "Enable DD4hep importer"                               OFF)
 option(NODEHAMMER_WITH_GEANT4   "Enable GDML/Geant4 importer"                          OFF)
 option(NODEHAMMER_WITH_VIEWER   "Build the sokol/Dear ImGui interactive viewer"        OFF)
+option(NODEHAMMER_BUILD_APP     "Build the Nodehammer macOS application bundle"       OFF)
 option(NODEHAMMER_VIEWER_NATIVE_DIALOG "Use the native file dialog (NFD); OFF compiles a no-op picker and drops the GTK/DBus dependency" ON)
 option(NODEHAMMER_ENABLE_ASAN   "Enable AddressSanitizer"                              OFF)
 option(NODEHAMMER_WERROR        "Treat project warnings as errors"                     OFF)
@@ -107,6 +108,13 @@ option(NODEHAMMER_SHADER_STRICT "Validate cross-compiled HLSL/WGSL shaders at bu
 option(NODEHAMMER_PIC_CHECK     "Link a probe shared module against the static library to prove every object is position-independent (consumed in cmake/PicProbe.cmake)" OFF)
 option(NODEHAMMER_BUILD_SHARED  "Also build and install the shared library + public headers + CMake package config" OFF)
 option(NODEHAMMER_BUILD_PYTHON  "Build the nanobind Python extension module (the wheel payload)" OFF)
+
+if(NODEHAMMER_BUILD_APP AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NODEHAMMER_WITH_VIEWER))
+    message(FATAL_ERROR "NODEHAMMER_BUILD_APP requires macOS and NODEHAMMER_WITH_VIEWER=ON")
+endif()
+if(NODEHAMMER_BUILD_APP AND NOT NODEHAMMER_VIEWER_NATIVE_DIALOG)
+    message(FATAL_ERROR "Nodehammer.app requires NODEHAMMER_VIEWER_NATIVE_DIALOG=ON for opening and saving files")
+endif()
 
 # DD4hep's importer *is* a TGeo importer with extra passes: it calls
 # `traverseTGeoManager`, and the importer registry registers `TGeoImporter`
@@ -901,6 +909,9 @@ if(NODEHAMMER_WITH_VIEWER)
         nh_add_sokol_lib(sokol_native ${_nh_backend})
         nh_add_viewer_lib(nodehammer_viewer sokol_native ${_nh_backend})
         nh_add_viewer_exe(nodehammer nodehammer_viewer)
+        if(NODEHAMMER_BUILD_APP)
+            include(cmake/MacApp.cmake)
+        endif()
 
         # Standalone dev tool: just Dear ImGui's demo window in a bare sokol
         # window. Links sokol_native + ImGui::ImGui directly — no

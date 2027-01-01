@@ -8,9 +8,14 @@ on Windows and runtime checks on Linux and in browsers are listed
 
 ## Export a screenshot
 
-Choose **File > Export PNG** in the viewer. For a one-shot capture with the
-native CLI, run the following from the repository root with a working GPU
-context. The viewer quits after exporting.
+In Explore, click the camera button or choose **Save and share > Export PNG**.
+In Workspace, choose **File > Export PNG**. The desktop app asks where to save
+the screenshot before rendering. Cancelling the save dialog skips the export.
+A viewer launched from the command line saves to the working directory, and
+the web viewer starts a browser download.
+
+For a one-shot capture with the native CLI, run the following from the
+repository root with a working GPU context. The viewer quits after exporting.
 
 ```sh
 nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd.toml shot \
@@ -31,7 +36,7 @@ SSAA pipeline — render big, average down:
 3. **Read back** the LDR target GPU→CPU.
 4. **Downscale** by the supersample factor (exact integer box filter) and
    **encode** PNG (vendored `stb_image_write`).
-5. **Deliver** the PNG to the chosen CLI path, the native viewer's working
+5. **Deliver** the PNG to the selected file, the CLI viewer's working
    directory or a browser download.
 
 Only two things are platform/backend specific: **GPU readback** (per graphics
@@ -167,7 +172,6 @@ sokol exposes the native handles needed for each:
 - Transparent-background export (alpha PNG) vs. the current opaque clear + IBL
   dome.
 - 16-bit / EXR HDR output (current export is 8-bit PNG matching the screen).
-- A native "Save As…" dialog (currently writes a timestamped file to the cwd).
 - Letterbox the live window during an export when the output aspect differs from
   the window (currently the in-progress preview can look stretched for a few
   frames; the exported file is always correct).

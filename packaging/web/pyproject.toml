@@ -17,7 +17,7 @@
 # docs/cli-and-web-viewer-plan.md Part 3.
 
 [build-system]
-requires = ["setuptools>=77", "setuptools_scm>=8"]
+requires = ["setuptools>=77", "setuptools_scm>=9.2"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -61,3 +61,4 @@ nodehammer_web = ["runtime/*"]
 [tool.setuptools_scm]
 root = "../.."
 version_scheme = "no-guess-dev"
+scm.git.describe_command = "git describe --dirty --tags --long --abbrev=40 --match 'v[0-9]*'"

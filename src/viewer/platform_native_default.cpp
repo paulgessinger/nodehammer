@@ -20,6 +20,8 @@ struct Platform::Impl {
     std::vector<PlatformGestureEvent> gesture_events;
 };
 
+std::filesystem::path bundledWebRuntime() { return {}; }
+
 Platform::Platform(App &app) : impl_(std::make_unique<Impl>(app)) {}
 Platform::~Platform() = default;
 
@@ -88,6 +90,10 @@ void Platform::openEventPicker() { impl_->pickers.openEventPicker(); }
 void Platform::openFolderPicker() { impl_->pickers.openFolderPicker(); }
 void Platform::openArchivePicker() { impl_->pickers.openArchivePicker(); }
 void Platform::saveArchivePicker() { impl_->pickers.saveArchivePicker(); }
+void Platform::pickPngPath(std::string filename,
+                           std::function<void(std::string, std::string)> callback) {
+    impl_->pickers.pickPngPath(std::move(filename), std::move(callback));
+}
 void Platform::pickPublishPath(bool folder, std::function<void(std::filesystem::path)> callback) {
     impl_->pickers.pickPublishPath(folder, std::move(callback));
 }

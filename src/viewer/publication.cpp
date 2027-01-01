@@ -5,7 +5,6 @@
 #include "event_file.hpp"
 
 #ifndef __EMSCRIPTEN__
-#include "web/runtime_locator.hpp"
 #include "web/stage.hpp"
 
 #include <random>
@@ -30,12 +29,12 @@ std::vector<std::string> archiveEventFiles(const ArchiveProjectFs &archive) {
 #ifndef __EMSCRIPTEN__
 void publishNative(std::span<const std::byte> archive, const std::filesystem::path &target,
                    const std::filesystem::path &recording, const web::PublicationEvents &events,
-                   bool lock, const std::filesystem::path &runtime) {
+                   bool lock, const web::LadderInputs &runtime) {
     namespace fs = std::filesystem;
     if ((archive.empty() && recording.empty()) || target.empty()) {
         throw std::runtime_error("Choose a project or recording and an output folder.");
     }
-    const auto candidates = web::walkLadder({.explicitDir = runtime});
+    const auto candidates = web::walkLadder(runtime);
     if (candidates.empty() || !candidates.back().rejection.empty()) {
         const auto reason =
             candidates.empty() ? std::string{"Runtime unavailable"} : candidates.back().rejection;

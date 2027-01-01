@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace nodehammer::ir::render {
 struct Scene;
@@ -87,6 +88,14 @@ class App {
                           std::string_view key, std::optional<std::size_t> ordinal, bool indexed,
                           bool published, bool worker_decoded);
 #ifndef __EMSCRIPTEN__
+    /// OS file-open requests arrive on the main thread, even before the window exists.
+    void queueOpenFiles(std::vector<std::filesystem::path> files);
+    void openFilePicker();
+
+    /// Open one batch. If it includes an archive, add its companion files
+    /// only after the replacement succeeds. May reorder the paths.
+    void addProjectPaths(std::span<std::filesystem::path> paths);
+
     /// Start the CLI event read during project setup. run() validates it before opening a window.
     void startEventFile(std::optional<double> energy_scale);
     void onEventPath(const std::filesystem::path &path);
@@ -113,11 +122,7 @@ class App {
     /// pointer would bypass the wrapper.
     [[nodiscard]] ProjectFs *project() const noexcept;
 
-    /// Add files to the current project through the App. The ProjectFs decides
-    /// whether to accept, reject, or require confirmation; App owns the UI.
-    /// A dropped/picked `.nhproj` is recognised and opened as a whole project
-    /// (see `openArchiveFromBytes`) rather than added as a file.
-    void addProjectPath(const std::filesystem::path &path);
+    /// The ProjectFs decides whether to accept, reject, or require confirmation.
     void addProjectBytes(const std::string &filename, std::span<const std::byte> bytes);
 
     /// Hold the path or browser File until the user decides. Only the explicit

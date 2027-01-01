@@ -48,6 +48,12 @@ std::unique_ptr<ProjectFs> makeEmptyBag();
 #ifndef __EMSCRIPTEN__
 /// App-owned location reserved for a native interactive loose-file project.
 std::filesystem::path nativeRecoverySlot();
+
+/// The runtime shipped inside a desktop app, when the platform bundles one.
+std::filesystem::path bundledWebRuntime();
+
+/// Open a single batch from the system, native file picker or a window drop.
+void openNativeFiles(App &app, std::span<std::filesystem::path> files);
 #endif
 
 struct WindowCustomizationRequest {
@@ -238,6 +244,11 @@ class Platform {
     /// `downloadArchive`.
     void saveArchivePicker();
 #ifndef __EMSCRIPTEN__
+    /// Ask for the PNG destination before starting an interactive desktop
+    /// export. The callback receives a UTF-8 path or a picker error. Cancel
+    /// leaves the exporter idle and does not invoke the callback.
+    void pickPngPath(std::string filename, std::function<void(std::string, std::string)> callback);
+
     /// The publication window owns the selection. Picking a recording here
     /// must never replace the displayed event or add a file to the project.
     void pickPublishPath(bool folder, std::function<void(std::filesystem::path)> callback);

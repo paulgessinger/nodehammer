@@ -1,6 +1,7 @@
 #pragma once
 
 #include <web/publication.hpp>
+#include <web/runtime_locator.hpp>
 
 #include <filesystem>
 #include <string>
@@ -20,7 +21,7 @@ class ArchiveProjectFs;
 /// Publish the working copy without changing the open document or its save path.
 void publishNative(std::span<const std::byte> archive, const std::filesystem::path &target,
                    const std::filesystem::path &recording, const web::PublicationEvents &events,
-                   bool lock, const std::filesystem::path &runtime = {});
+                   bool lock, const web::LadderInputs &runtime = {});
 #endif
 
 } // namespace nodehammer::viewer

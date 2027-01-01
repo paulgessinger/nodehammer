@@ -35,17 +35,20 @@ std::filesystem::path persistentTextPath(const std::string &key) {
     return std::filesystem::path{sago::getConfigHome()} / "nodehammer" / key;
 }
 
-void addPickedFiles(App &app, std::span<std::filesystem::path> files) {
-    if (!orderProjectDrop(files)) {
-        app.onEventPickerError("Open one project archive at a time.");
-        return;
-    }
-    for (const auto &file : files) {
-        app.addProjectPath(file);
-    }
-}
-
 } // namespace
+
+void openNativeFiles(App &app, std::span<std::filesystem::path> files) {
+    // Folder drops replace the project and take priority over sibling files.
+    for (const auto &path : files) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(path, ec)) {
+            app.setProject(std::make_unique<WatchedFilesystemProjectFs>(
+                std::make_unique<FilesystemProjectFs>(path)));
+            return;
+        }
+    }
+    app.addProjectPaths(files);
+}
 
 std::unique_ptr<ProjectFs> makeEmptyBag() { return std::make_unique<NativeBagProjectFs>(); }
 
@@ -67,10 +70,37 @@ void NativePickerState::openFolderPicker() { pending_folder_picker_ = true; }
 void NativePickerState::openArchivePicker() { pending_archive_picker_ = true; }
 void NativePickerState::saveArchivePicker() { pending_save_archive_picker_ = true; }
 
+void NativePickerState::pickPngPath(std::string filename,
+                                    std::function<void(std::string, std::string)> callback) {
+#ifdef NH_VIEWER_NATIVE_DIALOG
+    pending_path_picker_ = [filename = std::move(filename), callback = std::move(callback)] {
+        NFD::Guard nfd;
+        NFD::UniquePathU8 picked;
+        const nfdu8filteritem_t filter{"PNG image", "png"};
+        const auto result = NFD::SaveDialog(picked, &filter, 1, nullptr, filename.c_str());
+        if (result == NFD_ERROR) {
+            const auto *error = NFD::GetError();
+            callback({}, error ? error : "Cannot open the PNG save dialog");
+        } else if (result == NFD_OKAY) {
+            // Some dialogs allow a different extension despite the filter.
+            // Only write the exact path the user confirmed for replacement.
+            if (!eventFileExtension(picked.get(), ".png")) {
+                callback({}, "Choose a filename ending in .png");
+                return;
+            }
+            callback(picked.get(), {});
+        }
+    };
+#else
+    (void)filename;
+    callback({}, "This build has no native save dialog.");
+#endif
+}
+
 void NativePickerState::pickPublishPath(bool folder,
                                         std::function<void(std::filesystem::path)> callback) {
 #ifdef NH_VIEWER_NATIVE_DIALOG
-    pending_publish_picker_ = [folder, callback = std::move(callback)] {
+    pending_path_picker_ = [folder, callback = std::move(callback)] {
         NFD::Guard nfd;
         NFD::UniquePathU8 picked;
         const nfdu8filteritem_t filter{"Event recordings", "nhe,json"};
@@ -87,7 +117,7 @@ void NativePickerState::pickPublishPath(bool folder,
 }
 
 void NativePickerState::drainPickers(App &app) {
-    if (auto pick = std::exchange(pending_publish_picker_, {})) {
+    if (auto pick = std::exchange(pending_path_picker_, {})) {
         pick();
     }
     if (pending_file_picker_) {
@@ -134,7 +164,7 @@ void NativePickerState::runFilePickerModal(App &app) {
             files.emplace_back(path.get());
         }
     }
-    addPickedFiles(app, files);
+    openNativeFiles(app, files);
 }
 
 void NativePickerState::runEventPickerModal(App &app) {
@@ -238,22 +268,11 @@ void dispatchNativeDroppedFiles(App &app) {
     if (app.project() == nullptr) {
         return;
     }
-    // First-directory-wins: a folder drop replaces the project with a
-    // fresh FilesystemProjectFs and ignores any sibling files in the
-    // same gesture. Mixing folder + file drops is ambiguous (overlay /
-    // union semantics) and a Stage 4+ concern.
     std::vector<std::filesystem::path> files;
     for (int i = 0; i < n; ++i) {
-        std::filesystem::path p{sapp_get_dropped_file_path(i)};
-        std::error_code ec;
-        if (std::filesystem::is_directory(p, ec)) {
-            app.setProject(std::make_unique<WatchedFilesystemProjectFs>(
-                std::make_unique<FilesystemProjectFs>(std::move(p))));
-            return;
-        }
-        files.push_back(std::move(p));
+        files.emplace_back(sapp_get_dropped_file_path(i));
     }
-    addPickedFiles(app, files);
+    openNativeFiles(app, files);
 }
 
 std::optional<std::string> loadNativePersistentText(const std::string &key) {
