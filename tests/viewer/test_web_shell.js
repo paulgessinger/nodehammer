@@ -387,10 +387,14 @@ test('project startup keeps a single title, clears byte counts, and stays hidden
 
 test('drops on the startup and error overlay cannot navigate away or replace the project', async () => {
     const handlers = {};
-    const { page, elements } = await shell('', { archive: 'atlas.nhproj', setup({document}) {
-        document.getElementById('status').addEventListener = (name, fn) => { handlers[name] = fn; };
-    } });
-    page.Module.onViewerStatus('Building scene');
+    let finishProbe;
+    const { page, elements } = await shell('', {
+        archive: 'atlas.nhproj',
+        gpu: { requestAdapter: () => new Promise(resolve => { finishProbe = resolve; }) },
+        setup({document}) {
+            document.getElementById('status').addEventListener = (name, fn) => { handlers[name] = fn; };
+        },
+    });
     function tryDrop() {
         assert.equal(elements.status.hidden, false);
         for (const type of ['dragover', 'drop']) {
@@ -401,6 +405,11 @@ test('drops on the startup and error overlay cannot navigate away or replace the
             assert.equal(dataTransfer.dropEffect, 'none');
         }
     }
+    tryDrop();
+    assert.equal(elements.stage.textContent, 'Checking graphics support…');
+    finishProbe(null);
+    await new Promise(resolve => setImmediate(resolve));
+    page.Module.onViewerStatus('Building scene');
     tryDrop();
     assert.equal(elements.stage.textContent, 'Building scene…');
     page.Module.onAbort('out of memory');
