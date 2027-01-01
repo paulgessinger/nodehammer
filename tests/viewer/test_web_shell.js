@@ -385,6 +385,29 @@ test('project startup keeps a single title, clears byte counts, and stays hidden
     assert.equal(elements.detail.textContent, '');
 });
 
+test('drops on the startup and error overlay cannot navigate away or replace the project', async () => {
+    const handlers = {};
+    const { page, elements } = await shell('', { archive: 'atlas.nhproj', setup({document}) {
+        document.getElementById('status').addEventListener = (name, fn) => { handlers[name] = fn; };
+    } });
+    page.Module.onViewerStatus('Building scene');
+    function tryDrop() {
+        assert.equal(elements.status.hidden, false);
+        for (const type of ['dragover', 'drop']) {
+            const dataTransfer = { files: [{ name: 'events.nhe' }], dropEffect: 'copy' };
+            let cancelled = false;
+            handlers[type]({ dataTransfer, preventDefault() { cancelled = true; } });
+            assert.ok(cancelled);
+            assert.equal(dataTransfer.dropEffect, 'none');
+        }
+    }
+    tryDrop();
+    assert.equal(elements.stage.textContent, 'Building scene…');
+    page.Module.onAbort('out of memory');
+    tryDrop();
+    assert.match(elements.stage.textContent, /out of memory/);
+});
+
 test('script, Wasm and graphics failures stay readable after late callbacks', async () => {
     const invalid = await shell('?archive=http://[');
     assert.match(invalid.elements.stage.textContent, /Invalid project archive URL/);

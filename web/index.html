@@ -547,6 +547,14 @@
             const bar = document.getElementById('progress');
             const retry = document.getElementById('retry');
             const output = document.getElementById('log');
+            // The loading and error overlay covers the canvas's drop target.
+            // Reject drops here so the browser can't navigate away mid-build.
+            function rejectDrop(event) {
+                event.preventDefault();
+                if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+            }
+            panel.addEventListener('dragover', rejectDrop);
+            panel.addEventListener('drop', rejectDrop);
             const started = Date.now();
             const elapsed = () => ((Date.now() - started) / 1000).toFixed(1) + 's';
             const lines = [];

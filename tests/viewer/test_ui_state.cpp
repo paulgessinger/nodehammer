@@ -5,6 +5,30 @@
 using namespace nodehammer::viewer;
 using namespace nodehammer::viewer::ui;
 
+TEST_CASE("Project controls record a request for the current frame only") {
+    using Request = UiActions::ProjectRequest;
+    UiActions actions;
+    auto first = Request::None;
+    actions.bindProjectRequests(first);
+    const UiActions &panel = actions;
+    CHECK(first == Request::None);
+    SECTION("Menu or View panel closes the project") {
+        panel.close_project();
+        CHECK(first == Request::Close);
+    }
+    SECTION("Menu converts a folder to an archive") {
+        panel.create_archive_from_scene();
+        CHECK(first == Request::CreateArchive);
+    }
+    const auto previous = first;
+    auto next = Request::None;
+    actions.bindProjectRequests(next);
+    CHECK(next == Request::None);
+    panel.close_project();
+    CHECK(next == Request::Close);
+    CHECK(first == previous);
+}
+
 TEST_CASE("Viewer starts publications in Present and local and live sessions in Explore") {
     Config cfg;
     CHECK(initialDesktopMode(cfg) == DesktopMode::Basic);

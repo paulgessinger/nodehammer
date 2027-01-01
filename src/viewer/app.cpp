@@ -4790,7 +4790,10 @@ void App::Impl::onFrame() {
         .viewer_locked = viewer_locked_,
     };
 
+    using ProjectRequest = ui::UiActions::ProjectRequest;
+    auto project_request = ProjectRequest::None;
     ui::UiActions ui_actions;
+    ui_actions.bindProjectRequests(project_request);
     bindEventAuthoring(ui_actions, archive_manifest);
     ui_actions.geometry_tree = [this]() { return geometryTree(); };
     ui_actions.geometry_action = [this](GeometryAction action, std::size_t index) {
@@ -4959,7 +4962,6 @@ void App::Impl::onFrame() {
     ui_actions.open_file_picker = [this]() { platform_->openFilePicker(); };
     ui_actions.open_folder_picker = [this]() { platform_->openFolderPicker(); };
     ui_actions.open_archive = [this]() { platform_->openArchivePicker(); };
-    ui_actions.create_archive_from_scene = [this]() { createArchiveFromScene(); };
     ui_actions.save_archive = [this]() {
         auto *archive = dynamic_cast<ArchiveProjectFs *>(project_.get());
         if (archive == nullptr) {
@@ -5064,7 +5066,6 @@ void App::Impl::onFrame() {
             scene_radius = camera.frameBounds(bmin, bmax, frameMargin(1.2f));
         }
     };
-    ui_actions.close_project = [this]() { requestProjectChange(ProjectChange::Close); };
     ui_actions.rescan_project = [this]() {
         if (project_) {
             project_->rescan();
@@ -5093,6 +5094,13 @@ void App::Impl::onFrame() {
         // updateCameraInput unchanged.
     } else {
         ui::renderViewerUi(ui_state, ui_ctx, ui_actions);
+        // No panel can read ui_ctx after this point. Keep the existing save
+        // prompt and publishing coordination when a close is requested.
+        if (project_request == ProjectRequest::Close) {
+            requestProjectChange(ProjectChange::Close);
+        } else if (project_request == ProjectRequest::CreateArchive) {
+            createArchiveFromScene();
+        }
         if (publication) {
             drawPublishDialog(ui_actions);
         } else {

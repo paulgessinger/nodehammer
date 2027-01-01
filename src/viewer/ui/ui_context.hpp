@@ -131,6 +131,14 @@ struct UiState {
 };
 
 struct UiActions {
+    // Both commands can destroy the project and scene borrowed by every panel.
+    // Record the request in the caller's frame and apply it after rendering.
+    enum class ProjectRequest { None, Close, CreateArchive };
+    void bindProjectRequests(ProjectRequest &request) {
+        close_project = [&request] { request = ProjectRequest::Close; };
+        create_archive_from_scene = [&request] { request = ProjectRequest::CreateArchive; };
+    }
+
     std::function<void()> sync_browser_url;
     std::function<void(const std::string &)> open_url;
     std::function<void()> open_file_picker;
