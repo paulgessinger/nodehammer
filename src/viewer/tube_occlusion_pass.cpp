@@ -8,6 +8,10 @@
 
 #include <sokol_time.h>
 
+#if defined(SOKOL_WGPU)
+#include <webgpu/webgpu.h>
+#endif
+
 #include <cstring>
 #include <print>
 
@@ -17,6 +21,25 @@ static_assert(sizeof(tube_Job_t) == sizeof(TubeJob));
 static_assert(sizeof(tube_Box_t) == sizeof(TubeBlock));
 static_assert(sizeof(tube_Instance_t) == sizeof(InstanceGpu));
 static_assert(sizeof(tube_Args_t) == sizeof(sg_draw_indirect_indexed_args));
+
+#if defined(SOKOL_WGPU)
+// WebGPU can return valid-looking handles before an allocation or validation
+// error is delivered. The callbacks run on the browser event loop and may
+// outlive the scene, so they own only the result, never the renderer.
+struct TubeOcclusionPass::Validation {
+    unsigned pending{};
+    bool failed{};
+
+    static void resolved(WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView,
+                         void *data, void *) {
+        std::unique_ptr<std::shared_ptr<Validation>> owner{
+            static_cast<std::shared_ptr<Validation> *>(data)};
+        auto &result = **owner;
+        result.failed |= status != WGPUPopErrorScopeStatus_Success || type != WGPUErrorType_NoError;
+        --result.pending;
+    }
+};
+#endif
 
 bool TubeOcclusionPass::supported() {
     const auto features = sg_query_features();
@@ -60,6 +83,9 @@ void TubeOcclusionPass::Storage::release() {
 }
 
 bool TubeOcclusionPass::Compute::create(const sg_shader_desc *desc) {
+    if (pipeline.id != SG_INVALID_ID) {
+        return true;
+    }
     shader = sg_make_shader(desc);
     if (sg_query_shader_state(shader) != SG_RESOURCESTATE_VALID) {
         return false;
@@ -81,7 +107,7 @@ void TubeOcclusionPass::Compute::release() {
     *this = {};
 }
 
-void TubeOcclusionPass::release() {
+void TubeOcclusionPass::releaseSource() {
     if (source_.id != SG_INVALID_ID) {
         sg_destroy_view(source_);
         source_ = {};
@@ -89,10 +115,24 @@ void TubeOcclusionPass::release() {
     for (auto *storage : {&bounds_, &instances_, &arguments_, &jobs_, &tiles_, &history_}) {
         storage->release();
     }
+    tile_capacity_ = 0;
+}
+
+void TubeOcclusionPass::release() {
+    releaseSource();
     reduce_.release();
     compact_.release();
+#if defined(SOKOL_WGPU)
+    validation_.reset();
+#endif
     failed_ = false;
-    tile_capacity_ = 0;
+}
+
+bool TubeOcclusionPass::fail() {
+    release();
+    failed_ = true;
+    std::println(stderr, "viewer: GPU tube occlusion unavailable, using regular draws");
+    return false;
 }
 
 bool TubeOcclusionPass::create(sg_buffer source, std::span<const TubeBlock> blocks,
@@ -124,6 +164,29 @@ bool TubeOcclusionPass::prepare(sg_buffer source, std::span<const TubeBlock> blo
     size_ = {target.width, target.height};
     grid_ = (size_ + 15u) / 16u;
     const auto count = grid_.x * grid_.y;
+#if defined(SOKOL_WGPU)
+    if (validation_) {
+        if (validation_->pending) {
+            return false;
+        }
+        if (validation_->failed) {
+            return fail();
+        }
+        validation_.reset();
+    }
+#endif
+    if (source_.id != SG_INVALID_ID && count <= tile_capacity_) {
+        return true;
+    }
+#if defined(SOKOL_WGPU)
+    auto device = static_cast<WGPUDevice>(const_cast<void *>(sg_wgpu_device()));
+    constexpr WGPUErrorFilter filters[] = {WGPUErrorFilter_Validation, WGPUErrorFilter_OutOfMemory};
+    validation_ = std::make_shared<Validation>();
+    for (auto filter : filters) {
+        wgpuDevicePushErrorScope(device, filter);
+        ++validation_->pending;
+    }
+#endif
     // Acquire all resources before starting either pass. Failure must leave the
     // complete direct-draw path available, with no half-drawn frame.
     bool ok = source_.id != SG_INVALID_ID || create(source, blocks, capacity);
@@ -132,12 +195,24 @@ bool TubeOcclusionPass::prepare(sg_buffer source, std::span<const TubeBlock> blo
         tile_capacity_ = count;
         ok = tiles_.create(count * sizeof(tube_Tile_t));
     }
-    if (!ok) {
-        release();
-        failed_ = true;
-        std::println(stderr, "viewer: GPU tube occlusion unavailable, using regular draws");
+#if defined(SOKOL_WGPU)
+    for (unsigned i = 0; i < std::size(filters); ++i) {
+        WGPUPopErrorScopeCallbackInfo info{};
+        info.mode = WGPUCallbackMode_AllowSpontaneous;
+        info.callback = Validation::resolved;
+        info.userdata1 = new std::shared_ptr<Validation>(validation_);
+        wgpuDevicePopErrorScope(device, info);
     }
-    return ok;
+#endif
+    if (!ok) {
+        return fail();
+    }
+    // Use direct draws until both scopes have reported success.
+#if defined(SOKOL_WGPU)
+    return false;
+#else
+    return true;
+#endif
 }
 
 void TubeOcclusionPass::predict(const TubeOcclusionPlan &plan, const glm::mat4 &vp,
@@ -208,6 +283,7 @@ void TubeOcclusionPass::draw(sg_bindings &bindings, size_t job, uint32_t destina
 #else
 namespace nodehammer::viewer {
 bool TubeOcclusionPass::supported() { return false; }
+void TubeOcclusionPass::releaseSource() {}
 void TubeOcclusionPass::release() {}
 bool TubeOcclusionPass::prepare(sg_buffer, std::span<const TubeBlock>, uint32_t,
                                 const SceneRenderTarget &) {

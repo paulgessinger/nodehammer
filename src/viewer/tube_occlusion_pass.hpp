@@ -4,6 +4,8 @@
 
 #include <sokol_gfx.h>
 
+#include <memory>
+
 namespace nodehammer::viewer {
 
 struct SceneRenderTarget;
@@ -14,7 +16,8 @@ class TubeOcclusionPass {
   public:
     static bool supported();
 
-    // Release before replacing the source instance buffer (also on a mask edit).
+    // Keep pipelines and the scene's failure state across visibility edits.
+    void releaseSource();
     void release();
     bool prepare(sg_buffer source, std::span<const TubeBlock> blocks, uint32_t capacity,
                  const SceneRenderTarget &target);
@@ -38,7 +41,12 @@ class TubeOcclusionPass {
 
     bool create(sg_buffer source, std::span<const TubeBlock> blocks, uint32_t capacity);
     void compact(bool retest);
+    bool fail();
 
+#if defined(SOKOL_WGPU)
+    struct Validation;
+    std::shared_ptr<Validation> validation_;
+#endif
     sg_view source_{};
     Storage bounds_, instances_, arguments_, jobs_, tiles_, history_;
     Compute reduce_, compact_;

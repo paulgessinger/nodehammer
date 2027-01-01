@@ -80,8 +80,12 @@ does not change the tube mesh, cut geometry, picking or event overlays.
 During motion, Metal and WebGPU can reuse resident shadow instances for
 large groups of opaque, intact, long solid tubes. The viewer skips the
 extra passes for small workloads, distant subpixel groups, shader cuts,
-selected groups, debug views and exports. WebGL2 and scenes without
-resident instances use regular draws. At rest the viewer redraws normally.
+debug views and exports. Selecting or hiding even one placement switches
+its entire draw group to regular draws until the selection or visibility
+mask is cleared. WebGL2 and scenes without resident instances use regular
+draws. WebGPU also uses regular draws while it validates the optional GPU
+resources. If validation or allocation fails, occlusion stays off for the
+rest of that scene. At rest the viewer redraws normally.
 
 The GPU draws likely visible tubes first. It checks deferred blocks of 16
 against the current frame's depth, using the farthest sample in each

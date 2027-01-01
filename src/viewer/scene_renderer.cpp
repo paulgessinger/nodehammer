@@ -340,6 +340,7 @@ void SceneRenderer::Impl::ensurePipelines(sg_pixel_format color_fmt) {
 
 void SceneRenderer::Impl::destroyGpu() {
     clearShadows();
+    occlusion.release();
     for (auto buffer : mesh_buffers)
         sg_destroy_buffer(buffer);
     mesh_buffers.clear();
@@ -781,7 +782,7 @@ void SceneRenderer::clearScene() {
 }
 
 void SceneRenderer::Impl::clearShadows() {
-    occlusion.release();
+    occlusion.releaseSource();
     caster_cut.reset();
     shadows.clear();
     if (shadow_instances.id != SG_INVALID_ID) {
@@ -833,7 +834,7 @@ bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
     if (transforms.empty()) {
         return false;
     }
-    occlusion.release();
+    occlusion.releaseSource();
     if (shadow_instances.id != SG_INVALID_ID) {
         sg_destroy_buffer(shadow_instances);
     }
