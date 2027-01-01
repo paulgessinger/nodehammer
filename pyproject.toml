@@ -44,11 +44,11 @@ Homepage = "https://github.com/paulgessinger/nodehammer"
 
 # The environment the bindings are built against and tested in, named once so
 # `just python-deps` and CI's own venv cannot drift apart -- they now install
-# this group rather than each repeating the list. nanobind's floor matches
-# build-system.requires above: the same nanobind compiles the extension either
-# way. Not project dependencies; the wheel needs none of this at runtime.
+# this group rather than each repeating the list. Keep the nanobind and
+# setuptools_scm floors in sync with build-system.requires. The release
+# version tests invoke setuptools_scm directly outside the build environment.
 [dependency-groups]
-dev = ["nanobind>=2.5", "pytest", "tomli-w"]
+dev = ["nanobind>=2.5", "pytest", "setuptools_scm>=9.2", "tomli-w"]
 
 # ── scikit-build-core ────────────────────────────────────────────────────────
 [tool.scikit-build]
