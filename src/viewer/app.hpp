@@ -92,6 +92,10 @@ class App {
     void queueOpenFiles(std::vector<std::filesystem::path> files);
     void openFilePicker();
 
+    /// Open one batch. If it includes an archive, add its companion files
+    /// only after the replacement succeeds. May reorder the paths.
+    void addProjectPaths(std::span<std::filesystem::path> paths);
+
     /// Start the CLI event read during project setup. run() validates it before opening a window.
     void startEventFile(std::optional<double> energy_scale);
     void onEventPath(const std::filesystem::path &path);
@@ -118,11 +122,6 @@ class App {
     /// pointer would bypass the wrapper.
     [[nodiscard]] ProjectFs *project() const noexcept;
 
-#ifndef __EMSCRIPTEN__
-    /// Open one batch. If it includes an archive, add its companion files
-    /// only after the replacement succeeds. May reorder the paths.
-    void addProjectPaths(std::span<std::filesystem::path> paths);
-#endif
     /// The ProjectFs decides whether to accept, reject, or require confirmation.
     void addProjectBytes(const std::string &filename, std::span<const std::byte> bytes);
 

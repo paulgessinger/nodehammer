@@ -1,11 +1,12 @@
 #pragma once
 
 #include <viewer/archive_project_fs.hpp>
+#include <viewer/event_file.hpp>
 #include <viewer/web_project_persistence.hpp>
 #ifndef __EMSCRIPTEN__
 #include <viewer/bag_project_fs.hpp>
-#include <viewer/event_file.hpp>
 #include <viewer/native_bag_project_fs.hpp>
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -13,14 +14,12 @@
 #include <optional>
 #include <span>
 #include <utility>
-#endif
 
 namespace nodehammer::viewer {
 
 enum class ProjectChange { Close, Replace, Quit };
 enum class SavePrompt { None, Save, SaveAs, Download };
 
-#ifndef __EMSCRIPTEN__
 /// An explicit archive can replace the startup bag without touching recovery.
 /// If that first Open batch fails, the bag still needs normal loose-file setup.
 class DesktopProjectLaunch {
@@ -41,7 +40,6 @@ class DesktopProjectLaunch {
   private:
     std::optional<std::uint32_t> startup_project_;
 };
-#endif
 
 /// A publication or live session can be edited without ever writing to the
 /// browser's application slot. Only that slot has a committed generation.
