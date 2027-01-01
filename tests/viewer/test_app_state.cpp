@@ -193,6 +193,7 @@ TEST_CASE("viewer config state round-trips through TOML") {
     auto state = viewerConfigStateFrom(cfg, camera);
     state.show_project = false;
     state.show_geometry = false;
+    state.show_status = true;
     state.show_debug = false;
 
     auto parsed = viewerConfigStateFromToml(viewerConfigStateToToml(state));
@@ -553,6 +554,58 @@ TEST_CASE("startup overrides apply after persisted viewer config fields") {
     CHECK(cfg.enable_pbr == true);
 }
 
+TEST_CASE("A requested wedge defaults to a capped cut and preserves explicit methods") {
+    Config cfg;
+    ConfigStartupOverrides launch;
+    applyViewerStartupOverrides(launch, cfg, nullptr);
+    CHECK_FALSE(cfg.angle_cut);
+    CHECK_FALSE(cfg.boolean_cut);
+
+    launch.angle_cut = true;
+    SECTION("The launch request supersedes a saved open cut") {
+        cfg.angle_cut = true;
+        cfg.shader_angle_cut = false;
+        applyViewerStartupOverrides(launch, cfg, nullptr);
+        CHECK(cfg.boolean_cut);
+        launch.angle_cut = false;
+        applyViewerStartupOverrides(launch, cfg, nullptr);
+        CHECK_FALSE(cfg.angle_cut);
+        CHECK_FALSE(cfg.boolean_cut);
+    }
+    SECTION("Explicit shader and instance cuts remain open") {
+        for (const bool shader : {true, false}) {
+            cfg.boolean_cut = true;
+            launch.shader_angle_cut = shader;
+            applyViewerStartupOverrides(launch, cfg, nullptr);
+            CHECK(cfg.angle_cut);
+            CHECK_FALSE(cfg.boolean_cut);
+            CHECK(cfg.shader_angle_cut == shader);
+        }
+    }
+    SECTION("Explicit booleanCut wins over the default and the shader flag") {
+        launch.boolean_cut = false;
+        applyViewerStartupOverrides(launch, cfg, nullptr);
+        CHECK(cfg.angle_cut);
+        CHECK_FALSE(cfg.boolean_cut);
+        CHECK(cfg.shader_angle_cut);
+        launch.boolean_cut = true;
+        launch.shader_angle_cut = true;
+        applyViewerStartupOverrides(launch, cfg, nullptr);
+        CHECK(cfg.boolean_cut);
+    }
+    SECTION("A saved open cut survives launching without a method request") {
+        cfg.angle_cut = true;
+        const auto saved = viewerConfigStateFromToml(
+            viewerConfigStateToToml(viewerConfigStateFrom(cfg, Camera{})));
+        REQUIRE(saved);
+        Config restored;
+        applyViewerConfigState(*saved, restored, nullptr);
+        applyViewerStartupOverrides({}, restored, nullptr);
+        CHECK(restored.angle_cut);
+        CHECK_FALSE(restored.boolean_cut);
+    }
+}
+
 TEST_CASE("parseManifestViewSteer reads the archive [view] layer") {
     auto ov = parseManifestViewSteer(
         "[project]\nconfig = \"scene.toml\"\ngeometry = \"scene.nhb.zst\"\n\n"
@@ -563,6 +616,9 @@ TEST_CASE("parseManifestViewSteer reads the archive [view] layer") {
     REQUIRE(ov.has_value());
     REQUIRE(ov->angle_cut.has_value());
     CHECK(*ov->angle_cut == true);
+    Config cfg;
+    applyViewerStartupOverrides(*ov, cfg, nullptr);
+    CHECK(cfg.boolean_cut);
     REQUIRE(ov->angle_cut_start_deg.has_value());
     CHECK(*ov->angle_cut_start_deg == Catch::Approx(15.0));
     REQUIRE(ov->enable_pbr.has_value());

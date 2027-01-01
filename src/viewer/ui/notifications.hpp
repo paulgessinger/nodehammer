@@ -52,9 +52,8 @@ class Notifications : public LogSink {
     /// handle"; valid handles are always non-zero.
     using ProgressHandle = std::size_t;
 
-    /// Open a new in-flight progress toast. The toast renders with a
-    /// spinner icon plus a determinate progress bar; it is sticky (does
-    /// not auto-hide) until `finishProgress` or `cancelProgress`.
+    /// Show a progress bar that stays visible until `finishProgress`,
+    /// `cancelProgress` or manual dismissal.
     /// Multiple progress toasts may be live at once — they stack like any
     /// other notification.
     ProgressHandle startProgress(std::string_view message);
@@ -75,7 +74,13 @@ class Notifications : public LogSink {
     /// failure itself is already surfaced as an error toast).
     void cancelProgress(ProgressHandle handle);
 
-    void render(bool compact = false);
+    // Present uses the running task's label and fraction in the center of the viewport.
+    struct Progress {
+        std::string_view message;
+        float fraction;
+    };
+    [[nodiscard]] std::optional<Progress> currentProgress() const;
+    void render(bool compact = false, bool progress_in_loader = false);
 
     /// True while any toast is still live (fading in/out, counting down, or a
     /// sticky progress/error). Lets the frame loop know the overlay is still

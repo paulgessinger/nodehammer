@@ -188,13 +188,11 @@ WindowOptions addWindowOptions(CLI::App &sub,
     win.orbitSpeedOpt =
         sub.add_option("--orbit-speed", cfg->auto_orbit_speed_deg, "Auto-orbit speed in degrees/s")
             ->capture_default_str();
-    // `--angle-cut` here is the shader effect on the view. `convert` has a
-    // wedge cut, which rebuilds geometry; they used to share this name.
-    win.angleCutOpt = sub.add_flag("--angle-cut", cfg->angle_cut, "Start with angle cut enabled")
+    win.angleCutOpt = sub.add_flag("--angle-cut", cfg->angle_cut, "Start with a capped wedge cut")
                           ->capture_default_str();
-    win.shaderAngleCutOpt = sub.add_flag("!--no-shader-angle-cut", cfg->shader_angle_cut,
-                                         "Disable shader-side angle cut")
-                                ->capture_default_str();
+    win.shaderAngleCutOpt =
+        sub.add_flag("--shader-angle-cut,!--no-shader-angle-cut", cfg->shader_angle_cut,
+                     "With --angle-cut, use shader clipping or whole instances without caps");
     win.cutStartOpt =
         sub.add_option("--cut-start", cfg->angle_cut_start_deg, "Angle cut start in degrees")
             ->capture_default_str();
@@ -250,6 +248,8 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
 
     const auto openWin = addWindowOptions(*openSub, cfg, initialCamera, cameraYawDeg,
                                           cameraPitchDeg, cullModeStr, backgroundStr);
+    openSub->add_flag("--present", cfg->start_in_present,
+                      "Open a project or event in Present mode");
     auto *eventPort = openSub
                           ->add_option("--event-port", "Listen for blocking event POSTs on "
                                                        "127.0.0.1 (0 picks a free port)")
@@ -392,6 +392,10 @@ void registerCmdViewerNative(CLI::App &app, const CliOptions & /*options*/,
 
             cfg->event_world_scale_explicit = win.eventWorldScaleOpt->count() > 0;
             const bool hasEvents = *win.eventFileOpt || cfg->event_demo;
+            // Keep Explore available for choosing files on an ordinary empty launch.
+            if (!hasEvents && projectPath.empty() && (inputPath.empty() || configPath.empty())) {
+                cfg->start_in_present = false;
+            }
             const bool archivePath = isArchivePath(projectPath);
             const bool selectExample = !hasEvents && (!cfg->event_key.empty() || cfg->event_index);
             if (selectExample && (!archivePath || eventPort->count())) {

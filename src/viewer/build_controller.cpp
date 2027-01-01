@@ -72,7 +72,7 @@ void BuildController::updateProgress() {
     if (progress_handle_ == 0 || notifications_ == nullptr) {
         return;
     }
-    std::string label = "Preparing scene...";
+    std::string label = building_cut_ ? "Preparing capped cut..." : "Preparing scene...";
     float frac = -1.0f;
     const auto phase = job_.phase();
     if (phase == SceneBuildJob::Phase::Bounds || phase == SceneBuildJob::Phase::Cutting) {
@@ -88,10 +88,11 @@ void BuildController::updateProgress() {
     } else if (phase == SceneBuildJob::Phase::Tessellating) {
         const auto total = job_.tessellationTotal();
         const auto processed = job_.tessellationProcessed();
-        label = "Tessellating...";
+        const auto stage = building_cut_ ? "Building capped geometry" : "Building geometry";
+        label = stage;
         if (total > 0) {
             frac = static_cast<float>(processed) / static_cast<float>(total);
-            label = std::format("Tessellating ({}/{} nodes)", processed, total);
+            label = std::format("{} ({}/{} nodes)", stage, processed, total);
         }
     } else if (phase == SceneBuildJob::Phase::PreparingCut) {
         label = "Preparing cut geometry...";

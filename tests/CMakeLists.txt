@@ -48,6 +48,7 @@ add_executable(nodehammer_tests
     viewer/test_build_session.cpp
     viewer/test_byte_buffer.cpp
     viewer/test_app_state.cpp
+    viewer/test_ui_state.cpp
     viewer/test_event_render_data.cpp
     viewer/test_calo_mesh.cpp
     viewer/test_calo_profile.cpp
@@ -349,6 +350,7 @@ endif()
 if(NOT EMSCRIPTEN AND NODEHAMMER_WITH_VIEWER)
     target_sources(nodehammer_tests PRIVATE
         viewer/test_build_controller.cpp
+        viewer/test_cloud_chamber.cpp
         viewer/test_scene_build_job.cpp
         viewer/test_watched_filesystem_project_fs.cpp
     )

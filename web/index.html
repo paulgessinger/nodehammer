@@ -2,54 +2,143 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>nodehammer viewer</title>
     <style>
+        :root {
+            --safe-top: env(safe-area-inset-top, 0px);
+            --safe-right: env(safe-area-inset-right, 0px);
+            --safe-bottom: env(safe-area-inset-bottom, 0px);
+            --safe-left: env(safe-area-inset-left, 0px);
+            --over-top: 0px;
+            --over-bottom: 0px;
+        }
         html, body {
             margin: 0;
             padding: 0;
-            background: #1a1f25;
-            color: #c5cdd9;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            background: #101113;
+            color: #e8eaed;
+            font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
             overflow: hidden;
             height: 100%;
         }
-        #canvas {
-            display: block;
+        /* Safari can show document content under the translucent bars, but
+           clips fixed layers to the smaller, unobscured viewport. */
+        #canvas, #status {
+            position: absolute;
+            top: 0;
+            left: 0;
             width: 100vw;
             height: 100vh;
-            height: 100dvh;
+            height: calc(100dvh + var(--over-top) + var(--over-bottom));
+        }
+        #canvas {
+            display: block;
             touch-action: none;
             -webkit-touch-callout: none;
             user-select: none;
             outline: none;
         }
-        #status, #diagnostics {
-            position: fixed;
-            left: 50%;
-            width: min(85vw, 26rem);
-            box-sizing: border-box;
-            border-radius: 12px;
-            padding: 16px;
-            background: #101923ed;
-            color: #eef4fa;
-            line-height: 1.4;
-            overflow-wrap: anywhere;
-        }
         #status {
-            top: 50%;
+            box-sizing: border-box;
+            padding: calc(var(--over-top) + var(--safe-top)) var(--safe-right)
+                     calc(var(--over-bottom) + var(--safe-bottom)) var(--safe-left);
+            grid-template-columns: minmax(0, 1fr);
             z-index: 1;
-            transform: translate(-50%, -50%);
-            text-align: center;
-            max-height: 85vh;
+            background: #101113;
             overflow: auto;
         }
-        #progress { width: 100%; height: 6px; accent-color: #53bde9; }
-        #detail { color: #adbed1; font-size: 14px; }
+        #status:not([hidden]) { display: grid; place-items: center; }
+        #loader {
+            position: relative;
+            width: min(82vw, 23rem, 100%);
+            padding: 1.5rem 0;
+            line-height: 1.45;
+            overflow-wrap: anywhere;
+        }
+        #brand {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            font-size: 15px;
+            font-weight: 600;
+            letter-spacing: -.025em;
+        }
+        #projectTitle {
+            margin-top: 18px;
+            font-size: 20px;
+            font-weight: 550;
+            letter-spacing: -.02em;
+        }
+        #projectTitle:empty { display: none; }
+        #progressTrack {
+            position: relative;
+            margin: 18px 0 10px;
+            height: 4px;
+            overflow: hidden;
+            border-radius: 2px;
+            background: #303234;
+        }
+        #progressTrack[hidden] + #loaderLine { margin-top: 16px; }
+        #progress {
+            appearance: none;
+            display: block;
+            border: 0;
+            margin: 0;
+            width: 100%;
+            height: 100%;
+            background: transparent;
+            accent-color: #78d6c6;
+        }
+        #progress::-webkit-progress-bar { background: transparent; }
+        #progress::-webkit-progress-value { background: #78d6c6; }
+        #progress::-moz-progress-bar { background: #78d6c6; }
+        /* Keep native progress semantics. Move a separate layer so synchronous
+           Wasm work doesn't have to yield for the browser to repaint the sweep. */
+        #progress:indeterminate { opacity: 0; }
+        #progressSweep { display: none; }
+        #progress:indeterminate + #progressSweep {
+            display: block;
+            position: absolute;
+            inset: 0;
+            margin: auto;
+            width: calc(100% / 3);
+            border-radius: inherit;
+            background: #78d6c6;
+        }
+        @keyframes sweep {
+            from { transform: translate3d(-100%, 0, 0); }
+            to   { transform: translate3d(100%, 0, 0); }
+        }
+        @media (prefers-reduced-motion: no-preference) {
+            #progress:indeterminate + #progressSweep {
+                animation: sweep 1.35s ease-in-out infinite alternate;
+            }
+        }
+        #loaderLine {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            gap: 4px 12px;
+            color: #b9bdc4;
+            font-size: 13px;
+            font-variant-numeric: tabular-nums;
+        }
+        #detail { color: #9da2aa; }
         #diagnostics {
-            bottom: 88px;
-            transform: translateX(-50%);
+            position: absolute;
+            z-index: 2;
+            left: var(--safe-left);
+            right: var(--safe-right);
+            margin: 0 auto;
+            bottom: calc(88px + var(--safe-bottom) - var(--over-top));
+            width: min(85vw, 26rem);
+            max-width: calc(100% - var(--safe-left) - var(--safe-right) - 16px);
+            box-sizing: border-box;
+            border-radius: 8px;
             padding: 10px 14px;
+            background: #1a1b1ef5;
+            overflow-wrap: anywhere;
             font-size: 12px;
         }
         #diagnostics summary { cursor: pointer; font-size: 14px; }
@@ -59,16 +148,45 @@
             max-height: 20vh;
             overflow: auto;
         }
-        #retry { color: #76d3fb; }
+        #retry { color: #78d6c6; font-size: 14px; }
+        #retry:not([hidden]) { display: inline-block; padding: 12px 0; }
+
+        #status[data-present] canvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        @media (prefers-reduced-motion: no-preference) {
+            #status[data-present] canvas { animation: develop .9s ease-out both; }
+        }
+        @keyframes develop { from { opacity: 0; } }
     </style>
 </head>
 <body>
     <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
     <div id="status" hidden>
-        <div id="stage" role="status">Loading viewer…</div>
-        <progress id="progress" aria-label="Download progress"></progress>
-        <div id="detail"></div>
-        <a id="retry" hidden>Retry with WebGL2</a>
+        <div id="loader">
+            <div id="brand">
+                <svg width="26" height="28" viewBox="0 0 28 32" fill="none" stroke="#78d6c6"
+                     stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14 1 27 8.5v15L14 31 1 23.5v-15Z"/>
+                    <path d="M14 1Q8 5 14 16T14 31M1 8.5Q2 16 14 16T27 23.5M1 23.5Q8 27 14 16T27 8.5"/>
+                </svg>
+                nodehammer
+            </div>
+            <div id="projectTitle"></div>
+            <div id="progressTrack">
+                <progress id="progress" aria-label="Loading progress"></progress>
+                <span id="progressSweep" aria-hidden="true"></span>
+            </div>
+            <div id="loaderLine">
+                <span id="stage" role="status">Loading viewer…</span>
+                <span id="detail"></span>
+            </div>
+            <a id="retry" hidden>Retry with WebGL2</a>
+        </div>
     </div>
     <details id="diagnostics" hidden open>
         <summary id="backend"></summary>
@@ -106,12 +224,326 @@
         var basePath = window.location.pathname.replace(/[^/]*$/, '');
         var assetBase = basePath.replace(/\/$/, '');
 
-        // Keep the HTML indicator alive until the first frame actually renders.
+        // ImGui uses CSS pixels too. Cache the four edges so rendering never
+        // needs a style query, including while the browser's bars move.
+        function watchSafeArea(embed) {
+            const insets = new Float32Array(4);
+            if (!window.CSS?.supports('padding-top', 'env(safe-area-inset-top)')) return insets;
+            const edges = ['--safe-left', '--safe-top', '--safe-right', '--safe-bottom'];
+            const safariTab = !embed && window.top === window && !navigator.standalone &&
+                /iPhone/.test(navigator.userAgent) && /Version\/.*Safari\//.test(navigator.userAgent);
+            let top = 0;
+            function align() {
+                if (window.scrollY !== top && (!window.visualViewport || visualViewport.scale === 1)) {
+                    window.scrollTo(0, top);
+                }
+            }
+            function update() {
+                const style = getComputedStyle(document.documentElement);
+                edges.forEach((edge, i) => {
+                    insets[i] = parseFloat(style.getPropertyValue(edge)) || 0;
+                });
+                if (!safariTab) return;
+                // A regular iPhone tab can report zero vertical safe-area insets
+                // even though the clock and address bar sit outside 100dvh.
+                // Safari reports their combined height, not the split. Allow
+                // either end up to two thirds in portrait, keeping the same
+                // center. In landscape the toolbar sits below the page.
+                const gap = Math.max(0, window.outerHeight - window.innerHeight);
+                const portrait = window.innerHeight >= window.innerWidth;
+                top = portrait ? Math.ceil(gap * 2 / 3) : 0;
+                const bottom = portrait ? top : gap;
+                document.documentElement.style.setProperty('--over-top', top + 'px');
+                document.documentElement.style.setProperty('--over-bottom', bottom + 'px');
+                insets[1] += top;
+                insets[3] += bottom;
+                align();
+            }
+            if (safariTab) {
+                window.addEventListener('pageshow', align);
+                window.addEventListener('scroll', align);
+            }
+            update();
+            window.addEventListener('resize', update);
+            window.visualViewport?.addEventListener('resize', update);
+            window.screen?.orientation?.addEventListener('change', update);
+            return insets;
+        }
+
+        // This function also runs as a standalone worker during Wasm startup.
+        // Keep its code and palette local so published sites need no extra assets.
+        function cloudChamber({ canvas, width, height, dpr, still }, interval = 33) {
+            canvas.width = width * dpr;
+            canvas.height = height * dpr;
+            const g = canvas.getContext('2d');
+            g.scale(dpr, dpr);
+
+            const tau = 2 * Math.PI, random = Math.random;
+            const sign = () => random() < .5 ? -1 : 1;
+            const pale = 0, mint = 1, amber = 2;
+            const colors = ['196,224,226', '120,214,198', '230,185,128'];
+            const lifetime = 6, occupancy = 3 * (width * height / 1200000) ** .6;
+            const tracks = [], drops = [];
+            let now = 0, next = 0;
+
+            function emit(x, y, angle, bend, speed, duration, color, weight = 1) {
+                const track = { x, y, angle, bend, speed, duration, color, weight, age: 0,
+                                wander: 0, distance: 0, clicked: false, gamma: false };
+                tracks.push(track);
+                return track;
+            }
+
+            function spawn() {
+                const x = random() * width, y = random() * height, a = random() * tau;
+                const choice = random();
+                if (choice < .22) {
+                    // Wide incident arc with one or two curling secondaries.
+                    const d = Math.min(Math.hypot(width, height) / 2, 760) * .9;
+                    const offset = a + (random() - .5) * 1.1;
+                    const track = emit(width / 2 - Math.cos(offset) * d,
+                        height / 2 - Math.sin(offset) * d, a, sign() * (.0009 + random() * .0013),
+                        300 + random() * 80, 5, pale, 1.15);
+                    track.kicks = random() < .35 ? [.7 + random(), 2 + random() * 1.2] : [.8 + random() * 1.8];
+                } else if (choice < .5) {
+                    emit(x, y, a, sign() * (random() - .3) * .0022, 230 + random() * 170, 3.4, pale);
+                } else if (choice < .8) {
+                    emit(x, y, a, sign() * (.007 + random() ** 2 * .034), 90 + random() * 60, 2.2 + random() * 2, mint);
+                } else if (choice < .91) {
+                    const bend = .006 + random() * .016, speed = 100 + random() * 60;
+                    emit(x, y, a, bend, speed, 2.8, mint);
+                    emit(x, y, a + .12, -bend * (.7 + random() * .6), speed, 2.8, mint);
+                } else {
+                    emit(x, y, a, 0, 120, .3 + random() * .3, pale, 1.7);
+                }
+            }
+
+            // Each set of three clicks emits one alpha, one beta and one gamma.
+            const bag = [];
+            function click({ x, y }) {
+                if (still || tracks.length >= 400 || drops.length >= 11000) return;
+                if (!bag.length) bag.push('alpha', 'beta', 'gamma');
+                const [kind] = bag.splice(Math.floor(random() * bag.length), 1);
+                let a = random() * tau;
+                for (let i = 0; i < 7 && drops.length < 11000; ++i) {
+                    drops.push({ x: x + (random() - .5) * 6, y: y + (random() - .5) * 6,
+                        vx: (random() - .5) * 14, vy: (random() - .5) * 14, radius: .8 + random(),
+                        born: now, color: pale, clicked: true });
+                }
+                if (kind === 'alpha') {
+                    emit(x, y, a, 0, 130, .75 + random() * .25, amber, 2.1).clicked = true;
+                } else if (kind === 'beta') {
+                    const beta = emit(x, y, a, (random() - .5) * .006, 210, 2.6 + random(), mint, .9);
+                    beta.wander = .34;
+                    beta.clicked = true;
+                } else {
+                    // A gamma is invisible until conversion. Aim for a visible point.
+                    const d = Math.min(126 + random() * 105, Math.max(width, height) * .4);
+                    for (let i = 0; i < 20; ++i) {
+                        const px = x + Math.cos(a) * d, py = y + Math.sin(a) * d;
+                        if (px > 40 && py > 40 && px < width - 40 && py < height - 40) break;
+                        a = random() * tau;
+                    }
+                    emit(x, y, a, 0, 420, d / 420, mint).gamma = true;
+                }
+            }
+
+            function convert({ x, y, angle }) {
+                const k = .008 + random() * .012;
+                if (random() < .65) {
+                    emit(x, y, angle + .1, k, 135, 3, mint).clicked = true;
+                    emit(x, y, angle - .1, -k * (.75 + random() * .5), 135, 3, mint).clicked = true;
+                } else {
+                    const electron = emit(x, y, angle + random() - .5, k * sign() * .7, 160, 2.6, mint);
+                    electron.wander = .2;
+                    electron.clicked = true;
+                }
+            }
+
+            function advance(dt) {
+                now += dt;
+                while (next < now) {
+                    spawn();
+                    next += (.3 + random() * .7) / occupancy;
+                }
+                // Walk backwards so secondaries start moving on the next tick.
+                for (let i = tracks.length - 1; i >= 0; --i) {
+                    const t = tracks[i];
+                    t.age += dt;
+                    if (t.kicks?.[0] <= t.age) {
+                        t.kicks.shift();
+                        const s = sign();
+                        emit(t.x, t.y, t.angle + s * (.25 + random() * .5),
+                            s * (.008 + random() * .014), 120 + random() * 50, 2.6 + random(), mint, .9);
+                    }
+                    t.distance += t.speed * dt;
+                    for (; t.distance >= 4.5; t.distance -= 4.5) {
+                        t.x += Math.cos(t.angle) * 4.5;
+                        t.y += Math.sin(t.angle) * 4.5;
+                        if (t.gamma) continue;
+                        t.angle += t.bend * 4.5 + (random() - .5) * t.wander;
+                        if (t.color === mint) t.bend *= 1.007;
+                        if (drops.length < (t.clicked ? 11000 : 9000)) {
+                            drops.push({ x: t.x + (random() - .5) * 3 * t.weight,
+                                y: t.y + (random() - .5) * 3 * t.weight, vx: (random() - .5) * 3,
+                                vy: (random() - .5) * 3 + 1.2, radius: (.7 + random() * 1.1) * t.weight,
+                                born: now, color: t.color, clicked: t.clicked });
+                        }
+                    }
+                    const outside = t.x < -60 || t.y < -60 || t.x > width + 60 || t.y > height + 60;
+                    if (t.age >= t.duration || (outside && !(t.kicks && t.age < 1.5))) {
+                        if (t.gamma) convert(t);
+                        tracks.splice(i, 1);
+                    }
+                }
+            }
+
+            // Bucket droplets into at most 42 fills per frame. Birth order lets
+            // us expire the oldest in one go, without rebuilding the arrays.
+            const levels = 14;
+            const buckets = colors.map(() => Array.from({ length: levels + 1 }, () => []));
+            function paint() {
+                g.clearRect(0, 0, width, height);
+                let expired = 0;
+                for (const d of drops) {
+                    const age = now - d.born;
+                    if (age >= lifetime) { ++expired; continue; }
+                    const x = d.x + d.vx * age, y = d.y + d.vy * age;
+                    const dist = Math.sqrt(((x - width / 2) / 250) ** 2 + ((y - height / 2) / 135) ** 2);
+                    const t = Math.max(0, Math.min(1, (dist - .75) / 1.5));
+                    const quiet = Math.max(d.clicked ? .6 : 0, .04 + .96 * t * t * (3 - 2 * t));
+                    const level = Math.round(levels * Math.min(1, age * 5) * (1 - age / lifetime) * quiet);
+                    if (level) buckets[d.color][level].push(x, y, d.radius * (1 + age * .12));
+                }
+                if (expired) drops.splice(0, expired);
+                buckets.forEach((shades, color) => shades.forEach((points, level) => {
+                    if (!points.length) return;
+                    g.fillStyle = `rgba(${colors[color]},${level / levels * .55})`;
+                    g.beginPath();
+                    for (let i = 0; i < points.length; i += 3) {
+                        const x = points[i], y = points[i + 1], r = points[i + 2];
+                        g.moveTo(x + r, y);
+                        g.arc(x, y, r, 0, tau);
+                    }
+                    g.fill();
+                    points.length = 0;
+                }));
+            }
+
+            // Seed an already populated chamber, including the still version.
+            for (let i = 0; i < 130; ++i) advance(.045);
+            let timer, previous = performance.now();
+            function frame() {
+                const time = performance.now();
+                advance(Math.min(.1, (time - previous) / 1000));
+                previous = time;
+                paint();
+                if (!still) timer = setTimeout(frame, Math.max(4, interval - (performance.now() - time)));
+            }
+            frame();
+            return { click, stop() { clearTimeout(timer); } };
+        }
+
+        function startCloudChamber(panel) {
+            if (!window.innerWidth || !window.innerHeight) return;
+            const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+            let worker, local, canvas, timer, resizeTimer;
+
+            function makeCanvas() {
+                canvas = document.createElement('canvas');
+                canvas.setAttribute('aria-hidden', 'true');
+                panel.prepend(canvas);
+            }
+            function release() {
+                if (worker) {
+                    worker.onerror = null;
+                    worker.terminate();
+                    worker = null;
+                }
+                clearTimeout(timer);
+                local?.stop();
+                local = null;
+                canvas?.remove();
+                canvas = null;
+            }
+            function start() {
+                clearTimeout(resizeTimer);
+                release();
+                const viewport = document.getElementById('canvas');
+                const width = viewport.clientWidth || window.innerWidth;
+                const height = viewport.clientHeight || window.innerHeight;
+                if (document.hidden || !width || !height) return;
+                // Cap the backing store even on large high-DPI displays.
+                const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(4000000 / (width * height)));
+                const options = { width, height, dpr, still: motion.matches };
+                function fallback() {
+                    // A transferred canvas cannot be reused on the page thread.
+                    release();
+                    timer = setTimeout(() => {
+                        try {
+                            makeCanvas();
+                            local = cloudChamber({ ...options, canvas, dpr: Math.min(1, dpr) }, 66);
+                        } catch {
+                            // Missing canvas support should never interrupt the viewer.
+                            release();
+                        }
+                    }, 0);
+                }
+                if (typeof Worker !== 'function') return fallback();
+                let url;
+                try {
+                    makeCanvas();
+                    const offscreen = canvas.transferControlToOffscreen();
+                    const source = `${cloudChamber}
+                        let chamber;
+                        self.onmessage = ({data}) => {
+                            if (data.canvas) chamber = cloudChamber(data);
+                            else chamber.click(data);
+                        };`;
+                    url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+                    const current = worker = new Worker(url);
+                    current.onerror = event => {
+                        event.preventDefault();
+                        if (current === worker) fallback();
+                    };
+                    worker.postMessage({ ...options, canvas: offscreen }, [offscreen]);
+                } catch {
+                    fallback();
+                } finally {
+                    if (url) URL.revokeObjectURL(url);
+                }
+            }
+            function click(event) {
+                if (motion.matches || panel.hidden || event.target.closest?.('a,button')) return;
+                const point = { x: event.pageX, y: event.pageY };
+                if (worker) worker.postMessage(point);
+                else local?.click(point);
+            }
+            function resize() {
+                clearTimeout(resizeTimer);
+                resizeTimer = setTimeout(start, 180);
+            }
+            panel.addEventListener('click', click);
+            window.addEventListener('resize', resize);
+            document.addEventListener('visibilitychange', start);
+            motion.addEventListener?.('change', start);
+            start();
+            return () => {
+                clearTimeout(resizeTimer);
+                panel.removeEventListener('click', click);
+                window.removeEventListener('resize', resize);
+                document.removeEventListener('visibilitychange', start);
+                motion.removeEventListener?.('change', start);
+                release();
+            };
+        }
+
+        // Keep one loading surface until the viewer presents a usable frame.
         // Emscripten clears its own setStatus before the graphics device is ready.
-        function startup(backend, embed, debug) {
+        function startup(backend, embed, debug, stopChamber) {
             const panel = document.getElementById('status');
             const stage = document.getElementById('stage');
             const detail = document.getElementById('detail');
+            const track = document.getElementById('progressTrack');
             const bar = document.getElementById('progress');
             const retry = document.getElementById('retry');
             const output = document.getElementById('log');
@@ -119,6 +551,11 @@
             const elapsed = () => ((Date.now() - started) / 1000).toFixed(1) + 's';
             const lines = [];
             let failed = false, firstFrame = false;
+            function stopBackdrop() {
+                stopChamber?.();
+                stopChamber = null;
+                panel.removeAttribute('data-present');
+            }
             const key = 'nodehammer.startup.' + location.pathname;
             function log(message) {
                 if (!debug || !message) return;
@@ -137,7 +574,7 @@
                 } catch { /* Storage may be disabled. */ }
             }
             const tick = () => { detail.textContent = backend + ' · ' + elapsed(); };
-            const timer = embed ? null : setInterval(tick, 500);
+            const timer = embed || !debug ? null : setInterval(tick, 500);
             function step(message) {
                 if (failed || embed) return;
                 // Only remember named milestones, never project data or log output.
@@ -150,24 +587,25 @@
                     firstFrame = true;
                     clearInterval(timer);
                     panel.hidden = true;
+                    stopBackdrop();
                 } else if (!firstFrame) {
                     panel.hidden = false;
-                    bar.hidden = false;
+                    track.hidden = false;
                     retry.hidden = true;
                     stage.textContent = message + '…';
                     bar.removeAttribute('value');
-                    tick();
+                    if (debug) tick();
+                    else detail.textContent = '';
                 }
             }
             function download(bytes, total) {
-                if (failed || embed) return;
+                if (failed || embed || firstFrame) return;
                 const mb = n => (n / 1048576).toFixed(1);
                 if (total) {
                     bar.max = total;
                     bar.value = bytes;
                 }
-                stage.textContent = 'Downloading viewer · ' + mb(bytes) +
-                    (total ? ' / ' + mb(total) : '') + ' MiB';
+                if (!debug) detail.textContent = mb(bytes) + (total ? ' / ' + mb(total) : '') + ' MiB';
             }
             function fail(reason, provisional = false) {
                 if (failed) return;
@@ -178,8 +616,9 @@
                 console.error(reason);
                 log(reason);
                 if (embed) return;
+                stopBackdrop();
                 panel.hidden = false;
-                bar.hidden = true;
+                track.hidden = true;
                 detail.textContent = backend + ' · ' + elapsed();
                 stage.textContent = String(reason?.message || reason || 'Viewer stopped').slice(0, 600);
                 if (backend === 'WebGPU' && !provisional) {
@@ -259,7 +698,7 @@
             }
             const flags = ['pauseWhenUnfocused', 'autoOrbit', 'angleCut', 'shaderAngleCut',
                            'booleanCut', 'pbr', 'compact'];
-            const numbers = ['orbitSpeed', 'cutStart', 'cutEnd', 'cameraTargetX', 'cameraTargetY',
+            const numbers = ['orbitSpeed', 'cutStart', 'cutEnd', 'eventCut', 'cameraTargetX', 'cameraTargetY',
                              'cameraTargetZ', 'cameraDistance', 'cameraYaw', 'cameraPitch'];
             for (const [key, value] of Object.entries(manifest.defaults || {})) {
                 const safe = ['number', 'boolean', 'string'].includes(typeof value) && (
@@ -304,6 +743,7 @@
 
             if (manifest.title) {
                 document.title = manifest.title;
+                document.getElementById('projectTitle').textContent = manifest.title;
             }
 
             function queryBool(name) {
@@ -337,6 +777,26 @@
                 }
             }
 
+            // Match initialDesktopMode before the first graphics probe. The compact
+            // layout and the archive lock are independent of the opening mode.
+            const embed = queryBool('embed') === true;
+            const safeAreaInsets = watchSafeArea(embed);
+            const hasRecording = typeof manifest.events?.source === 'string';
+            const status = document.getElementById('status');
+            // The overlay covers the canvas's drop target even during the
+            // graphics probe. Reject file drops before showing it.
+            function rejectDrop(event) {
+                event.preventDefault();
+                if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+            }
+            status.addEventListener('dragover', rejectDrop);
+            status.addEventListener('drop', rejectDrop);
+            let stopChamber;
+            if (!embed && !live && (archiveRef || hasRecording)) {
+                status.setAttribute('data-present', '');
+                stopChamber = startCloudChamber(status);
+            }
+
             // Avoid extra Wasm heaps for both geometry and event decoding on phones.
             // The layout can change on rotation, the compute backend cannot.
             const compactDevice = window.matchMedia(
@@ -359,9 +819,9 @@
                 } else {
                     // Safari can expose navigator.gpu with no usable adapter.
                     // sokol_app aborts if this feature is missing at device creation.
-                    if (!queryBool('embed')) {
-                        document.getElementById('status').hidden = false;
-                        document.getElementById('stage').textContent = 'Checking WebGPU support…';
+                    if (!embed) {
+                        status.hidden = false;
+                        document.getElementById('stage').textContent = 'Checking graphics support…';
                     }
                     try {
                         const adapter = await navigator.gpu.requestAdapter();
@@ -376,9 +836,8 @@
             }
             const useWGPU = forceWebGPU || (!forceWebGL && !unavailable);
             var bundleBase = useWGPU ? 'nodehammer-wgpu' : 'nodehammer-gles3';
-            const embed = queryBool('embed') === true;
             const progress = startup(useWGPU ? 'WebGPU' : 'WebGL2', embed,
-                                     !embed && queryBool('debug') === true);
+                                     !embed && queryBool('debug') === true, stopChamber);
             if (unavailable && forceWebGPU) {
                 progress.fail(unavailable);
                 return;
@@ -407,6 +866,7 @@
             setBoolOpt(viewerOpts, 'booleanCut', 'booleanCut');
             setNumberOpt(viewerOpts, 'cutStart', 'cutStart');
             setNumberOpt(viewerOpts, 'cutEnd', 'cutEnd');
+            setNumberOpt(viewerOpts, 'eventCut', 'eventCut');
             setBoolOpt(viewerOpts, 'pbr', 'pbr');
             setNumberOpt(viewerOpts, 'motionAoScale', 'motionAoScale');
             setBoolOpt(viewerOpts, 'motionTubeLod', 'motionTubeLod');
@@ -425,7 +885,7 @@
                     // A valid archive override can still open independently.
                 }
             }
-            const published = samePublication && !live && manifest.events && typeof manifest.events.source === 'string';
+            const published = samePublication && !live && hasRecording;
             if (samePublication && manifest.events?.worldScale !== undefined) viewerOpts.eventWorldScale = manifest.events.worldScale;
             if (published) {
                 viewerOpts.publishedEvents = true;
@@ -459,6 +919,7 @@
                 publicationView: !live && samePublication ? publicationView(manifest) : undefined,
                 createComputeJob: useWorker ? createComputeJob : null,
                 canvas: document.getElementById('canvas'),
+                safeAreaInsets: safeAreaInsets,
                 compactDevice: compactDevice,
                 useWorker: useWorker,
                 print: function (msg) { console.log(msg); progress.log(msg); },
@@ -482,9 +943,7 @@
                         .catch(progress.fail);
                     return {};
                 },
-                // No preRun preloads — assets are fetched from C++ via
-                // emscripten_fetch after the viewer starts so imgui can
-                // render a progress UI instead of blocking startup.
+                // C++ reports archive and geometry milestones via onViewerStatus.
                 onRuntimeInitialized: function () {
                     progress.step('Starting renderer');
                     var result = Module.ccall('nh_viewer_start', 'number', ['string'],

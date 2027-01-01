@@ -82,6 +82,7 @@ struct PlatformWindowState {
     bool supports_hidden_titlebar{false};
     bool supports_pinch_gesture{false};
     bool prefers_compact_ui{false};
+    bool prefers_reduced_motion{false};
 };
 
 enum class GestureType { PinchBegin, PinchUpdate, PinchEnd, PinchCancel };

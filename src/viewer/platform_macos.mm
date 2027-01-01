@@ -494,6 +494,8 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
     impl_->window_state.supports_window_restoration = request.restore_placement;
     impl_->window_state.supports_hidden_titlebar = request.hide_titlebar_chrome;
     impl_->window_state.supports_pinch_gesture = request.track_platform_gestures;
+    impl_->window_state.prefers_reduced_motion =
+        [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
 
     NSWindow *window = (__bridge NSWindow *)sapp_macos_get_window();
     NSView *view = [window contentView];

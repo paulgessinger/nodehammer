@@ -136,6 +136,27 @@ build/RelWithDebInfo/nodehammer viewer shot \
   --camera-distance 65000 --camera-yaw 35 --camera-pitch 20
 ```
 
+## Display ATLAS events with Phase 1
+
+Use the [two-event Phoenix sample](../../../../docs/event-data-and-outlines.md#rendering-stress-test-with-atlas-allcalo)
+with the nominal geometry. The sample contains Pixel and SCT hits. Pack it once
+to convert MeV to GeV and keep both events available for playback.
+
+```sh
+nodehammer events pack -i build/events/atlas.json --event-format phoenix \
+  --event-energy-scale 0.001 -o build/events/atlas.nhe
+nodehammer viewer open -i atlas-nominal-standard.nhb.zst \
+  -c fixtures/configs/lua/atlas/phase1/detailed.lua --angle-cut \
+  --event-file build/events/atlas.nhe --event-key 8504040/330000 --event-cut 1
+```
+
+For the browser, replace `viewer open` with `viewer serve`, omit `--angle-cut`
+and `--event-cut 1`, and add `?angleCut=1&eventCut=1` to the local URL.
+The capped wedge exposes the inner detector. The 1 GeV display threshold
+hides low-energy cells without changing the recording. See the
+[project workflow](../../../../docs/project-event-workflow.md) to include an
+opening event in a portable archive.
+
 ## Verification
 
 Config validation, flattening/validation of flattened TOML, semantic selection,

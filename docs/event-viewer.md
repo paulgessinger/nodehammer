@@ -1,6 +1,6 @@
 # Event display
 
-Open **View > Events** and choose **Load ODD demo**. The two synthetic
+Choose **Open > ODD demo event** in Explore. The two synthetic
 collisions and the sensor example use the C++ event builder. You can also
 start the native viewer with just the events, without loading any geometry.
 
@@ -164,8 +164,8 @@ Open the full ODD geometry to try hiding parts of the detector.
 nodehammer viewer -i odd.nhb.zst -c fixtures/configs/odd.toml open
 ```
 
-Open the **Geometry** tab beside **Project**. If you closed it, choose
-**View > Geometry**. Click the eyes beside **ECal** and **HCal** to hide
+Open **Detector** in Explore or **Geometry** in Workspace. If you closed the
+Workspace panel, choose **View > Geometry**. Click the eyes beside **ECal** and **HCal** to hide
 both calorimeters. A partial eye means some children are hidden. **Isolate**
 keeps just the selected branch. **Show all** restores every branch in the
 current build. These controls leave event objects and their outlines alone.
@@ -174,8 +174,12 @@ with the same geometry. They stay local to the session.
 
 Click a search result or a part in the scene to reveal it in the tree and
 highlight it in the scene. The search matches part names regardless of case.
-**Frame** fits the selection to the camera. **Parent** moves up one level.
-The inspector shows the placement path and, when available, the logical
+The **Selection** window appears over the scene. Drag its title to move
+it, or dock it beside a panel in Workspace. Close it or press **Esc** to
+clear the selection. **Frame** fits the part to the camera. The up arrow
+moves to the parent. **Properties and event links** opens Workspace.
+
+The Workspace inspector shows the placement path and, when available, the logical
 volume, material, shape, position, tags and readout IDs. If the detector
 supplies an [ID layout](event-catalog.md#describing-element-ids), the
 inspector shows the named fields below the exact ID. Click a value to copy
@@ -272,7 +276,7 @@ nodehammer viewer open --event-file run.nhe --event-index 1
 
 ## Load JSON
 
-Open **View > Events** and choose **Open events…**. In the native and web
+In Explore, choose **Open > Open events…**. In the native and web
 viewers the file stays local, even on a locked detector, and leaves the
 saved project unchanged. **Unload** removes the overlay. For a JSON file
 already in **Project**, right-click it and choose **Open events**.
@@ -288,10 +292,12 @@ Import reads the entire file into memory. Only the selected event has
 display geometry on the GPU. The arrows follow the file's key order,
 which can differ from numerical event order.
 
-You can navigate an event while the detector project is incomplete or still
-loading. The viewer keeps the saved detector camera and cut settings during
-an event-only session. Scripted captures with detector geometry require
-both `--input` and `--config` and wait for the detector to finish loading.
+You can navigate an event while the detector project is incomplete. When a
+published detector opens in a browser, the first view waits for the detector
+even if the event arrives first. The viewer keeps the saved detector camera
+and cut settings during an event-only session. Scripted captures with detector
+geometry require both `--input` and `--config` and wait for the detector to
+finish loading.
 
 The native `open`, `shot` and `bench` commands accept `--event-file`.
 `--event-format` defaults to `auto`. Override it with `phoenix` or
@@ -308,8 +314,9 @@ nodehammer viewer open --event-file events.json --event-format edm4hep
 
 Without an event key the viewer opens the first event. Each drawable collection
 has visibility and colour controls. Cell and cluster thresholds apply to the
-absolute energy in GeV. Negative deposits are blue. The command-line cut
-initializes the cell thresholds. The counts show how many source rows have
+absolute energy in GeV. Negative deposits are blue. Use `--event-cut 1` on
+native or `?eventCut=1` in the browser to start with a 1 GeV cell threshold.
+Use zero to show all cells. The counts show how many source rows have
 display geometry before filtering. Changing events preserves controls for
 collections with the same kind and name.
 
@@ -503,7 +510,7 @@ in **Selected** mode to see an obscured highlight. Curved shapes use analytic
 intersections, so clicks next to a faceted edge can differ slightly from the
 rendered silhouette.
 
-Click empty space or **Clear selection** to deselect. Hiding the selected
+Click empty space or close **Selection** to deselect. Hiding the selected
 collection, filtering out the row or changing events also clears selection.
 Dragging to orbit keeps the selection.
 

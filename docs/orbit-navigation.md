@@ -9,6 +9,9 @@ suits the viewer's job — inspecting a static piece of geometry from the outsid
 The web viewer starts with a compact toolbar when the primary pointer is coarse
 and the viewport is at most 1024 CSS pixels wide or 600 CSS pixels tall.
 The same gestures work in the desktop web layout and in embedded scenes.
+On phones with a display cutout, the loading animation and 3D scene fill the
+browser viewport. The loader text and controls stay inside the safe area as
+you rotate the phone.
 
 | Gesture | Action |
 |---|---|
@@ -35,9 +38,11 @@ Switch back with **Web > Compact controls**. To force a layout on launch, use
 
 ### Diagnosing startup
 
-The loading panel shows downloaded bytes, elapsed time and the selected
-renderer. Once the first frame appears, the viewer reports scene preparation,
-tessellation and upload progress. Add `?debug=1` for a collapsible log. It
+The loading screen shows the project title, download size and current step.
+When opening a published detector, it stays visible until the detector is
+ready to explore or the viewer needs your attention. You can orbit the
+preview while the capped cut finishes. Add `?debug=1` to see the renderer,
+elapsed time and a collapsible log. The log
 remembers the last named step in this tab's session storage so you can see
 where a previous load stopped after a reload.
 
