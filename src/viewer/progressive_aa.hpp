@@ -29,6 +29,7 @@ class ProgressiveAa {
         bool allow_aa{};
         bool cut_preview{};
         bool motion_tube_lod{};
+        bool tube_occlusion{};
 
         bool operator==(const View &) const = default;
     };

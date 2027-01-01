@@ -229,6 +229,13 @@ config::Rule::Tessellation tessFromLua(const sol::table &t, const std::string &c
             diags.error(codes::kErrConfigParse, "subtract_daughters_match must be a string", ctx);
     }
     diags.append(config::ConfigValidator::validateDaughterSettings(tess));
+    if (const sol::object value = t[config::keys::kTubeOcclusion]; isPresent(value)) {
+        if (value.get_type() == sol::type::boolean) {
+            tess.tubeOcclusion = value.as<bool>();
+        } else {
+            diags.error(codes::kErrConfigParse, "tube_occlusion must be a boolean", ctx);
+        }
+    }
     if (const sol::object value = t[config::keys::kWireCut]; isPresent(value)) {
         if (value.get_type() == sol::type::string)
             tess.wireCut = value.as<std::string>();

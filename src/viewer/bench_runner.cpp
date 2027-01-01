@@ -340,7 +340,8 @@ void BenchRunner::writeResults(const char *backend_name, std::uint32_t width,
         j += "},\n";
         j += "      \"draws\": " + std::to_string(r.stats.draws) +
              ", \"instances\": " + std::to_string(r.stats.instances) +
-             ", \"triangles\": " + std::to_string(r.stats.triangles) + ",\n";
+             ", \"triangles\": " + std::to_string(r.stats.triangles) +
+             ", \"indirect_draws\": " + std::to_string(r.stats.indirect_draws) + ",\n";
         j += "      \"screenshot\": \"" + escapeJson(r.screenshot) + "\"\n";
         j += i + 1 < results_.size() ? "    },\n" : "    }\n";
     }

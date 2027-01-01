@@ -8,6 +8,7 @@
 #include <viewer/scene_visibility.hpp>
 #include <viewer/shadow_map.hpp>
 #include <viewer/tube_lod.hpp>
+#include <viewer/tube_occlusion_pass.hpp>
 #include <viewer/wire_lod.hpp>
 
 #include <tessellation/primitive_tessellator.hpp>
@@ -32,6 +33,7 @@
 #include <limits>
 #include <optional>
 #include <print>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -55,7 +57,7 @@ struct GpuMesh {
     float stack_feature_size{0.f};
 };
 
-using InstanceGroupKey = std::pair<ir::render::MeshAssetId, ir::render::MaterialId>;
+using InstanceGroupKey = std::tuple<ir::render::MeshAssetId, ir::render::MaterialId, bool>;
 
 constexpr int kInstanceVbufSlot = 1;
 
@@ -121,6 +123,11 @@ struct SceneRenderer::Impl {
     ShadowPass shadows;
     std::optional<ShadowCut> caster_cut;
     sg_buffer shadow_instances{};
+    std::optional<bool> tube_override;
+    std::vector<TubeBlock> tube_blocks;
+    uint32_t tube_capacity{};
+    TubeOcclusionPlan tube_plan;
+    TubeOcclusionPass occlusion;
 
     // LOD role of a draw group. Normal groups always draw; a stack with an LOD
     // hull produces a Detail group (its slabs) and a Proxy group (the hull),
@@ -132,6 +139,9 @@ struct SceneRenderer::Impl {
         TubeLod lod;
         TubeLodRanges resident;
         GpuMesh proxy;
+        uint32_t block_base{};
+        size_t first_job{};
+        size_t end_job{};
     };
 
     struct DrawGroup {
@@ -151,6 +161,7 @@ struct SceneRenderer::Impl {
         bool any_selected{false};
         InstanceRanges resident;
         std::unique_ptr<TubeDraw> tube;
+        bool occlusion_requested{};
         std::vector<glm::vec3> bounds_min;
         std::vector<glm::vec3> bounds_max;
         std::vector<WireLodBounds> wire_lod;
@@ -167,6 +178,7 @@ struct SceneRenderer::Impl {
         LodRole lod_role{LodRole::Normal};
     };
     std::vector<DrawGroup> groups;
+    std::vector<size_t> tube_groups;
     float selection_strength{1.f};
     std::vector<InstanceGpu> visible_instances;
 
@@ -198,7 +210,9 @@ struct SceneRenderer::Impl {
     void drawShadow(ShadowMap &map, const std::optional<ShadowKey> &key);
     void uploadInstanceBuffer();
     void uploadBatch();
-    void uploadTubeProxies();
+    void prepareTubes();
+    bool prepareOcclusion(const Camera &camera, const glm::mat4 &view, float focal_pixels,
+                          const SceneRenderTarget &target, const RenderFlags &flags);
     std::pair<sg_buffer, sg_buffer> uploadBuffers(const MeshBufferBatch &batch);
     sg_buffer makeBuffer(const sg_buffer_desc &desc);
     void finalizeUpload();
@@ -332,6 +346,10 @@ void SceneRenderer::Impl::destroyGpu() {
     meshes.clear();
     materials.clear();
     groups.clear();
+    tube_groups.clear();
+    tube_blocks.clear();
+    tube_capacity = 0;
+    tube_plan.reset();
     visible_instances.clear();
     if (instance_buf.id != SG_INVALID_ID) {
         sg_destroy_buffer(instance_buf);
@@ -447,7 +465,10 @@ void SceneRenderer::Impl::uploadBatch() {
         gm.index_count = static_cast<uint32_t>(asset.indices.size());
         gm.triangle_count = asset.indices.size() / 3;
 
-        const auto bounds = meshBounds(asset);
+        auto bounds = meshBounds(asset);
+        if (build_tube_lod && asset.solidTubeRadius > 0.f) {
+            includeTubeProxy(bounds, asset.solidTubeRadius);
+        }
         gm.local_min = bounds.min;
         gm.local_max = bounds.max;
         if (asset.stackAverage.has_value()) {
@@ -476,11 +497,13 @@ std::pair<sg_buffer, sg_buffer> SceneRenderer::Impl::uploadBuffers(const MeshBuf
     return {vbuf, ibuf};
 }
 
-void SceneRenderer::Impl::uploadTubeProxies() {
+void SceneRenderer::Impl::prepareTubes() {
     MeshBufferBatch batch;
     std::vector<TubeDraw *> draws;
-    for (auto &g : groups) {
-        if (g.instances.size() < InstanceRanges::minInstances || g.lod_role != LodRole::Normal ||
+    for (size_t i = 0; i < groups.size(); ++i) {
+        auto &g = groups[i];
+        if ((!build_tube_lod && !g.occlusion_requested) ||
+            g.instances.size() < InstanceRanges::minInstances || g.lod_role != LodRole::Normal ||
             !g.wire_lod.empty()) {
             continue;
         }
@@ -493,8 +516,16 @@ void SceneRenderer::Impl::uploadTubeProxies() {
             continue;
         }
 
-        // The colour pass can bind this small closed mesh with exactly the
-        // same instance ranges. Shadows and picking always use the source.
+        tube_groups.push_back(i);
+        g.tube = std::make_unique<TubeDraw>();
+        g.tube->lod.build(radius, g.instances, g.bounds_min, g.bounds_max);
+        if (g.occlusion_requested) {
+            tube_capacity += static_cast<uint32_t>(g.instances.size());
+        }
+        if (!build_tube_lod) {
+            continue;
+        }
+        // Only motion LOD builds a proxy. Occlusion alone uses the source mesh.
         auto out = tessellation::PrimitiveTessellator{}.tessellate(
             ir::semantic::TubeShape{0., radius, half_length}, {.maxSegmentsCircle = 4});
         ir::render::MeshAsset proxy;
@@ -502,10 +533,10 @@ void SceneRenderer::Impl::uploadTubeProxies() {
         proxy.vertices = std::move(out.vertices);
         proxy.indices = std::move(out.indices);
         if (proxy.indices.empty() || !batch.append(proxy)) {
+            // Occlusion can still use the full-detail mesh.
             continue;
         }
-        g.tube = std::make_unique<TubeDraw>();
-        g.tube->lod.build(radius, g.instances, g.bounds_min, g.bounds_max);
+
         if (sg_query_features().draw_base_instance) {
             g.tube->resident.build(radius, g.instances, g.bounds_min, g.bounds_max);
         }
@@ -515,6 +546,16 @@ void SceneRenderer::Impl::uploadTubeProxies() {
         mesh.index_count = static_cast<uint32_t>(proxy.indices.size());
         mesh.triangle_count = mesh.index_count / 3;
         draws.push_back(g.tube.get());
+    }
+    if (tube_capacity >= TubeOcclusionPlan::minInstances &&
+        tube_capacity <= TubeOcclusionPlan::maxInstances) {
+        for (auto i : tube_groups) {
+            auto &g = groups[i];
+            if (g.occlusion_requested) {
+                g.tube->block_base =
+                    TubeOcclusionPlan::appendBounds(tube_blocks, g.bounds_min, g.bounds_max);
+            }
+        }
     }
     if (!draws.empty()) {
         const auto [vbuf, ibuf] = uploadBuffers(batch);
@@ -540,6 +581,7 @@ void SceneRenderer::Impl::finalizeUpload() {
     }
 
     ankerl::unordered_dense::map<InstanceGroupKey, size_t> group_idx;
+    const bool can_occlude = TubeOcclusionPass::supported();
     glm::vec3 bmin{std::numeric_limits<float>::max()};
     glm::vec3 bmax{std::numeric_limits<float>::lowest()};
     bool any_bounds = false;
@@ -551,7 +593,10 @@ void SceneRenderer::Impl::finalizeUpload() {
             if (mesh_it == meshes.end()) {
                 continue;
             }
-            const InstanceGroupKey key{binding.meshId, binding.materialId};
+            // A shared mesh can be used by both opted-in and ordinary placements.
+            const bool requested = can_occlude && tube_override.value_or(node.tubeOcclusion) &&
+                                   scene.meshAssets.at(binding.meshId).solidTubeRadius > 0.f;
+            const InstanceGroupKey key{binding.meshId, binding.materialId, requested};
             auto [it, inserted] = group_idx.try_emplace(key, groups.size());
             if (inserted) {
                 auto mat_it = scene.materials.find(binding.materialId);
@@ -564,6 +609,7 @@ void SceneRenderer::Impl::finalizeUpload() {
                 g.material = binding.materialId;
                 g.double_sided = double_sided;
                 g.lod_role = role;
+                g.occlusion_requested = requested;
                 // Mesh-space bounding sphere, computed once from the local AABB.
                 // Rotation-invariant (it lives in the mesh's own frame), so the
                 // per-instance LOD size only picks up the transform's scale.
@@ -599,9 +645,7 @@ void SceneRenderer::Impl::finalizeUpload() {
         addBindings(node, node.meshBindings, detailRole);
         addBindings(node, node.lodProxyBindings, LodRole::Proxy);
     }
-    if (build_tube_lod) {
-        uploadTubeProxies();
-    }
+    prepareTubes();
     const bool base_instance = sg_query_features().draw_base_instance;
     for (auto &group : groups) {
         group.display.resize(group.instances.size(), Display::Normal);
@@ -641,14 +685,18 @@ void SceneRenderer::Impl::finalizeUpload() {
     upload_busy = false;
 }
 
-void SceneRenderer::beginUpload(std::shared_ptr<const ir::render::Scene> scene, bool tube_lod) {
+bool SceneRenderer::hasTubeOcclusion() const { return !impl_->tube_blocks.empty(); }
+
+void SceneRenderer::beginUpload(std::shared_ptr<const ir::render::Scene> scene,
+                                const Config &config) {
     static_assert(sizeof(ir::render::Vertex) == 24,
                   "Vertex layout must match shader: 3f position + 3f normal");
     impl_->ensureInit();
     impl_->destroyGpu();
 
     impl_->upload_error.clear();
-    impl_->build_tube_lod = tube_lod;
+    impl_->build_tube_lod = config.motion_tube_lod;
+    impl_->tube_override = config.tube_occlusion;
     impl_->pending_scene = std::move(scene);
     impl_->pending_mesh_ids.clear();
     if (impl_->pending_scene) {
@@ -733,6 +781,7 @@ void SceneRenderer::clearScene() {
 }
 
 void SceneRenderer::Impl::clearShadows() {
+    occlusion.release();
     caster_cut.reset();
     shadows.clear();
     if (shadow_instances.id != SG_INVALID_ID) {
@@ -784,14 +833,27 @@ bool SceneRenderer::Impl::uploadShadowInstances(const ShadowCut &cut) {
     if (transforms.empty()) {
         return false;
     }
+    occlusion.release();
     if (shadow_instances.id != SG_INVALID_ID) {
         sg_destroy_buffer(shadow_instances);
     }
     sg_buffer_desc desc{};
     desc.data = {transforms.data(), transforms.size() * sizeof(InstanceGpu)};
     desc.usage.vertex_buffer = true;
+    // Keep the binding within WebGPU's baseline storage-buffer size limit.
+    if (desc.data.size > 128u * 1024u * 1024u) {
+        tube_blocks.clear();
+    }
+    desc.usage.storage_buffer = !tube_blocks.empty();
     desc.label = "shadow_map_instances";
     shadow_instances = sg_make_buffer(desc);
+    if (desc.usage.storage_buffer &&
+        sg_query_buffer_state(shadow_instances) != SG_RESOURCESTATE_VALID) {
+        sg_destroy_buffer(shadow_instances);
+        tube_blocks.clear();
+        desc.usage.storage_buffer = false;
+        shadow_instances = sg_make_buffer(desc);
+    }
     if (sg_query_buffer_state(shadow_instances) != SG_RESOURCESTATE_VALID) {
         return false;
     }
@@ -848,18 +910,54 @@ void SceneRenderer::prepareLighting(const Config &cfg, const RenderQualitySettin
     impl_->drawShadow(impl_->shadows.wedge, wedge);
 }
 
-void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t fb_width,
-                           uint32_t fb_height, RenderFlags flags) {
-    impl_->last_stats = {};
-    if (impl_->groups.empty() || impl_->general.no_cull.id == SG_INVALID_ID ||
-        impl_->general.back_cull.id == SG_INVALID_ID) {
-        return;
+bool SceneRenderer::Impl::prepareOcclusion(const Camera &camera, const glm::mat4 &view,
+                                           float focal_pixels, const SceneRenderTarget &target,
+                                           const RenderFlags &flags) {
+    tube_plan.reset();
+    const bool perspective = camera.projection == ProjectionMode::Perspective;
+    const bool allow = !flags.angle_cut && !flags.overdraw && !flags.wireframe;
+    const bool cull = allow && flags.tube_occlusion && !tube_blocks.empty();
+    for (auto i : tube_groups) {
+        auto &g = groups[i];
+        auto &tube = *g.tube;
+        const bool resident = !g.resident.runs.empty();
+        const bool simplify =
+            allow && flags.motion_tube_lod && !g.any_selected && tube.proxy.index_count != 0;
+        tube.lod.update(simplify && !resident, view, focal_pixels, perspective, camera.near_plane);
+        tube.resident.update(simplify && resident, view, focal_pixels, perspective,
+                             camera.near_plane);
+        tube.first_job = tube.end_job = tube_plan.jobs.size();
+        if (!cull || !g.occlusion_requested || !resident || g.any_selected ||
+            tube.lod.diameterPixels(view, focal_pixels, perspective, camera.near_plane) <
+                TubeOcclusionPlan::minDiameterPixels) {
+            continue;
+        }
+        const auto source = static_cast<uint32_t>(g.caster_offset) / sizeof(InstanceGpu);
+        const auto indices = meshes.at(g.mesh).index_count;
+        for (const auto &run : g.resident.runs) {
+            tube.resident.visit(run.first, run.count, [&](int first, int count, bool coarse) {
+                tube_plan.add(static_cast<uint32_t>(first), static_cast<uint32_t>(count),
+                              static_cast<uint32_t>(source), tube.block_base,
+                              coarse ? tube.proxy.index_count : indices);
+            });
+        }
+        tube.end_job = tube_plan.jobs.size();
     }
-    if (fb_width == 0 || fb_height == 0) {
-        return;
-    }
+    return tube_plan.eligible() &&
+           occlusion.prepare(shadow_instances, tube_blocks, tube_capacity, target);
+}
 
-    (void)flags.wireframe; // wireframe also pipeline-state; same future work.
+void SceneRenderer::beginScenePass(const Camera &camera, const glm::mat4 &proj,
+                                   const SceneRenderTarget &target, const sg_pass &pass,
+                                   RenderFlags flags) {
+    impl_->last_stats = {};
+    const auto fb_width = target.width;
+    const auto fb_height = target.height;
+    if (impl_->groups.empty() || impl_->general.no_cull.id == SG_INVALID_ID ||
+        impl_->general.back_cull.id == SG_INVALID_ID || fb_width == 0 || fb_height == 0) {
+        sg_begin_pass(pass);
+        return;
+    }
 
     const glm::mat4 view = camera.view();
     const glm::mat4 view_proj = proj * view;
@@ -1007,7 +1105,16 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
         }
         g.visible_count = static_cast<uint32_t>(impl_->visible_instances.size() - start_count);
     }
+    const bool indirect = impl_->prepareOcclusion(camera, view, focal_pixels, target, flags);
     impl_->last_stats.visibility_ms = stm_ms(stm_since(visibilityStart));
+    if (indirect) {
+        impl_->occlusion.predict(impl_->tube_plan, view_proj, impl_->last_stats.wait_ms);
+    }
+    const auto pass_start = stm_now();
+    sg_begin_pass(pass);
+    if (!indirect) {
+        impl_->last_stats.wait_ms = stm_ms(stm_since(pass_start));
+    }
     if (!impl_->visible_instances.empty()) {
         const size_t visible_bytes = impl_->visible_instances.size() * sizeof(InstanceGpu);
         sg_write_buffer_desc write{};
@@ -1068,26 +1175,14 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
     lighting.shadow_params[2] = shadows.studio.depthPerTexel();
     lighting.shadow_params[3] = shadows.wedge.depthPerTexel();
     sg_pipeline current_pipeline{};
-    for (const auto &g : impl_->groups) {
-        auto mesh_it = impl_->meshes.find(g.mesh);
-        if (mesh_it == impl_->meshes.end()) {
-            continue;
+    const auto drawGroup = [&](const Impl::DrawGroup &g, bool retest) {
+        const bool gpu = indirect && g.tube && g.tube->first_job != g.tube->end_job;
+        if ((retest && !gpu) || g.visible_count == 0) {
+            return;
         }
-        const bool simplify = flags.motion_tube_lod && !flags.angle_cut && !flags.overdraw &&
-                              !g.any_selected && !flags.wireframe;
-        const bool resident = !g.resident.runs.empty();
-        if (g.tube) {
-            g.tube->lod.update(simplify && !resident, view, focal_pixels, wirePerspective,
-                               camera.near_plane);
-            g.tube->resident.update(simplify && resident, view, focal_pixels, wirePerspective,
-                                    camera.near_plane);
-        }
-        const auto &mesh = mesh_it->second;
+        const auto &mesh = impl_->meshes.at(g.mesh);
         const auto inst_count = static_cast<int>(g.visible_count);
-        if (inst_count == 0) {
-            continue;
-        }
-
+        const bool resident = !g.resident.runs.empty();
         auto mat_it = impl_->materials.find(g.material);
         const Impl::GpuMaterial gmat =
             (mat_it != impl_->materials.end()) ? mat_it->second : Impl::GpuMaterial{};
@@ -1190,24 +1285,45 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
         bind.views[VIEW_scene_tex_studio_shadow] = shadows.view(shadows.studio);
         bind.views[VIEW_scene_tex_wedge_shadow] = shadows.view(shadows.wedge);
         bind.samplers[SMP_scene_smp_shadow] = shadows.sampler();
+        const auto bindMesh = [&](const GpuMesh &geometry) {
+            bind.vertex_buffers[0] = geometry.vbuf;
+            bind.vertex_buffer_offsets[0] = geometry.vertex_offset;
+            bind.index_buffer = geometry.ibuf;
+            bind.index_buffer_offset = geometry.index_offset;
+        };
+        auto &stats = impl_->last_stats;
+        if (!retest) {
+            stats.instances += g.visible_count;
+        }
+        if (gpu) {
+            for (size_t i = g.tube->first_job; i < g.tube->end_job; ++i) {
+                const auto &job = impl_->tube_plan.jobs[i];
+                const auto &geometry = job.index_count == mesh.index_count ? mesh : g.tube->proxy;
+                bindMesh(geometry);
+                impl_->occlusion.draw(bind, i, job.destination);
+                ++stats.draw_calls;
+                ++stats.indirect_draw_calls;
+                if (!retest) {
+                    stats.triangles += geometry.triangle_count * (job.end - job.first);
+                }
+            }
+            return;
+        }
         const GpuMesh *bound = nullptr;
         const auto draw = [&](int first, int count, bool coarse) {
             const auto &geometry = coarse ? g.tube->proxy : mesh;
             if (bound != &geometry) {
-                bind.vertex_buffers[0] = geometry.vbuf;
-                bind.vertex_buffer_offsets[0] = geometry.vertex_offset;
-                bind.index_buffer = geometry.ibuf;
-                bind.index_buffer_offset = geometry.index_offset;
+                bindMesh(geometry);
                 sg_apply_bindings(&bind);
                 bound = &geometry;
             }
             sg_draw_ex(0, static_cast<int>(geometry.index_count), count, 0, first);
-            ++impl_->last_stats.draw_calls;
-            impl_->last_stats.triangles += geometry.triangle_count * static_cast<uint64_t>(count);
+            ++stats.draw_calls;
+            stats.triangles += geometry.triangle_count * static_cast<uint64_t>(count);
         };
         if (resident) {
             for (const auto &run : g.resident.runs) {
-                if (simplify && g.tube) {
+                if (flags.motion_tube_lod && g.tube) {
                     g.tube->resident.visit(run.first, run.count, draw);
                 } else {
                     draw(run.first, run.count, false);
@@ -1216,7 +1332,24 @@ void SceneRenderer::render(const Camera &camera, const glm::mat4 &proj, uint32_t
         } else {
             draw(0, inst_count, g.tube && g.tube->lod.coarse);
         }
-        impl_->last_stats.instances += static_cast<uint32_t>(inst_count);
+    };
+    for (const auto &g : impl_->groups) {
+        drawGroup(g, false);
+    }
+    if (indirect) {
+        // Store the first pass before sampling depth. Resume both attachments
+        // without a clear so recovered tubes depth-test against this same view.
+        sg_end_pass();
+        impl_->occlusion.retest(target);
+        auto resume = pass;
+        resume.label = "tube_recovery";
+        resume.action.colors[0].load_action = SG_LOADACTION_LOAD;
+        resume.action.depth.load_action = SG_LOADACTION_LOAD;
+        sg_begin_pass(resume);
+        current_pipeline = {};
+        for (auto i : impl_->tube_groups) {
+            drawGroup(impl_->groups[i], true);
+        }
     }
 }
 

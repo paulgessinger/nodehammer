@@ -120,6 +120,7 @@ struct ResolvedTessellation {
     // meshes with a StackAverage for the viewer's material-stack prefilter.
     // Only acted on when mergeDescendants is also true.
     bool averageMaterialStack{false};
+    bool tubeOcclusion{false};
     int maxSegmentsCircle{64};
     double genericTrapTolerance{0.01};
     config::Shading shading{config::Shading::Preserve};
@@ -406,6 +407,9 @@ ResolvedTessellation resolveTessellation(const std::vector<CompiledRule> &rules,
         if (t.averageMaterialStack.has_value()) {
             merged.averageMaterialStack = *t.averageMaterialStack;
         }
+        if (t.tubeOcclusion) {
+            merged.tubeOcclusion = t.tubeOcclusion;
+        }
         if (t.shading)
             merged.shading = t.shading;
         if (t.smoothAngle)
@@ -440,6 +444,7 @@ ResolvedTessellation resolveTessellation(const std::vector<CompiledRule> &rules,
             merged.dropCoincidentFaces.value_or(defaults.dropCoincidentFaces.value_or(false)),
         .averageMaterialStack =
             merged.averageMaterialStack.value_or(defaults.averageMaterialStack.value_or(false)),
+        .tubeOcclusion = merged.tubeOcclusion.value_or(defaults.tubeOcclusion.value_or(false)),
         .maxSegmentsCircle =
             merged.maxSegmentsCircle.value_or(defaults.maxSegmentsCircle.value_or(64)),
         .genericTrapTolerance =
@@ -1248,6 +1253,9 @@ bool TessellationJob::Impl::stepOneNode() {
     if (ir::semantic::isBooleanShape(shape.data)) {
         return tessellateBooleanNode(semNode, lv, shape, rn, rnId, rule, params);
     }
+    // Placement policy is independent of the shared primitive mesh cache.
+    rn.tubeOcclusion = rule.tubeOcclusion && !rn.wireLod &&
+                       std::holds_alternative<ir::semantic::TubeShape>(shape.data);
     return tessellatePrimitiveNode(semNode, lv, shape, rn, rnId, params);
 }
 

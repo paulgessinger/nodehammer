@@ -150,6 +150,7 @@ struct Node {
     std::optional<std::uint64_t> sourceOrdinal;
     /// A merged mesh or a replacement hull represents a whole subtree.
     bool mergedDescendants{};
+    bool tubeOcclusion{}; ///< Placement opts in. The viewer still checks the mesh and workload.
     /// Source placements contributing to a merge, local to this instance.
     /// A replacement hull has no individually recoverable contributors.
     std::vector<std::uint64_t> mergedOrdinals;

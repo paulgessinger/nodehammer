@@ -199,6 +199,7 @@ flatbuffers::Offset<fbr::RenderNode> serializeNode(flatbuffers::FlatBufferBuilde
         nb.add_source_ordinal(*node.sourceOrdinal);
     }
     nb.add_merged_descendants(node.mergedDescendants);
+    nb.add_tube_occlusion(node.tubeOcclusion);
     nb.add_merged_ordinals(mergedOrdinals);
     return nb.Finish();
 }
@@ -395,6 +396,7 @@ render::Scene renderSceneFromFlatBuffer(const fbr::RenderScene &fb) {
                 node.sourceOrdinal = *ordinal;
             }
             node.mergedDescendants = n->merged_descendants();
+            node.tubeOcclusion = n->tube_occlusion();
             if (const auto *ordinals = n->merged_ordinals()) {
                 node.mergedOrdinals.assign(ordinals->begin(), ordinals->end());
             }

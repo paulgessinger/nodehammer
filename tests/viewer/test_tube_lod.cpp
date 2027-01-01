@@ -5,6 +5,13 @@
 
 using namespace nodehammer::viewer;
 
+TEST_CASE("Tube bounds enclose the original and the four-sided motion proxy", "[tube_lod]") {
+    MeshBounds bounds{{-1.8f, -1.9f, -100.f}, {2.f, 1.9f, 100.f}};
+    includeTubeProxy(bounds, 2.f);
+    CHECK(bounds.min == glm::vec3(-2.f, -2.f, -100.f));
+    CHECK(bounds.max == glm::vec3(2.f, 2.f, 100.f));
+}
+
 TEST_CASE("Tube LOD projects diameter once at the landscape framebuffer size", "[tube_lod]") {
     glm::mat4 projection{1.f};
     projection[1][1] = 1.f / std::tan(glm::radians(27.5f));

@@ -115,6 +115,7 @@ ir::render::Scene makeScene() {
         n.semanticNodeId = ir::expanded::NodeId{43};
         n.sourceOrdinal = 123;
         n.mergedDescendants = true;
+        n.tubeOcclusion = true;
         n.mergedOrdinals = {124, 9007199254740993ULL};
         scene.nodes[childId] = n;
         scene.nodes[rootId].children.push_back(childId);
@@ -334,6 +335,8 @@ TEST_CASE("Render FlatBuffer roundtrip: hierarchy, transforms, bindings",
     REQUIRE(root->semanticNodeId == ir::expanded::NodeId{42});
     CHECK(root->sourceOrdinal == 0u);
     CHECK_FALSE(root->mergedDescendants);
+    CHECK_FALSE(root->tubeOcclusion);
+    CHECK(child->tubeOcclusion);
     CHECK(root->mergedOrdinals.empty());
     REQUIRE(restored.rootId == root->id);
 

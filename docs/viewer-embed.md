@@ -54,6 +54,39 @@ change small gaps during motion. Shader cuts, Boolean intersections, selected
 groups, picking, shadows, debug views and exports keep full detail. The native
 viewer exposes the same option as `--motion-tube-lod`. Both default to off.
 
+### GPU occlusion for dense tubes
+
+Occlusion is off unless a scene rule or viewer override requests it. For
+example, a Lua rule can mark a detector's dense straw placements while
+leaving other uses of the same mesh alone.
+
+```lua
+rule {
+    match = 'volume == "Straw" || volume == "StrawM"',
+    tessellation = { tube_occlusion = true },
+}
+```
+
+For an existing archive, `?tubeOcclusion=1` opts in all eligible groups.
+`?tubeOcclusion=0` disables occlusion even for tagged placements. Omit the
+parameter to follow the rules. The native equivalents are `--tube-occlusion`
+and `--no-tube-occlusion`. This works independently of `motionTubeLod` and
+does not change the tube mesh, cut geometry, picking or event overlays.
+
+During motion, Metal and WebGPU can reuse resident shadow instances for
+large groups of opaque, intact, long solid tubes. The viewer skips the
+extra passes for small workloads, distant subpixel groups, shader cuts,
+selected groups, debug views and exports. WebGL2 and scenes without
+resident instances use regular draws. At rest the viewer redraws normally.
+
+The GPU draws likely visible tubes first. It checks deferred blocks of 16
+against the current frame's depth, using the farthest sample in each
+16 × 16 pixel tile. Only a block entirely behind nearer geometry can be
+skipped. A gap, depth tie or uncertain projection keeps the block. Newly
+exposed tubes draw in the same frame, before event overlays. The viewer
+reports indirect draw calls, with instance and triangle counts taken
+before GPU rejection to avoid a readback.
+
 ## Message protocol
 
 All messages are plain objects with a string `type`. The viewer posts to

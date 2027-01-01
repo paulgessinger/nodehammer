@@ -52,6 +52,7 @@ TEST_CASE("Progressive AA discards stale history before displaying a changed vie
     SECTION("shadows") { view.quality.cast_shadows = false; }
     SECTION("cut geometry") { view.cut_ready = true; }
     SECTION("shader cut") { view.cut_start = 45.f; }
+    SECTION("tube occlusion") { view.tube_occlusion = true; }
     SECTION("quality") { view.quality.enable_ao = false; }
     SECTION("background color") { view.quality.background.color = {1.f, 1.f, 1.f}; }
     SECTION("background override") {

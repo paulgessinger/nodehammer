@@ -151,6 +151,13 @@ All these fields work in `[rules.tessellation]` and `[defaults.tessellation]`.
 | `fallback` | Unsupported boolean handling: "skip" (default), "bbox" (bounding-box proxy), "fail" |
 | `drop_coincident_faces` | Remove coincident internal triangle pairs on merged opaque stacks |
 | `average_material_stack` | Compute merged-stack average data for viewer filtering of distant material bands |
+| `tube_occlusion` | Opt matching tube placements into GPU occlusion during navigation on Metal and WebGPU. Defaults to false. |
+
+Use `tube_occlusion = true` for dense, overlapping arrays of opaque, long
+solid tubes. A later matching rule can set it to false. Eligibility is per
+placement, even for shared meshes. This hint leaves tessellation and picking
+unchanged. The viewer still checks the workload and backend and uses the
+original draw path when the two-pass depth test is unsuitable.
 
 For example, smooth boolean-cut curved surfaces globally and keep a selected
 part flat:

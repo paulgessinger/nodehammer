@@ -61,8 +61,14 @@ void renderViewPanel(bool *open, const ViewerUiContext &ctx, const UiActions &ac
         ImGui::Text("Tris (scene): %llu",
                     static_cast<unsigned long long>(ctx.scene_renderer.triangleCount()));
         const auto fs = ctx.scene_renderer.lastFrameStats();
-        ImGui::Text("Draw calls: %u  Instances: %u  Tris/frame: %llu", fs.draw_calls, fs.instances,
-                    static_cast<unsigned long long>(fs.triangles));
+        if (fs.indirect_draw_calls) {
+            ImGui::Text("Draw calls: %u (%u indirect)", fs.draw_calls, fs.indirect_draw_calls);
+            ImGui::Text("Before occlusion: %u instances, %llu tris", fs.instances,
+                        static_cast<unsigned long long>(fs.triangles));
+        } else {
+            ImGui::Text("Draw calls: %u  Instances: %u  Tris/frame: %llu", fs.draw_calls,
+                        fs.instances, static_cast<unsigned long long>(fs.triangles));
+        }
     } else {
         ImGui::Text("Event draws: %u  Instances: %u", ctx.event_draws, ctx.event_instances);
     }

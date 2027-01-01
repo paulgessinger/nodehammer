@@ -20,6 +20,7 @@ struct BenchSceneStats {
     std::uint32_t draws{0};
     std::uint32_t instances{0};
     std::uint64_t triangles{0};
+    std::uint32_t indirect_draws{0}; ///< Nonzero means counts are pre-occlusion upper bounds.
 };
 
 /// State the App hands the runner each frame. All values reflect the *previous*

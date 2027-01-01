@@ -201,6 +201,12 @@ test('motion tube LOD passes the URL switch through to the viewer', async () => 
     assert.deepEqual(await viewerOptions('?motionTubeLod=0'), { motionTubeLod: false });
 });
 
+test('tube occlusion follows scene rules unless explicitly overridden', async () => {
+    assert.deepEqual(await viewerOptions('?tubeOcclusion=1'), { tubeOcclusion: true });
+    assert.deepEqual(await viewerOptions('?tubeOcclusion=0'), { tubeOcclusion: false });
+    assert.deepEqual(await viewerOptions(''), {});
+});
+
 test('camera motion AO cap is opt-in and numeric', async () => {
     assert.deepEqual(await viewerOptions('?motionAoScale=0.5'), { motionAoScale: 0.5 });
     assert.deepEqual(await viewerOptions('?motionAoScale=bad'), {});

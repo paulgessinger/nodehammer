@@ -102,6 +102,44 @@ TEST_CASE("TessellationPass: single box produces one MeshAsset", "[tessellation]
     REQUIRE(result.scene.nodes.size() == 1);
 }
 
+TEST_CASE("TessellationPass: tube occlusion belongs to placements sharing a mesh",
+          "[tessellation][pass][tube_occlusion]") {
+    auto scene = makeSingleBoxScene();
+    scene.shapes.begin()->second.data = ir::semantic::TubeShape{0., 2., 100.};
+    auto child = scene.nodes.at(scene.rootId);
+    child.id = scene.nextNodeId();
+    child.parentId = scene.rootId;
+    child.name = "straw";
+    scene.nodes.at(scene.rootId).children.push_back(child.id);
+    scene.nodes[child.id] = child;
+    scene.computeWorldTransforms();
+    scene.computeOriginalPaths();
+
+    NHConfig cfg;
+    bool default_value = false;
+    bool straw_value = false;
+    SECTION("default is off") {}
+    SECTION("only the matching placement opts in") { straw_value = true; }
+    SECTION("explicit false overrides a default") {
+        default_value = true;
+        cfg.tessellationDefaults.tubeOcclusion = true;
+    }
+    if (default_value != straw_value) {
+        Rule rule;
+        rule.match = PredicateExpr{NameGlobPredicate{"straw"}};
+        rule.tessellation = Rule::Tessellation{};
+        rule.tessellation->tubeOcclusion = straw_value;
+        cfg.rules.push_back(rule);
+    }
+    auto result = TessellationPass{cfg}.lower(scene);
+    REQUIRE_FALSE(result.diags.hasErrors());
+    REQUIRE(result.scene.meshAssets.size() == 1);
+    REQUIRE(result.scene.nodes.size() == 2);
+    for (const auto &[id, node] : result.scene.nodes) {
+        CHECK(node.tubeOcclusion == (node.name == "straw" ? straw_value : default_value));
+    }
+}
+
 TEST_CASE("TessellationPass: only intact solid tubes carry a tube radius", "[tessellation][pass]") {
     NHConfig cfg;
     TessellationPass pass{cfg};

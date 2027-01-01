@@ -174,6 +174,7 @@ struct Rule {
         // distance. Only meaningful together with mergeDescendants (the average
         // is computed over the merged stack); independent of dropCoincidentFaces.
         std::optional<bool> averageMaterialStack;
+        std::optional<bool> tubeOcclusion; ///< Opt in these placements to GPU tube occlusion.
         std::optional<int> maxSegmentsCircle;
         std::optional<double> genericTrapTolerance;
         std::optional<Shading> shading;

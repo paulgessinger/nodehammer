@@ -67,6 +67,7 @@ add_executable(nodehammer_tests
     viewer/test_mesh_buffer_batch.cpp
     viewer/test_scene_instances.cpp
     viewer/test_tube_lod.cpp
+    viewer/test_tube_occlusion.cpp
     viewer/test_camera.cpp
     viewer/test_touch_navigation.cpp
     viewer/test_camera_json.cpp

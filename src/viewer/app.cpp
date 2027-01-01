@@ -1541,7 +1541,7 @@ void App::Impl::benchFrame() {
         (active_renderer != nullptr ? active_renderer : &scene_renderer)->lastFrameStats();
     const auto overlay = event_renderer.lastFrameStats();
     in.stats = BenchSceneStats{fs.draw_calls + overlay.draw_calls, fs.instances + overlay.instances,
-                               fs.triangles + overlay.triangles};
+                               fs.triangles + overlay.triangles, fs.indirect_draw_calls};
     in.frame_ms = frame_interval_ms;
     in.cpu_submit_ms = encode_ms + present_ms;
     in.visibility_ms = fs.visibility_ms;
@@ -2311,7 +2311,7 @@ void App::Impl::render() {
     // cut scenes live in separate renderers, so their uploads run independently.
     if (scene && !scene_uploaded && scene_renderer.uploadError().empty()) {
         if (!scene_renderer.uploadInProgress()) {
-            scene_renderer.beginUpload(scene, cfg.motion_tube_lod);
+            scene_renderer.beginUpload(scene, cfg);
         }
         if (scene_renderer.advanceUpload()) {
             scene_uploaded = scene_renderer.uploadError().empty();
@@ -2335,7 +2335,7 @@ void App::Impl::render() {
     }
     if (cut_scene && !cut_uploaded && cut_renderer.uploadError().empty()) {
         if (!cut_renderer.uploadInProgress()) {
-            cut_renderer.beginUpload(cut_scene, cfg.motion_tube_lod);
+            cut_renderer.beginUpload(cut_scene, cfg);
         }
         if (cut_renderer.advanceUpload()) {
             cut_uploaded = cut_renderer.uploadError().empty();
@@ -2507,6 +2507,9 @@ void App::Impl::render() {
     ensureSceneTarget(want_w, want_h);
 
     const bool cut_ready = cutReady();
+    SceneRenderer &renderer = cut_ready ? cut_renderer : scene_renderer;
+    const bool moving =
+        !exporting_frame && quality.debug_view == DebugView::Off && dyn_scale_.cameraMoving(now);
     const ProgressiveAa::View view{
         .quality = quality,
         .output_size = output_size,
@@ -2522,8 +2525,9 @@ void App::Impl::render() {
         .detector_ready = scene_uploaded,
         .allow_aa = dyn_scale_.historyFits(),
         .cut_preview = build_controller_.buildingCut() && scene_uploaded,
-        .motion_tube_lod = cfg.motion_tube_lod && !exporting_frame &&
-                           quality.debug_view == DebugView::Off && dyn_scale_.cameraMoving(now),
+        .motion_tube_lod = cfg.motion_tube_lod && moving,
+        .tube_occlusion = moving && draw_detector && renderer.hasTubeOcclusion() &&
+                          (cut_ready || (!cfg.boolean_cut && !cfg.angle_cut)),
     };
     // The build still needs every frame to advance and draw progress. The
     // temporary shader cut only needs another scene pass if the view changes.
@@ -2558,7 +2562,6 @@ void App::Impl::render() {
     if (frame.render_scene) {
         // Only the visible renderer needs shadow maps as we switch between
         // the live cut preview and the baked geometry.
-        SceneRenderer &renderer = cut_ready ? cut_renderer : scene_renderer;
         if (active_renderer && (active_renderer != &renderer || !draw_detector)) {
             active_renderer->clearShadows();
         }
@@ -2638,9 +2641,11 @@ void App::Impl::render() {
             sg_end_pass();
             gpu_pass_timer_.stamp("event xray");
         }
-        sg_begin_pass(&scene_pass);
-        if (!xray_ready) {
-            gpu_wait_ms = stm_sec(stm_diff(stm_now(), gpu_wait_start)) * 1000.0;
+        if (!draw_detector) {
+            sg_begin_pass(&scene_pass);
+            if (!xray_ready) {
+                gpu_wait_ms = stm_ms(stm_since(gpu_wait_start));
+            }
         }
 
         if (scene && scene_uploaded) {
@@ -2656,6 +2661,7 @@ void App::Impl::render() {
             SceneRenderer::RenderFlags flags;
             flags.cull = cfg.cull;
             flags.motion_tube_lod = view.motion_tube_lod;
+            flags.tube_occlusion = view.tube_occlusion;
             if (cut_ready) {
                 // Geometry already carries watertight cut faces — no shader discard.
                 flags.angle_cut = false;
@@ -2692,11 +2698,16 @@ void App::Impl::render() {
             flags.sun_intensity = ibl_settings.sun_intensity;
             // AO is not consumed in the scene shader — it's applied in the
             // composite pass, current-frame (see the AO pass below + composite).
-            const uint64_t scene_submit_start = stm_now();
+            scene_submit_ms = 0.0;
             if (draw_detector) {
-                renderer.render(camera, proj, scene_rt.width, scene_rt.height, flags);
+                const auto scene_submit_start = stm_now();
+                renderer.beginScenePass(camera, proj, scene_rt, scene_pass, flags);
+                const double wait = renderer.lastFrameStats().wait_ms;
+                if (!xray_ready) {
+                    gpu_wait_ms = wait;
+                }
+                scene_submit_ms = stm_ms(stm_since(scene_submit_start)) - wait;
             }
-            scene_submit_ms = stm_sec(stm_diff(stm_now(), scene_submit_start)) * 1000.0;
         }
 
         // Only detector depth participates in the X-ray comparison. Normal

@@ -4,10 +4,21 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <span>
 #include <vector>
 
 namespace nodehammer::viewer {
+
+/// A rotated sweep start or a segment count not divisible by four can
+/// leave the proxy's axis-aligned vertices outside the source mesh bounds.
+/// Frustum and occlusion tests must enclose both representations.
+inline void includeTubeProxy(MeshBounds &bounds, float radius) {
+    bounds.min.x = std::min(bounds.min.x, -radius);
+    bounds.min.y = std::min(bounds.min.y, -radius);
+    bounds.max.x = std::max(bounds.max.x, radius);
+    bounds.max.y = std::max(bounds.max.y, radius);
+}
 
 /// Largest stretch of a radial vector in the local XY plane. Axial length
 /// must not inflate the diameter, even with non-uniform scale or shear.
@@ -54,12 +65,8 @@ struct TubeLod {
         coarse = false;
     }
 
-    bool update(bool moving, const glm::mat4 &view, float focal_pixels, bool perspective,
-                float near_plane) {
-        if (!moving) {
-            coarse = false;
-            return false;
-        }
+    [[nodiscard]] float diameterPixels(const glm::mat4 &view, float focal_pixels, bool perspective,
+                                       float near_plane) const {
         float depth = 1.f;
         if (perspective) {
             const auto direction = glm::abs(glm::vec3{view[0].z, view[1].z, view[2].z});
@@ -71,13 +78,18 @@ struct TubeLod {
             }
             depth = -(view * glm::vec4{center, 1.f}).z - extent;
             if (depth <= near_plane) {
-                coarse = false;
-                return false;
+                return std::numeric_limits<float>::infinity();
             }
         }
         // Same focal-length / depth estimate as wire LOD, in physical pixels.
+        return diameter * focal_pixels / depth;
+    }
+
+    bool update(bool moving, const glm::mat4 &view, float focal_pixels, bool perspective,
+                float near_plane) {
         // Leave a gap between thresholds to avoid toggling near the boundary.
-        const float pixels = diameter * focal_pixels / depth;
+        const float pixels =
+            moving ? diameterPixels(view, focal_pixels, perspective, near_plane) : 0.f;
         coarse = pixels > 0.f && pixels < (coarse ? 3.f : 2.7f);
         return coarse;
     }
@@ -114,6 +126,11 @@ struct TubeLodRanges {
 
     template <class Draw> void visit(int first, int count, Draw draw) const {
         if (count == 0) {
+            return;
+        }
+        // A scene can opt into occlusion without requesting a proxy mesh.
+        if (ranges.empty()) {
+            draw(first, count, false);
             return;
         }
         const int end = first + count;

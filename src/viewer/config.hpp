@@ -67,6 +67,8 @@ struct Config {
     std::optional<float> motion_ao_scale;
     /// Use a four-sided mesh for distant groups of intact tubes during navigation.
     bool motion_tube_lod{false};
+    /// Explicit viewer override for archives. Otherwise follow each placement's rule.
+    std::optional<bool> tube_occlusion;
     /// Optional external control; independent of presentation and platform.
     std::shared_ptr<ViewerConnection> connection;
     std::optional<Camera> initial_camera;
