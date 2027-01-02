@@ -130,6 +130,13 @@ If 10 is still decoding, 20 replaces 11 in the queue. The viewer discards
 the result for 10 and keeps showing the previous event until 20 is ready.
 The geometry build keeps its progress and its copy of the uncut detector.
 
+The [event loader](../src/viewer/event_load_job.hpp) resolves the source and
+selected event the same way on both platforms. The
+[browser implementation](../src/viewer/event_load_job_web.cpp) reads local
+bytes during the picker callback. A project recording retains the archive
+member for later seeks. A result can arrive before graphics initialization,
+in which case the viewer delays the GPU upload until the device is ready.
+
 On native platforms, [SceneBuildJob](../src/viewer/scene_build_job_native.cpp)
 and [EventLoadJob](../src/viewer/event_load_job_native.cpp) each own a
 [NativeJob](../src/viewer/native_job.hpp). Each active job has a thread

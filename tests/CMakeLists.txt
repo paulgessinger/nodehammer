@@ -127,6 +127,8 @@ if(NOT EMSCRIPTEN)
         viewer/test_filesystem_project_fs.cpp
         viewer/test_native_bag_project_fs.cpp
     )
+else()
+    target_sources(nodehammer_tests PRIVATE viewer/test_event_load_job_web.cpp)
 endif()
 
 # ── The command line ──────────────────────────────────────────────────────────
