@@ -65,10 +65,16 @@ The [macOS entry point](../src/desktop/main_macos.mm) calls a
 launcher design in [issue #74](https://github.com/paulgessinger/nodehammer/issues/74).
 The [plist](../packaging/macos/Info.plist.in) registers `.nhproj`, `.nhb`
 and `.nhe` without claiming generic ZIP, JSON, TOML or Zstandard files.
-The app extends Sokol's [AppKit delegate](../src/viewer/platform_macos.mm)
-to receive `application:openURLs:` at launch and while running. The viewer
-queues each request until it can use the [picker and drop logic](../src/viewer/platform_native_common.cpp)
-and the existing Save, Discard and Cancel prompt.
+The app extends Sokol's [AppKit delegate](../src/desktop/main_macos.mm)
+to receive `application:openURLs:` at launch and while running.
+
+The desktop launcher passes [launch hooks](../src/viewer/launch_hooks.hpp) to
+`App::Handle`. They own the queue of OS requests, select the initial project
+after the window attaches, and supply the PNG save picker and bundled web
+runtime. The CLI and web viewer use the default handle without these hooks.
+The viewer waits for any Save, Discard or Cancel decision before polling
+the next batch. It uses the [picker and drop logic](../src/viewer/platform_native_common.cpp)
+and processes an archive's companion files only after the archive opens.
 
 The launcher is independent of window count. A Windows `WIN32` target with
 `wWinMain` and an icon resource, or a Linux launcher with a `.desktop` file,

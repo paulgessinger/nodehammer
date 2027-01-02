@@ -89,7 +89,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <deque>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -199,7 +198,9 @@ constexpr const char *kImGuiStateKey = "imgui.ini";
 constexpr double kPersistenceSaveIntervalSeconds = 1.0;
 
 struct App::Impl {
+    App &owner;
     Config cfg;
+    LaunchHooks launch;
     // A standalone live tab skips project restoration. Keep its saved state
     // separate so a debug run cannot erase the ordinary app's build roots.
     const std::string viewer_state_key =
@@ -229,12 +230,10 @@ struct App::Impl {
     std::optional<PendingChange> pending_change_;
 #ifndef __EMSCRIPTEN__
     std::filesystem::path recovery_slot_;
-    DesktopProjectLaunch desktop_launch_;
-    std::deque<std::vector<std::filesystem::path>> open_requests_;
+    PendingOpens pending_opens_;
     // Keep recovery and the lock through promotion to an unbound archive.
     std::unique_ptr<ProjectFs> promoted_bag_;
 
-    void startDesktopProject();
     void pollOpenFiles();
 #endif
     /// Platform impl: native vs web. Constructed by App's ctor body
@@ -566,13 +565,15 @@ struct App::Impl {
     bool scroll_seq_zoom{false};     // gesture mode at sequence start: Ctrl/Super (zoom) held
     bool scroll_seq_canceled{false}; // a modifier changed mid-sequence — swallow the kinetic tail
 
-    explicit Impl(Config c)
-        : cfg(std::move(c)), launch_had_initial_camera(cfg.initial_camera.has_value()),
+    Impl(App &app, Config c, LaunchHooks hooks)
+        : owner(app), cfg(std::move(c)), launch(std::move(hooks)),
+          launch_had_initial_camera(cfg.initial_camera.has_value()),
           project_(platform::makeEmptyBag()), startup_overrides(std::move(cfg.startup_overrides)) {
         window_customization.restore_placement = cfg.presentation != PresentationMode::Surface;
     }
 
     void onInit();
+    void onPlatformReady();
     float configuredEventScale() const {
         return cfg.event_world_scale_explicit ? cfg.event_world_scale
                                               : project_world_scale.value_or(cfg.event_world_scale);
@@ -1143,13 +1144,7 @@ void App::Impl::onInit() {
     fb_height = static_cast<uint32_t>(sapp_height());
     platform_->attachWindow(window_customization);
     initialized = true;
-#ifdef __EMSCRIPTEN__
-    platform::webStartupStatus(archive_fetch_pending ? "Loading project" : "Preparing lighting");
-#else
-    if (cfg.desktop_app) {
-        startDesktopProject();
-    }
-#endif
+    onPlatformReady();
 
     if (events.current.source.valid()) {
         try {
@@ -4206,10 +4201,8 @@ void App::Impl::publishPackage() try {
     // copying a large run and writing the site use an independent worker.
     const auto recording =
         draft.source == ui::PublishSource::File ? path(draft.recording) : std::filesystem::path{};
-    web::LadderInputs runtime{.explicitDir = path(draft.runtime)};
-    if (cfg.desktop_app) {
-        runtime.embedderDir = platform::bundledWebRuntime();
-    }
+    web::LadderInputs runtime{.explicitDir = path(draft.runtime),
+                              .embedderDir = launch.bundled_runtime};
     publish_job.start([bytes = std::move(bytes), target = path(draft.destination), recording,
                        options, lock = draft.lock, runtime = std::move(runtime)] {
         publishNative(bytes, target, recording, options, lock, runtime);
@@ -4866,11 +4859,20 @@ void App::Impl::onFrame() {
     ui_actions.bindProjectRequests(project_request);
     bindEventAuthoring(ui_actions, archive_manifest);
     bindPlatformActions(ui_actions);
-    if (!ui_actions.export_png) {
-        ui_actions.export_png = [this]() {
+    ui_actions.export_png = [this]() {
+        if (!launch.choose_export_path) {
             exporter_.request(export_settings, quality, displayReady());
-        };
-    }
+            return;
+        }
+        launch.choose_export_path(
+            *platform_, makeScreenshotFilename(), [this](std::string path, std::string error) {
+                if (path.empty()) {
+                    notifications.error(error);
+                    return;
+                }
+                exporter_.request(export_settings, quality, displayReady(), std::move(path));
+            });
+    };
     ui_actions.geometry_tree = [this]() { return geometryTree(); };
     ui_actions.geometry_action = [this](GeometryAction action, std::size_t index) {
         changeGeometry(action, index);
@@ -5411,6 +5413,10 @@ void App::setProject(std::unique_ptr<ProjectFs> project) {
 }
 
 #ifdef __EMSCRIPTEN__
+void App::Impl::onPlatformReady() {
+    platform::webStartupStatus(archive_fetch_pending ? "Loading project" : "Preparing lighting");
+}
+
 std::unique_ptr<ProjectFs> App::Impl::emptyProject() { return platform::makeEmptyBag(); }
 
 void App::Impl::bindPlatformActions(ui::UiActions &actions) {
@@ -5427,18 +5433,23 @@ std::unique_ptr<ProjectFs> App::Impl::emptyProject() {
     return platform::makeEmptyBag();
 }
 
-void App::Impl::startDesktopProject() {
-    // Finder delivers launch documents before the first frame. Only a plain
-    // launch may resume a saved session. An explicit archive owns its own files.
-    if (open_requests_.empty()) {
-        if (App::instance()->restoreNativeProject()) {
+void App::Impl::onPlatformReady() {
+    if (!launch.on_ready) {
+        return;
+    }
+    switch (launch.on_ready()) {
+    case LaunchHooks::InitialProject::Restore:
+        if (owner.restoreNativeProject()) {
             return;
         }
-    } else {
+        break;
+    case LaunchHooks::InitialProject::Empty:
         recovery_slot_ = platform::nativeRecoverySlot();
-        if (desktop_launch_.deferForArchive(open_requests_.front(), upload_target)) {
-            return;
-        }
+        break;
+    case LaunchHooks::InitialProject::OpenFiles:
+        recovery_slot_ = platform::nativeRecoverySlot();
+        pending_opens_.deferStartup(upload_target);
+        return;
     }
     installProject(emptyProject(), false);
 }
@@ -5446,18 +5457,20 @@ void App::Impl::startDesktopProject() {
 void App::Impl::pollOpenFiles() {
     // Keep each Open event together. Never interrupt a Save/Discard/Cancel
     // decision, even if another event arrives during a nested AppKit run loop.
-    if (open_requests_.empty() || pending_change_ || !active_modals.empty() || quit) {
+    if (pending_change_ || !active_modals.empty() || quit) {
         return;
     }
-    auto files = std::move(open_requests_.front());
-    open_requests_.pop_front();
+    auto files = pending_opens_.next(launch);
+    if (files.empty()) {
+        return;
+    }
     last_activity_time = stm_now();
     try {
-        platform::openNativeFiles(*App::instance(), files);
+        platform::openNativeFiles(owner, files);
     } catch (const std::exception &error) {
         notifications.error(std::format("Could not open files: {}", error.what()));
     }
-    if (desktop_launch_.needsEmptyProject(upload_target)) {
+    if (pending_opens_.needsEmptyProject(upload_target)) {
         installProject(emptyProject(), false);
     }
 }
@@ -5467,18 +5480,6 @@ void App::Impl::bindPlatformActions(ui::UiActions &actions) {
         actions.cancel_event_load = [this]() {
             requestEvents();
             undecided_json.clear();
-        };
-    }
-    if (cfg.desktop_app) {
-        actions.export_png = [this]() {
-            platform_->pickPngPath(
-                makeScreenshotFilename(), [this](std::string path, std::string error) {
-                    if (path.empty()) {
-                        notifications.error(error);
-                        return;
-                    }
-                    exporter_.request(export_settings, quality, displayReady(), std::move(path));
-                });
         };
     }
 #ifdef NH_VIEWER_NATIVE_DIALOG
@@ -5506,8 +5507,8 @@ void App::Impl::bindPlatformActions(ui::UiActions &actions) {
 }
 
 void App::queueOpenFiles(std::vector<std::filesystem::path> files) {
-    if (!files.empty()) {
-        impl_->open_requests_.push_back(std::move(files));
+    if (impl_->launch.queue_files) {
+        impl_->launch.queue_files(std::move(files));
     }
 }
 
@@ -5532,7 +5533,7 @@ void App::addProjectPaths(std::span<std::filesystem::path> paths) {
         std::vector<std::filesystem::path> companions(paths.begin() + 1, paths.end());
         impl_->requestProjectChange(ProjectChange::Replace, std::move(archive), false,
                                     [this, files = std::move(companions)]() mutable {
-                                        impl_->open_requests_.push_front(std::move(files));
+                                        impl_->pending_opens_.afterInstall(std::move(files));
                                     });
         return;
     }
@@ -5708,7 +5709,8 @@ std::unique_ptr<App> &slot() {
 
 App *App::instance() { return slot().get(); }
 
-App::App(PrivateTag /*tag*/, Config cfg) : impl_(std::make_unique<Impl>(std::move(cfg))) {
+App::App(PrivateTag /*tag*/, Config cfg, LaunchHooks launch)
+    : impl_(std::make_unique<Impl>(*this, std::move(cfg), std::move(launch))) {
     // Construct Platform after the App body is in place so it can
     // hold a back-reference to *this. The Platform pImpl is defined
     // per-TU (platform_macos.mm / platform_native_default.cpp / platform_web.cpp); whichever TU
@@ -5718,11 +5720,11 @@ App::App(PrivateTag /*tag*/, Config cfg) : impl_(std::make_unique<Impl>(std::mov
 
 App::~App() = default;
 
-App::Handle::Handle(Config cfg) {
+App::Handle::Handle(Config cfg, LaunchHooks launch) {
     if (slot()) {
         throw std::logic_error("App::Handle constructed while another is alive");
     }
-    slot() = std::make_unique<App>(App::PrivateTag{}, std::move(cfg));
+    slot() = std::make_unique<App>(App::PrivateTag{}, std::move(cfg), std::move(launch));
 }
 
 App::Handle::~Handle() {

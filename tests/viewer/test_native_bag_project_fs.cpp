@@ -2,7 +2,6 @@
 
 #include <detail/file_io.hpp>
 #include <viewer/archive_export.hpp>
-#include <viewer/event_file.hpp>
 #include <viewer/log_sink.hpp>
 #include <viewer/native_bag_project_fs.hpp>
 #include <viewer/project_change.hpp>
@@ -165,37 +164,6 @@ TEST_CASE("NativeBagProjectFs rejects path-shaped filenames", "[viewer][native_b
 
     REQUIRE(bag.progress().empty());
     REQUIRE(bag.list("").empty());
-}
-
-TEST_CASE("Desktop launch falls back to loose files only for a rejected first archive batch",
-          "[viewer][native_bag_project_fs]") {
-    using namespace nodehammer::viewer;
-    NativeBagProjectFs sandbox;
-    DesktopProjectLaunch launch;
-    std::vector<std::filesystem::path> files{"run.nhe", sandbox.storageDir() / "bad.NHPROJ"};
-    SECTION("a corrupt archive leaves the startup project in place") {
-        nodehammer::detail::file_io::writeFile(files.back(), bytes("broken"));
-        REQUIRE(launch.deferForArchive(files, 1));
-        REQUIRE(orderProjectDrop(files));
-        REQUIRE(ArchiveProjectFs(files.front()).status() == ProjectFsStatus::Error);
-        CHECK(launch.needsEmptyProject(1));
-    }
-    SECTION("ambiguous archive batches are refused before opening either archive") {
-        files.emplace_back("other.nhproj");
-        REQUIRE(launch.deferForArchive(files, 1));
-        REQUIRE_FALSE(orderProjectDrop(files));
-        CHECK(launch.needsEmptyProject(1));
-    }
-    SECTION("a successful replacement and subsequent failed opens keep the new project") {
-        REQUIRE(launch.deferForArchive(files, 1));
-        CHECK_FALSE(launch.needsEmptyProject(2));
-        CHECK_FALSE(launch.needsEmptyProject(2));
-    }
-    SECTION("a loose-file launch already has its own session") {
-        files.pop_back();
-        CHECK_FALSE(launch.deferForArchive(files, 1));
-    }
-    CHECK_FALSE(launch.needsEmptyProject(1));
 }
 
 TEST_CASE("NativeBagProjectFs restores the exclusive loose project until explicitly discarded",

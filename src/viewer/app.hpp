@@ -1,6 +1,7 @@
 #pragma once
 
 #include <viewer/config.hpp>
+#include <viewer/launch_hooks.hpp>
 #include <viewer/png_export.hpp>
 
 #include <cstddef>
@@ -54,7 +55,7 @@ class App {
     /// `unique_ptr` and is destroyed at program exit.
     class Handle {
       public:
-        explicit Handle(Config cfg);
+        explicit Handle(Config cfg, LaunchHooks launch = {});
         ~Handle();
         Handle(const Handle &) = delete;
         Handle &operator=(const Handle &) = delete;
@@ -228,7 +229,7 @@ class App {
     // the .cpp; nothing else can manipulate it from this header.
     struct Impl;
 
-    App(PrivateTag, Config cfg);
+    App(PrivateTag, Config cfg, LaunchHooks launch);
 
   private:
     std::unique_ptr<Impl> impl_;
