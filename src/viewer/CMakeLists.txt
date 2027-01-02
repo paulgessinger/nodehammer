@@ -14,6 +14,7 @@
 #
 # Per-platform splits (selected via $<IF:$<BOOL:${EMSCRIPTEN}>,…,…>):
 #   scene_build_job_*   — std::thread (native) or polled state machine (web)
+#   publisher_*         — filesystem worker or browser package assembly
 #   platform_*          — EM_JS / KEEPALIVE shims live in the web variant
 #
 # (UrlProjectFs / url_project_fs_web.cpp were retired in the §0 reshape: web
@@ -58,6 +59,7 @@ function(nh_add_viewer_lib name sokol_lib backend)
 
     add_library(${name} STATIC
         ${_dir}/app.cpp
+        $<IF:$<BOOL:${EMSCRIPTEN}>,${_dir}/publisher_web.cpp,${_dir}/publisher_native.cpp>
         ${_dir}/bench_runner.cpp
         ${_dir}/build_controller.cpp
         ${_dir}/scene_renderer.cpp

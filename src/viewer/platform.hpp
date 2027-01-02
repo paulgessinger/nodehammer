@@ -220,8 +220,8 @@ class Platform {
     [[nodiscard]] PublishedSite publishedSite() const;
     void choosePublishFile(std::uint32_t request);
     void clearPublishFile();
-    /// Stage the runtime and optional recording via App::addPackageFile and
-    /// App::finalizePackage. The recording can come from the site or a File.
+    /// Stage the runtime and optional recording via Publisher::addPackageFile
+    /// and Publisher::finalizePackage. The recording can come from the site or a File.
     void fetchRuntimeForPublish(bool include_recording, bool reuse_published);
 #endif
 

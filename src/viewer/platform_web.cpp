@@ -9,6 +9,7 @@
 #include <viewer/event_source.hpp>
 #include <viewer/platform.hpp>
 #include <viewer/project_fs.hpp>
+#include <viewer/publisher.hpp>
 #include <viewer/web_touch_input.hpp>
 #include <viewer/zip_working_set.hpp>
 #include <web/publication.hpp>
@@ -1154,7 +1155,7 @@ void nh_viewer_open_archive(const std::uint8_t *data, std::size_t size) {
 EMSCRIPTEN_KEEPALIVE
 int nh_viewer_publish_file(std::uint32_t request, const char *name, const char *error) {
     auto *app = nodehammer::viewer::App::instance();
-    return app && name && error && app->onPublishFile(request, name, error);
+    return app && name && error && app->publisher().onPublishFile(request, name, error);
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -1163,14 +1164,14 @@ void nh_viewer_publish_add_file(const char *name, const std::uint8_t *data, std:
     if (app == nullptr || name == nullptr) {
         return;
     }
-    app->addPackageFile(name, std::as_bytes(std::span{data, size}));
+    app->publisher().addPackageFile(name, std::as_bytes(std::span{data, size}));
 }
 
 EMSCRIPTEN_KEEPALIVE
 void nh_viewer_publish_finalize(const char *error) {
     auto *app = nodehammer::viewer::App::instance();
     if (app != nullptr) {
-        app->finalizePackage(error ? error : "");
+        app->publisher().finalizePackage(error ? error : "");
     }
 }
 
