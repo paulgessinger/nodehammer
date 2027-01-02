@@ -72,8 +72,9 @@ targets, compatible packages or FetchContent. To build offline, provide any
 missing sources through `FETCHCONTENT_SOURCE_DIR_<NAME>` overrides for
 `GLM`, `UNORDERED_DENSE`, `FLATBUFFERS`, `NLOHMANN_JSON` and `ZSTD`. A fetched FlatBuffers
 build supplies `flatc` on native builds. Installed packages and cross builds
-need a compatible host compiler for the schemas. Generated schema headers
-stay in the build tree.
+need a host `flatc` matching the exact FlatBuffers header version. For cross
+builds, set `-DNH_CONNECTOR_FLATC_EXE=/path/to/host/flatc` to override host
+program discovery. Generated schema headers stay in the build tree.
 
 ## Installed SDK components
 

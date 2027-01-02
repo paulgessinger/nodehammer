@@ -90,14 +90,41 @@ if(NODEHAMMER_WITH_GEOMODEL)
 endif()
 
 set(NH_FBS_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated/flatbuffers)
-if(TARGET flatbuffers::flatc)
+if(CMAKE_CROSSCOMPILING AND NH_CONNECTOR_FLATC_EXE)
+    set(NH_CONNECTOR_FLATC "${NH_CONNECTOR_FLATC_EXE}")
+elseif(TARGET flatbuffers::flatc AND (NOT CMAKE_CROSSCOMPILING OR NH_PARENT_FLATC_IMPORTED))
     set(NH_CONNECTOR_FLATC flatbuffers::flatc)
 elseif(TARGET flatc AND NOT CMAKE_CROSSCOMPILING)
     set(NH_CONNECTOR_FLATC flatc)
 else()
-    find_program(NH_CONNECTOR_FLATC_EXE flatc REQUIRED)
+    find_program(NH_CONNECTOR_FLATC_EXE flatc REQUIRED NO_CMAKE_FIND_ROOT_PATH)
     set(NH_CONNECTOR_FLATC "${NH_CONNECTOR_FLATC_EXE}")
 endif()
+
+# Installed packages and PATH can supply different releases, especially
+# when the schema compiler runs on the host of a cross build. In-tree flatc
+# is built alongside its headers. Generated headers also assert the version.
+if(NH_FLATBUFFERS_VERSION)
+    if(TARGET "${NH_CONNECTOR_FLATC}")
+        get_target_property(_nh_flatc_imported "${NH_CONNECTOR_FLATC}" IMPORTED)
+        if(_nh_flatc_imported)
+            get_target_property(_nh_flatc_path "${NH_CONNECTOR_FLATC}" LOCATION)
+        endif()
+    else()
+        set(_nh_flatc_path "${NH_CONNECTOR_FLATC}")
+    endif()
+    if(_nh_flatc_path)
+        execute_process(COMMAND "${_nh_flatc_path}" --version
+            OUTPUT_VARIABLE _nh_flatc_version OUTPUT_STRIP_TRAILING_WHITESPACE
+            COMMAND_ERROR_IS_FATAL ANY)
+        if(NOT _nh_flatc_version STREQUAL "flatc version ${NH_FLATBUFFERS_VERSION}")
+            message(FATAL_ERROR
+                "FlatBuffers ${NH_FLATBUFFERS_VERSION} requires matching flatc. "
+                "Found '${_nh_flatc_version}' at ${_nh_flatc_path}.")
+        endif()
+    endif()
+endif()
+
 set(NH_CONNECTOR_GENERATED "")
 foreach(_nh_schema IN ITEMS semantic shared event)
     set(_nh_input ${CMAKE_CURRENT_SOURCE_DIR}/schemas/${_nh_schema}.fbs)

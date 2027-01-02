@@ -3,6 +3,7 @@
 #include <tessellation/flat_triangle.hpp>
 
 #include <manifold/manifold.h>
+#include <manifold/version.h>
 
 #include <detail/overloaded.hpp>
 
@@ -155,7 +156,11 @@ std::optional<manifold::Manifold> shapeToManifoldBuiltin(const ir::semantic::Sha
                                                          const TessellationParams &params) {
     using detail::overloaded;
     using MaybeManifold = std::optional<manifold::Manifold>;
+#if MANIFOLD_VERSION_MAJOR >= 4
+    const manifold::CircularQuality segments{params.maxSegmentsCircle};
+#else
     const int segments = params.maxSegmentsCircle;
+#endif
 
     return std::visit(
         overloaded{

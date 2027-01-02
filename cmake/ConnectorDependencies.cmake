@@ -123,6 +123,12 @@ function(nh_connector_dependencies)
     endif()
 
     # ── FlatBuffers ──────────────────────────────────────────────────────────────
+    # A parent may import a host tool before we resolve the target runtime.
+    # A compiler exported by the target package itself may not run on the host.
+    if(TARGET flatbuffers::flatc)
+        get_target_property(parent_flatc_imported flatbuffers::flatc IMPORTED)
+        set(NH_PARENT_FLATC_IMPORTED "${parent_flatc_imported}" PARENT_SCOPE)
+    endif()
     FetchContent_Declare(flatbuffers
         SYSTEM
         GIT_REPOSITORY https://github.com/google/flatbuffers.git
@@ -148,6 +154,9 @@ function(nh_connector_dependencies)
             endif()
         endif()
     endif()
+
+    # Keep the installed package version available for the host flatc check.
+    set(NH_FLATBUFFERS_VERSION "${flatbuffers_VERSION}" PARENT_SCOPE)
 
     # Canonical target is flatbuffers::flatbuffers (provided by Conan).
     # FetchContent creates flatbuffers or the header-only FlatBuffers target.
