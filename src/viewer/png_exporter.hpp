@@ -20,8 +20,7 @@ namespace nodehammer::viewer {
 /// WaitGpu → Readback` state machine and the `export_*` member cluster pulled
 /// out of `App::Impl`. The GPU seams (the `ImageReadback` backend, the pure
 /// `downscaleBoxRgba8` / `encodePngRgba8` functions) are orchestrated here; the
-/// App owns the notification surface, the platform save, the screenshot
-/// filename, and the actual `render()` — those are injected as `Deps`.
+/// App supplies notifications, platform delivery and the actual `render()`.
 ///
 /// render() drives the machine cooperatively: each frame the App calls
 /// `preRender()` (allocate the export target + raise the render_active/capture
@@ -41,8 +40,7 @@ class PngExporter {
     /// App-owned effects the exporter can't reach itself.
     struct Deps {
         ui::Notifications *notifications{nullptr};
-        std::function<std::string()> make_filename; // makeScreenshotFilename
-        std::function<bool()> hdr_supported;        // hdrSupported
+        std::function<bool()> hdr_supported; // hdrSupported
         // Interactive delivery (native: write to cwd; web: browser download).
         // Only called when no explicit path was given.
         std::function<std::optional<std::string>(const std::string &filename,
@@ -51,6 +49,9 @@ class PngExporter {
         std::function<void()> on_quit; // sapp_quit
     };
     void configure(Deps deps) { deps_ = std::move(deps); }
+
+    /// Shared by the native save panel and exports without an explicit path.
+    [[nodiscard]] static std::string defaultFilename();
 
     /// Snapshot the live quality + settings and begin an export. `settings` is
     /// clamped in place (so the UI reflects the applied output size + reduced

@@ -1,9 +1,5 @@
 #include <viewer/app.hpp>
 
-#if defined(SOKOL_METAL)
-#include <sokol/macos_capture.hpp>
-#endif
-
 #include "ao_denoise_pass.hpp"
 #include "ao_pass.hpp"
 #include "ao_render_target.hpp"
@@ -86,7 +82,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -169,23 +164,6 @@ void appendUrlFloat(std::string &query, std::string_view name, float value, floa
     if (std::abs(value - default_value) >= 0.0001f) {
         appendUrlParam(query, name, formatUrlFloat(value));
     }
-}
-
-// Timestamped default name for an exported screenshot, e.g.
-// "nodehammer-screenshot-20260524-153012.png".
-std::string makeScreenshotFilename() {
-    const std::time_t t = std::time(nullptr);
-    std::tm tm{};
-#if defined(_WIN32)
-    localtime_s(&tm, &t);
-#else
-    localtime_r(&t, &tm);
-#endif
-    char buf[64];
-    if (std::strftime(buf, sizeof(buf), "nodehammer-screenshot-%Y%m%d-%H%M%S.png", &tm) == 0) {
-        return "nodehammer-screenshot.png";
-    }
-    return std::string{buf};
 }
 
 } // namespace
@@ -395,7 +373,6 @@ struct App::Impl {
     // Pending one-shot startup screenshot (set by App::requestScreenshot before
     // run()). Triggered from onFrame once the scene is loaded and settled.
     bool startup_screenshot_pending{false};
-    bool startup_screenshot_session_{false};
     std::string startup_screenshot_path;
     PngExportSettings startup_screenshot_settings;
 
@@ -903,7 +880,7 @@ void App::Impl::savePersistentState(bool force) {
     // settings at runtime (fixed scale, one-shot background). Keep those
     // transient overrides out of persisted viewer quality so they don't clobber
     // the user's interactive profile.
-    if (!bench_pending_ && !startup_screenshot_session_) {
+    if (!bench_pending_ && !window_customization.startup_screenshot) {
         const std::string render_quality_state = currentRenderQualityStateToml();
         if (force || render_quality_state != last_saved_render_quality_state) {
             platform_->savePersistentText(render_quality_key, render_quality_state);
@@ -1012,12 +989,9 @@ void App::Impl::onInit() {
         }
     });
 
-    // Wire the PNG exporter: it owns the export state machine; the App owns the
-    // notification surface, the screenshot filename, the HDR capability query,
-    // the platform save (native cwd / web download), and the quit-on-done hook.
+    // The app supplies notifications, HDR support, platform delivery and quit.
     exporter_.configure(PngExporter::Deps{
         .notifications = &notifications,
-        .make_filename = [] { return makeScreenshotFilename(); },
         .hdr_supported = [] { return hdrSupported(); },
         .save_image =
             [this](const std::string &filename, std::span<const std::byte> bytes) {
@@ -4816,14 +4790,15 @@ void App::Impl::onFrame() {
             exporter_.request(export_settings, quality, displayReady());
             return;
         }
-        launch.choose_export_path(
-            *platform_, makeScreenshotFilename(), [this](std::string path, std::string error) {
-                if (path.empty()) {
-                    notifications.error(error);
-                    return;
-                }
-                exporter_.request(export_settings, quality, displayReady(), std::move(path));
-            });
+        launch.choose_export_path(*platform_, PngExporter::defaultFilename(),
+                                  [this](std::string path, std::string error) {
+                                      if (path.empty()) {
+                                          notifications.error(error);
+                                          return;
+                                      }
+                                      exporter_.request(export_settings, quality, displayReady(),
+                                                        std::move(path));
+                                  });
     };
     ui_actions.geometry_tree = [this]() { return geometryTree(); };
     ui_actions.geometry_action = [this](GeometryAction action, std::size_t index) {
@@ -5317,7 +5292,7 @@ void App::setScene(std::shared_ptr<const ir::render::Scene> scene) {
 
 void App::requestScreenshot(std::string path, PngExportSettings settings) {
     impl_->startup_screenshot_pending = true;
-    impl_->startup_screenshot_session_ = true;
+    impl_->window_customization.startup_screenshot = true;
     impl_->startup_screenshot_path = std::move(path);
     impl_->startup_screenshot_settings = settings;
 }
@@ -5734,11 +5709,6 @@ int App::run() {
     desc.max_dropped_files = 8;
     desc.max_dropped_file_path_length = 1024;
     impl_->platform_->configureWindowDesc(desc, impl_->cfg, impl_->window_customization);
-#if defined(SOKOL_METAL)
-    if (impl_->startup_screenshot_pending) {
-        platform::watchScreenshotFrames();
-    }
-#endif
     // sapp_run on emscripten registers the main loop and returns (older
     // sokol versions did a stack-unwind, current ones don't). The Impl
     // outlives the unwind anyway because App lives in the static slot()

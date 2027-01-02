@@ -3,6 +3,7 @@
 #include "platform_native_common.hpp"
 #import "sokol_macos_delegate.h"
 
+#include <sokol/macos_capture.hpp>
 #include <viewer/app.hpp>
 
 #include <sokol_app.h>
@@ -491,6 +492,9 @@ Platform::~Platform() = default;
 void Platform::configureWindowDesc(sapp_desc & /*desc*/, const Config & /*cfg*/,
                                    const WindowCustomizationRequest &request) {
     impl_->window_request = request;
+    if (request.startup_screenshot) {
+        watchScreenshotFrames();
+    }
 }
 
 void Platform::attachWindow(const WindowCustomizationRequest &request) {

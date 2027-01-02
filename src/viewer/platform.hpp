@@ -64,6 +64,7 @@ struct WindowCustomizationRequest {
     bool hide_titlebar_chrome{false};
     bool track_drag_hover{true};
     bool track_platform_gestures{true};
+    bool startup_screenshot{false}; ///< One-shot capture for the entire window lifetime.
 };
 
 struct WindowChromeState {
