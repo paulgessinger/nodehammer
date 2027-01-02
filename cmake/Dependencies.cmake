@@ -31,7 +31,17 @@ function(nh_find_existing_package name version)
     if(NOT TARGET ${name}::${name}
        AND NOT FETCHCONTENT_TRY_FIND_PACKAGE_MODE STREQUAL "NEVER"
        AND NOT FETCHCONTENT_SOURCE_DIR_${upper_name})
-        find_package(${name} ${version} CONFIG QUIET)
+        # A rejected version clears <name>_DIR. Keep an explicit directory
+        # for the second probe, even if an older system install also exists.
+        set(package_dir "${${name}_DIR}")
+        if(package_dir)
+            find_package(${name} ${version} CONFIG QUIET NO_DEFAULT_PATH)
+            if(NOT ${name}_FOUND)
+                set(${name}_DIR "${package_dir}" CACHE PATH "Directory containing the ${name} config" FORCE)
+            endif()
+        else()
+            find_package(${name} ${version} CONFIG QUIET)
+        endif()
     endif()
 endfunction()
 
