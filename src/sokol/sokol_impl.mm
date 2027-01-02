@@ -10,6 +10,20 @@
 
 #include "macos_capture.hpp"
 
+@implementation _sapp_macos_window_delegate (NodehammerFullScreen)
+
+- (NSApplicationPresentationOptions)window:(NSWindow *)window
+      willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)options {
+    // AppKit gives a pinned fullscreen toolbar an opaque background even
+    // with a transparent title bar. Let it slide out with the menu bar.
+    if (window.toolbar && (options & NSApplicationPresentationAutoHideMenuBar)) {
+        options |= NSApplicationPresentationAutoHideToolbar;
+    }
+    return options;
+}
+
+@end
+
 namespace nodehammer::viewer::platform {
 
 void watchScreenshotFrames() {

@@ -104,9 +104,9 @@ void renderDragOverlay(const ViewerUiContext &ctx) {
 
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
     const float padding = 10.f;
-    const ImVec2 min{viewport->Pos.x + padding, viewport->Pos.y + padding};
-    const ImVec2 max{viewport->Pos.x + viewport->Size.x - padding,
-                     viewport->Pos.y + viewport->Size.y - padding};
+    const ImVec2 min{viewport->WorkPos.x + padding, viewport->WorkPos.y + padding};
+    const ImVec2 max{viewport->WorkPos.x + viewport->WorkSize.x - padding,
+                     viewport->WorkPos.y + viewport->WorkSize.y - padding};
     auto *draw_list = ImGui::GetForegroundDrawList();
     const float rounding = 20.0f;
     draw_list->AddRectFilled(min, max, IM_COL32(80, 120, 180, 200), rounding);
@@ -311,11 +311,14 @@ void renderWelcome(const UiActions &actions) {
 
 void renderExplore(UiState &state, const ViewerUiContext &ctx, const UiActions &actions) {
     state.updateExploreTab(ctx.has_detector);
-    if (!ctx.has_scene && !ctx.can_close_project && !ctx.viewer_locked &&
-        !ctx.archive_fetch_pending && !ctx.build_in_progress && ctx.build_error.empty() &&
-        !ctx.cfg.live_events && !ctx.event_step && !actions.resolve_format &&
-        !actions.cancel_event_load && state.tab != ExploreTab::Events &&
-        (!ctx.project || ctx.project->list("").empty())) {
+    const bool welcome = !ctx.has_scene && !ctx.can_close_project && !ctx.viewer_locked &&
+                         !ctx.archive_fetch_pending && !ctx.build_in_progress &&
+                         ctx.build_error.empty() && !ctx.cfg.live_events && !ctx.event_step &&
+                         !actions.resolve_format && !actions.cancel_event_load &&
+                         state.tab != ExploreTab::Events &&
+                         (!ctx.project || ctx.project->list("").empty());
+    renderLoadingScreen(state, ctx, welcome);
+    if (welcome) {
         renderWelcome(actions);
         return;
     }
@@ -426,7 +429,9 @@ void renderViewerUi(UiState &state, const ViewerUiContext &ctx, const UiActions 
         ImGui::Shortcut(ImGuiKey_H, ImGuiInputFlags_RouteGlobal)) {
         state.setMode(state.mode == DesktopMode::Kiosk ? state.previous_mode : DesktopMode::Kiosk);
     }
-    if (state.mode != DesktopMode::Kiosk) {
+    if (auto *native = ctx.platform_window_state.native_menu) {
+        native->render(state, ctx, actions);
+    } else if (state.mode != DesktopMode::Kiosk) {
         renderMenuBar(state, ctx, actions);
     }
     if (state.mode != DesktopMode::Advanced && state.dockspace_built) {
@@ -434,14 +439,14 @@ void renderViewerUi(UiState &state, const ViewerUiContext &ctx, const UiActions 
         ImGui::DockSpace(dockspaceId(), {}, ImGuiDockNodeFlags_KeepAliveOnly);
     }
     if (state.mode == DesktopMode::Kiosk) {
-        renderLoadingScreen(state, ctx);
+        renderLoadingScreen(state, ctx, false);
         renderPresentation(state, ctx, actions);
         return;
     }
-    state.chamber.reset();
     const auto &vp = *ImGui::GetMainViewport();
     float scene_right = vp.WorkPos.x + vp.WorkSize.x;
     if (state.mode == DesktopMode::Advanced) {
+        state.chamber.reset();
         renderWorkspace(state, ctx, actions);
         if (const auto *center = ImGui::DockBuilderGetCentralNode(dockspaceId())) {
             scene_right = center->Pos.x + center->Size.x;

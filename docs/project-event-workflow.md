@@ -1,13 +1,14 @@
 # Opening, saving and sharing events
 
-Choose **Workspace** at the top right for the menus in this guide.
+Choose **Workspace** at the top right for the panels in this guide.
+In the native macOS viewer, you can also choose **View > Workspace**.
 Start with **File > Open archive…** and choose a detector project. The same
 `.nhproj` works in the native and web applications. What you do next determines
 which data travels with it.
 
 | Goal | Action | What a colleague receives |
 | --- | --- | --- |
-| Inspect a run privately | **View > Events > Open events…** or connect a producer | The project stays unchanged. |
+| Inspect a run privately | **File > Open events…** or connect a producer | The project stays unchanged. |
 | Share one collision | **Include current event in project…**, then save or download | A portable `.nhproj` that opens on that event offline. |
 | Publish a run | **File > Publish package…** and choose a recording and starting event | A static site with a separate recording and shareable event links. |
 
@@ -63,8 +64,9 @@ For many events, [pack JiveXML or JSON into an indexed NHE recording](events-cli
 once. Archive members are loaded into memory. A separate indexed recording
 supports file seeks on native and HTTP range requests on the web.
 
-Choose **File > Publish package…** in Workspace or **Save and share > Publish
-package…** in Explore. On a locked site this downloads a separate ZIP with
+Choose **File > Publish package…** in Workspace or in the native macOS
+viewer. In Explore on other platforms and on the web, choose **Save and
+share > Publish package…**. On a locked site this downloads a separate ZIP with
 project editing locked. The original site stays unchanged. Private overlays
 stay local unless you explicitly choose their file as a recording.
 

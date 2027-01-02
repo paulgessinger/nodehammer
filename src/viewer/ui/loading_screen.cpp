@@ -121,14 +121,14 @@ void drawBrand() {
 
 } // namespace
 
-void renderLoadingScreen(UiState &state, const ViewerUiContext &ctx) {
+void renderLoadingScreen(UiState &state, const ViewerUiContext &ctx, bool welcome) {
     const auto phase = ctx.build_session.phase();
     const bool blocked = !ctx.build_error.empty() || phase == BuildPhase::Error ||
                          phase == BuildPhase::WaitingForUser ||
                          (ctx.project && ctx.project->status() == ProjectFsStatus::Error);
     const bool uploading = ctx.has_detector && !ctx.scene_uploaded;
     if (ctx.scene_uploaded || blocked || !ctx.scene_renderer.uploadError().empty() ||
-        !(ctx.archive_fetch_pending || ctx.build_in_progress || uploading ||
+        !(welcome || ctx.archive_fetch_pending || ctx.build_in_progress || uploading ||
           ctx.event_read_pending)) {
         state.chamber.reset();
         return;
@@ -136,9 +136,13 @@ void renderLoadingScreen(UiState &state, const ViewerUiContext &ctx) {
 
     const bool still = ctx.platform_window_state.prefers_reduced_motion;
     drawChamber(state, still);
+    // Explore keeps its interactive welcome card or sidebar and progress toasts.
+    if (!state.showingPresentationLoader()) {
+        return;
+    }
     const auto &vp = *ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(vp.GetCenter(), ImGuiCond_Always, {.5f, .5f});
-    ImGui::SetNextWindowSize({std::min(.82f * vp.Size.x, 344.f), 0});
+    ImGui::SetNextWindowPos(vp.GetWorkCenter(), ImGuiCond_Always, {.5f, .5f});
+    ImGui::SetNextWindowSize({std::min(.82f * vp.WorkSize.x, 344.f), 0});
     constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
                                        ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground |
                                        ImGuiWindowFlags_NoSavedSettings |

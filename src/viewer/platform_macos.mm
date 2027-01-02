@@ -2,9 +2,11 @@
 
 #include "platform_native_common.hpp"
 #import "sokol_macos_delegate.h"
+#import "toolbar_macos.h"
 
 #include <viewer/app.hpp>
 
+#include <imgui.h>
 #include <sokol_app.h>
 
 #import <Cocoa/Cocoa.h>
@@ -24,7 +26,6 @@
 namespace nodehammer::viewer::platform {
 float macDpiScale();
 DragHoverState macDragStateFor(id<NSDraggingInfo> sender, bool active);
-void macPublishChrome(NSWindow *window, Platform::Impl &impl);
 void macPushMagnification(Platform::Impl &impl, NSMagnificationGestureRecognizer *recognizer,
                           CGFloat &last_magnification);
 } // namespace nodehammer::viewer::platform
@@ -71,13 +72,10 @@ void macPushMagnification(Platform::Impl &impl, NSMagnificationGestureRecognizer
 - (instancetype)initWithImpl:(nodehammer::viewer::platform::Platform::Impl *)impl;
 - (void)attachToView:(NSView *)view trackDrag:(BOOL)track_drag trackGestures:(BOOL)track_gestures;
 - (void)detach;
-- (BOOL)beginWindowDragIfToolbarArea:(NSEvent *)event;
 - (void)magnify:(NSMagnificationGestureRecognizer *)recognizer;
 - (void)updateDrag:(id<NSDraggingInfo>)sender active:(BOOL)active;
 - (void)clearDrag;
 - (void)windowDidChangeOcclusionState:(NSNotification *)notification;
-- (void)windowWillEnterFullScreen:(NSNotification *)notification;
-- (void)windowWillExitFullScreen:(NSNotification *)notification;
 @end
 
 namespace nodehammer::viewer::platform {
@@ -85,13 +83,14 @@ namespace nodehammer::viewer::platform {
 struct Platform::Impl {
     App &app;
     NativePickerState pickers;
-    WindowCustomizationRequest window_request;
+    NodehammerToolbar *toolbar{nil};
     PlatformWindowState window_state;
     std::vector<PlatformGestureEvent> gesture_events;
     NodehammerMacWindowBridge *bridge{nil};
 
     explicit Impl(App &app_) : app(app_) {}
     ~Impl() {
+        [toolbar release];
         if (bridge != nil) {
             [bridge detach];
             [bridge release];
@@ -138,24 +137,6 @@ void forwardVoidToSuper(id self, SEL selector, id<NSDraggingInfo> sender) {
     struct objc_super super_info{self, class_getSuperclass(object_getClass(self))};
     using Fn = void (*)(struct objc_super *, SEL, id<NSDraggingInfo>);
     reinterpret_cast<Fn>(objc_msgSendSuper)(&super_info, selector, sender);
-}
-
-void forwardMouseEventToSuper(id self, SEL selector, NSEvent *event) {
-    if (!superclassResponds(self, selector)) {
-        return;
-    }
-    struct objc_super super_info{self, class_getSuperclass(object_getClass(self))};
-    using Fn = void (*)(struct objc_super *, SEL, NSEvent *);
-    reinterpret_cast<Fn>(objc_msgSendSuper)(&super_info, selector, event);
-}
-
-void nhMouseDown(id self, SEL selector, NSEvent *event) {
-    if (auto *bridge = bridgeForObject(self)) {
-        if ([bridge beginWindowDragIfToolbarArea:event]) {
-            return;
-        }
-    }
-    forwardMouseEventToSuper(self, selector, event);
 }
 
 NSDragOperation nhDraggingEntered(id self, SEL selector, id<NSDraggingInfo> sender) {
@@ -207,7 +188,6 @@ Class makeViewSubclass(NSView *view) {
                     "v@:@");
     class_addMethod(subclass, @selector(performDragOperation:),
                     reinterpret_cast<IMP>(nhPerformDragOperation), "B@:@");
-    class_addMethod(subclass, @selector(mouseDown:), reinterpret_cast<IMP>(nhMouseDown), "v@:@");
     objc_registerClassPair(subclass);
     return subclass;
 }
@@ -270,33 +250,6 @@ Class makeViewSubclass(NSView *view) {
     subclass = Nil;
 }
 
-- (BOOL)beginWindowDragIfToolbarArea:(NSEvent *)event {
-    if (view == nil || impl == nullptr || event == nil) {
-        return NO;
-    }
-
-    NSWindow *window = [view window];
-    // traffic_lights_overlap_content is only true in windowed chromeless
-    // mode; in fullscreen the OS owns the title chrome via slide-down,
-    // so we must not steal mouse-down to drag the (non-draggable) window.
-    if (window == nil || !impl->window_request.hide_titlebar_chrome ||
-        !impl->window_state.chrome.traffic_lights_overlap_content) {
-        return NO;
-    }
-
-    const NSPoint location = [view convertPoint:[event locationInWindow] fromView:nil];
-    const NSRect bounds = [view bounds];
-    const CGFloat toolbar_height =
-        std::max<CGFloat>(36.0, impl->window_state.chrome.content_top_inset /
-                                    nodehammer::viewer::platform::macDpiScale());
-    if (location.y < NSMaxY(bounds) - toolbar_height) {
-        return NO;
-    }
-
-    [window performWindowDragWithEvent:event];
-    return YES;
-}
-
 - (void)magnify:(NSMagnificationGestureRecognizer *)incoming_recognizer {
     if (impl == nullptr) {
         return;
@@ -330,42 +283,6 @@ Class makeViewSubclass(NSView *view) {
     }
 }
 
-- (void)windowWillEnterFullScreen:(NSNotification *)notification {
-    NSWindow *win = [notification object];
-    if (win == nil || impl == nullptr) {
-        return;
-    }
-    if (!impl->window_request.hide_titlebar_chrome) {
-        return;
-    }
-    // Drop the chromeless treatment before the transition. With
-    // FullSizeContentView + transparent titlebar, AppKit treats the
-    // chrome as a translucent overlay pinned at the top — the standard
-    // top-edge auto-reveal of the title bar (with traffic lights) and
-    // menu bar doesn't fire. Reverting to a vanilla titled window for
-    // the duration of fullscreen lets AppKit's default behavior work.
-    NSWindowStyleMask mask = [win styleMask];
-    mask &= ~NSWindowStyleMaskFullSizeContentView;
-    [win setStyleMask:mask];
-    [win setTitlebarAppearsTransparent:NO];
-    [win setMovableByWindowBackground:NO];
-}
-
-- (void)windowWillExitFullScreen:(NSNotification *)notification {
-    NSWindow *win = [notification object];
-    if (win == nil || impl == nullptr) {
-        return;
-    }
-    if (!impl->window_request.hide_titlebar_chrome) {
-        return;
-    }
-    NSWindowStyleMask mask = [win styleMask];
-    mask |= NSWindowStyleMaskFullSizeContentView;
-    [win setStyleMask:mask];
-    [win setTitlebarAppearsTransparent:YES];
-    [win setMovableByWindowBackground:YES];
-}
-
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self detach];
@@ -377,51 +294,6 @@ Class makeViewSubclass(NSView *view) {
 namespace nodehammer::viewer::platform {
 
 float macDpiScale() { return static_cast<float>(sapp_dpi_scale()); }
-
-bool macIsFullscreen(NSWindow *window) {
-    return window != nil && ([window styleMask] & NSWindowStyleMaskFullScreen) != 0;
-}
-
-void macPublishChrome(NSWindow *window, Platform::Impl &impl) {
-    if (window == nil) {
-        return;
-    }
-    if (!impl.window_request.hide_titlebar_chrome) {
-        impl.window_state.chrome = {};
-        return;
-    }
-    // Style mask / titlebar attributes were applied once at attach time.
-    // This path runs every frame and only computes the per-frame insets,
-    // so it must not mutate window state — doing so during the fullscreen
-    // animation cancels the transition.
-    const bool fullscreen = macIsFullscreen(window);
-
-    WindowChromeState chrome{};
-    chrome.titlebar_transparent = true;
-    // In fullscreen the system auto-hides the titlebar and slides it down
-    // on top-edge hover, so there are no traffic lights overlapping the
-    // content — let ImGui use the full window.
-    chrome.traffic_lights_overlap_content = !fullscreen;
-    if (!fullscreen) {
-        chrome.content_top_inset = 32.f * macDpiScale();
-        chrome.content_left_inset = 88.f * macDpiScale();
-
-        NSButton *close_button = [window standardWindowButton:NSWindowCloseButton];
-        NSButton *zoom_button = [window standardWindowButton:NSWindowZoomButton];
-        if (close_button != nil && zoom_button != nil) {
-            NSView *button_container = [close_button superview];
-            NSRect close_frame = [button_container convertRect:[close_button frame] toView:nil];
-            NSRect zoom_frame = [button_container convertRect:[zoom_button frame] toView:nil];
-            NSRect union_frame = NSUnionRect(close_frame, zoom_frame);
-            chrome.content_left_inset =
-                static_cast<float>(NSMaxX(union_frame) + 12.0) * macDpiScale();
-            chrome.content_top_inset =
-                static_cast<float>(NSHeight(union_frame) + 20.0) * macDpiScale();
-        }
-    }
-
-    impl.window_state.chrome = chrome;
-}
 
 DragHoverState macDragStateFor(id<NSDraggingInfo> sender, bool active) {
     DragHoverState state{};
@@ -489,14 +361,10 @@ Platform::Platform(App &app) : impl_(std::make_unique<Impl>(app)) {}
 Platform::~Platform() = default;
 
 void Platform::configureWindowDesc(sapp_desc & /*desc*/, const Config & /*cfg*/,
-                                   const WindowCustomizationRequest &request) {
-    impl_->window_request = request;
-}
+                                   const WindowCustomizationRequest & /*request*/) {}
 
 void Platform::attachWindow(const WindowCustomizationRequest &request) {
-    impl_->window_request = request;
     impl_->window_state.supports_window_restoration = request.restore_placement;
-    impl_->window_state.supports_hidden_titlebar = request.hide_titlebar_chrome;
     impl_->window_state.supports_pinch_gesture = request.track_platform_gestures;
     impl_->window_state.prefers_reduced_motion =
         [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
@@ -505,13 +373,6 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
     NSView *view = [window contentView];
     if (window == nil || view == nil) {
         return;
-    }
-
-    if (request.restore_placement) {
-        NSString *autosave_name = [NSString stringWithUTF8String:request.persistence_id.c_str()];
-        [window setFrameUsingName:autosave_name force:NO];
-        [window setFrameAutosaveName:autosave_name];
-        [window setRestorable:YES];
     }
 
     // The CLI viewer has no main menu. Without one, AppKit's "auto-show
@@ -531,22 +392,26 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
         [NSApp setMainMenu:menubar];
     }
 
-    if (request.hide_titlebar_chrome) {
-        // Chromeless windowed mode: title bar is transparent, content
-        // extends behind it via FullSizeContentView, traffic lights
-        // overlap the imgui content. Applied ONCE — the windowWill*
-        // handlers strip and restore these around fullscreen, since
-        // AppKit's top-edge auto-reveal won't work while they're set.
-        [window setStyleMask:([window styleMask] | NSWindowStyleMaskFullSizeContentView)];
-        [window setTitleVisibility:NSWindowTitleVisible];
-        [window setTitlebarAppearsTransparent:YES];
-        [window setMovableByWindowBackground:YES];
-        if (@available(macOS 10.14, *)) {
-            [window setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
-        }
-        [window setCollectionBehavior:([window collectionBehavior] |
-                                       NSWindowCollectionBehaviorFullScreenPrimary)];
-        macPublishChrome(window, *impl_);
+    if (@available(macOS 10.14, *)) {
+        [window setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
+    }
+    [window setBackgroundColor:[NSColor colorWithSRGBRed:26.0 / 255.0
+                                                   green:27.0 / 255.0
+                                                    blue:30.0 / 255.0
+                                                   alpha:1.0]];
+    if (@available(macOS 11.0, *)) {
+        [window setTitlebarSeparatorStyle:NSTitlebarSeparatorStyleNone];
+    }
+
+    if (request.use_native_menu) {
+        impl_->toolbar = [[NodehammerToolbar alloc] initWithWindow:window];
+        impl_->window_state.native_menu = &impl_->toolbar->menu;
+    }
+    if (request.restore_placement) {
+        NSString *autosave_name = [NSString stringWithUTF8String:request.persistence_id.c_str()];
+        [window setFrameUsingName:autosave_name force:NO];
+        [window setFrameAutosaveName:autosave_name];
+        [window setRestorable:YES];
     }
 
     impl_->bridge = [[NodehammerMacWindowBridge alloc] initWithImpl:impl_.get()];
@@ -559,15 +424,6 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
                selector:@selector(windowDidChangeOcclusionState:)
                    name:NSWindowDidChangeOcclusionStateNotification
                  object:window];
-    [center addObserver:impl_->bridge
-               selector:@selector(windowWillEnterFullScreen:)
-                   name:NSWindowWillEnterFullScreenNotification
-                 object:window];
-    [center addObserver:impl_->bridge
-               selector:@selector(windowWillExitFullScreen:)
-                   name:NSWindowWillExitFullScreenNotification
-                 object:window];
-
     if (request.track_drag_hover) {
         DragHoverState state{};
         state.supported = true;
@@ -582,9 +438,18 @@ void Platform::handleWindowEvent(const sapp_event *ev) {
 }
 
 void Platform::beginFrameWindowSync() {
-    NSWindow *window = (__bridge NSWindow *)sapp_macos_get_window();
-    if (window != nil) {
-        macPublishChrome(window, *impl_);
+    // attachWindow runs before ImGui exists. Install the callback on the first
+    // frame, then use AppKit's live layout as the toolbar and fullscreen change.
+    if (impl_->toolbar && !ImGui::GetPlatformIO().Platform_GetWindowWorkAreaInsets) {
+        ImGui::GetPlatformIO().Platform_GetWindowWorkAreaInsets = [](ImGuiViewport *) {
+            NSWindow *window = (__bridge NSWindow *)sapp_macos_get_window();
+            NSView *view = window.contentView;
+            // Both AppKit and ImGui use logical points. Only inset the panels,
+            // leaving rendering and mouse picking in full-window coordinates.
+            const NSRect layout = [view convertRect:window.contentLayoutRect fromView:nil];
+            const CGFloat top = NSMaxY(view.bounds) - NSMaxY(layout);
+            return ImVec4{0.f, std::max(0.f, static_cast<float>(top)), 0.f, 0.f};
+        };
     }
 }
 

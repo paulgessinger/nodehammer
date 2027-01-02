@@ -8,9 +8,12 @@ on Windows and runtime checks on Linux and in browsers are listed
 
 ## Export a screenshot
 
-In Explore, click the camera button or choose **Save and share > Export PNG**.
-In Workspace, choose **File > Export PNG**. The desktop app asks where to save
-the screenshot before rendering. Cancelling the save dialog skips the export.
+Choose **File > Export PNG** in Workspace or in the native macOS viewer.
+In Explore on other platforms and on the web, choose **Save and share > Export PNG**.
+The camera button also works in Explore on all platforms.
+
+The desktop app asks where to save the screenshot before rendering.
+Cancelling the save dialog skips the export.
 A viewer launched from the command line saves to the working directory, and
 the web viewer starts a browser download.
 

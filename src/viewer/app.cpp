@@ -40,6 +40,7 @@
 #include "scene_renderer.hpp"
 #include "ui/controls.hpp"
 #include "ui/icon_font.hpp"
+#include "ui/menu_bar.hpp"
 #include "ui/notifications.hpp"
 #include "ui/perf_history.hpp"
 #include "ui/publish_dialog.hpp"
@@ -942,6 +943,11 @@ void App::Impl::savePersistentState(bool force) {
 
 void App::Impl::onInit() {
     ui_state.mode = ui::initialDesktopMode(cfg);
+#ifndef __EMSCRIPTEN__
+    // Apply native window colors before graphics initialization can expose
+    // the default white window during a cold launch.
+    platform_->attachWindow(window_customization);
+#endif
     platform::webStartupStatus("Preparing graphics");
 #ifdef __EMSCRIPTEN__
     // Choose the profile before restoring settings. Rotating a phone or
@@ -1141,7 +1147,10 @@ void App::Impl::onInit() {
 
     fb_width = static_cast<uint32_t>(sapp_width());
     fb_height = static_cast<uint32_t>(sapp_height());
+#ifdef __EMSCRIPTEN__
+    // The web platform installs its safe-area callback on the ImGui context.
     platform_->attachWindow(window_customization);
+#endif
     initialized = true;
 #ifdef __EMSCRIPTEN__
     platform::webStartupStatus(archive_fetch_pending ? "Loading project" : "Preparing lighting");
@@ -4521,6 +4530,11 @@ void App::Impl::onFrame() {
     pollOpenFiles();
     pollEventLoad();
 #endif
+    // Native toolbar and menu actions arrive outside Sokol's input stream.
+    if (auto *menu = platform_->windowState().native_menu;
+        menu && menu->pending != ui::MenuCommand::None) {
+        last_activity_time = stm_now();
+    }
     // Resolve idle-mode once per frame: shouldThrottleIdle reads
     // event-loop state (input timestamp, focus, drag hover) that
     // doesn't change during onFrame, so a single read is fine. Used
@@ -4606,7 +4620,7 @@ void App::Impl::onFrame() {
          (!cfg.web_archive_url.empty() && !scene_uploaded &&
           (build_controller_.inProgress() || (scene && scene_renderer.uploadError().empty()))));
     const bool keep_loop_awake = exporting || startup_screenshot_pending || present_fallback ||
-                                 (ui_state.chamber && !jobsRunning()) ||
+                                 (ui_state.showingPresentationLoader() && !jobsRunning()) ||
                                  pending_change_.has_value() || (web_starting && !loading_project);
 
     // Idle gate, with a dynamic cadence based on whether there's
@@ -4652,7 +4666,9 @@ void App::Impl::onFrame() {
     // (This is the focused counterpart to the unfocused idle gate above; that
     // one skips entirely / 30 Hz when backgrounded.)
     if (quality.pause_when_static && !keep_loop_awake) {
-        constexpr double kIdleFrameInterval = 1.0 / 12.0; // ~12 Hz when parked
+        // Animate the Explore welcome screen at 30 Hz while focused.
+        const bool animate = ui_state.chamber && !platform_window_state.prefers_reduced_motion;
+        const double idle_frame_interval = animate ? 1.0 / 30.0 : 1.0 / 12.0;
         const bool drag_hover = platform_ && platform_->windowState().drag_hover.active;
         // Toasts never render in surface mode, so they must not hold full rate there
         // (nothing expires them); the host camera animation does need it.
@@ -4662,7 +4678,7 @@ void App::Impl::onFrame() {
             (cfg.presentation != PresentationMode::Surface && notifications.hasActiveToasts()) ||
             camera_transition_.active() || event_session.animation.playing();
         if (!full_rate && last_time != 0 &&
-            stm_sec(stm_diff(stm_now(), last_time)) < kIdleFrameInterval) {
+            stm_sec(stm_diff(stm_now(), last_time)) < idle_frame_interval) {
             // Re-present the last full frame with a cheap blit instead of an
             // early return. sokol issues a D3D11 Present() unconditionally after
             // this callback returns, and on the flip-model swapchain a frame we
@@ -4858,6 +4874,7 @@ void App::Impl::onFrame() {
         .event_instances = event_renderer.lastFrameStats().instances,
         .geometry = geometry ? &*geometry : nullptr,
         .viewer_locked = viewer_locked_,
+        .menu_blocked = quit || pending_change_ || publication || !active_modals.empty(),
     };
 
     using ProjectRequest = ui::UiActions::ProjectRequest;
@@ -5146,7 +5163,7 @@ void App::Impl::onFrame() {
             renderActiveModal();
         }
         notifications.render(ui_state.compact || ui_state.mode == ui::DesktopMode::Kiosk,
-                             ui_state.chamber.has_value());
+                             ui_state.showingPresentationLoader());
     }
 
     // Headless screenshot: once the scene is loaded, uploaded, lit and framed,
@@ -5511,12 +5528,6 @@ void App::queueOpenFiles(std::vector<std::filesystem::path> files) {
     }
 }
 
-void App::openFilePicker() {
-    if (!impl_->pending_change_ && impl_->active_modals.empty() && !impl_->quit) {
-        impl_->platform_->openFilePicker();
-    }
-}
-
 void App::addProjectPaths(std::span<std::filesystem::path> paths) {
     if (!orderProjectDrop(paths)) {
         onEventPickerError("Open one project archive at a time.");
@@ -5784,6 +5795,9 @@ int App::run() {
     desc.enable_dragndrop = true;
     desc.max_dropped_files = 8;
     desc.max_dropped_file_path_length = 1024;
+    impl_->window_customization.use_native_menu =
+        impl_->cfg.presentation == PresentationMode::Interactive &&
+        !impl_->startup_screenshot_pending && !impl_->bench_pending_;
     impl_->platform_->configureWindowDesc(desc, impl_->cfg, impl_->window_customization);
 #if defined(SOKOL_METAL)
     if (impl_->startup_screenshot_pending) {

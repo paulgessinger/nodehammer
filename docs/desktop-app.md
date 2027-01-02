@@ -15,12 +15,18 @@ just app
 open build/app/Nodehammer.app
 ```
 
-Use **File > Open…** (⌘O), drag files onto the window or open a document
+Use **File > Open files…** (⌘O), drag files onto the window or open a document
 from Finder. With no document, the app resumes the viewer's saved loose
 files or starts empty in Explore. It never watches Finder's working directory.
 Opening a document at launch leaves an existing recovery session alone.
 If that session is occupied, save new loose files as a project before quitting.
 Interactive [PNG export](png-export.md) asks for a destination.
+
+The app and the viewer launched from the command line share the macOS
+menu bar. Use **File** to open, save, export or publish. Switch modes in
+the toolbar or the **View** menu. In full screen, move the pointer to the
+top of the screen to reveal the toolbar and menu bar. In Workspace,
+**View** also lets you show and hide panels.
 
 The development build defaults to the selected SDK's macOS version when no
 deployment target is set. It omits the web runtime, so Publish may ask for
@@ -147,7 +153,7 @@ and the CLI/SDK archive merge. This job needs no Apple or Sparkle credentials.
   `com.paulgessinger.nodehammer`. ROOT, DD4hep, Geant4 and GeoModel stay off.
 
 To test offline use, unpack the ZIP outside the checkout and open a project.
-Choose **Save and share > Publish package…**, select an empty output folder
+Choose **File > Publish package…**, select an empty output folder
 and leave **Web runtime folder** on automatic. [Publish](../src/viewer/publication.cpp)
 uses the runtime in the app. A selected folder or `NODEHAMMER_WEB_ASSETS`
 takes precedence via the [runtime locator](../src/web/runtime_locator.cpp).
