@@ -90,7 +90,6 @@ class App {
 #ifndef __EMSCRIPTEN__
     /// OS file-open requests arrive on the main thread, even before the window exists.
     void queueOpenFiles(std::vector<std::filesystem::path> files);
-    void openFilePicker();
 
     /// Open one batch. If it includes an archive, add its companion files
     /// only after the replacement succeeds. May reorder the paths.

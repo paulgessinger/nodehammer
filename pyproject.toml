@@ -145,7 +145,8 @@ exclude = [
     # distribution that has no use for it at all.
     "/packaging/web/src/nodehammer_web/runtime",
     "/analysis",
-    "/branding",
+    "/branding/nodehammer.icon",
+    "/branding/full_logo.pdf",
     "/build",
     "/docs",
     "/web",

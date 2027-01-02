@@ -37,12 +37,6 @@
     }
 }
 
-- (void)nodehammerOpenFiles:(id)sender {
-    if (auto *app = nodehammer::viewer::App::instance()) {
-        app->openFilePicker();
-    }
-}
-
 - (void)nodehammerAbout:(id)sender {
     NSString *revision = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NHSourceRevision"];
     if (!revision.length) {
@@ -76,9 +70,6 @@ void installMenu() {
     [app addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
     [app addItem:[NSMenuItem separatorItem]];
     [app addItemWithTitle:@"Quit Nodehammer" action:@selector(terminate:) keyEquivalent:@"q"];
-    NSMenu *file = addMenu(@"File");
-    [file addItemWithTitle:@"Open…" action:@selector(nodehammerOpenFiles:) keyEquivalent:@"o"];
-    [file addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
     [NSApp setMainMenu:bar];
 }
 

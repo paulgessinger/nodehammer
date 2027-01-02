@@ -9,7 +9,7 @@
 
 namespace nodehammer::viewer::ui {
 
-/// The Present loader, in viewport-local logical pixels. Construction produces
+/// The Explore and Present background, in viewport-local logical pixels. Construction produces
 /// a still frame, so reduced motion needs no timer or special drawing code.
 class CloudChamber {
   public:

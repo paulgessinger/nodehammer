@@ -95,6 +95,11 @@ struct UiState {
     bool url_sync_camera{true};
     bool url_sync_view{true};
 
+    // Only Present draws its own progress bar over the chamber.
+    [[nodiscard]] bool showingPresentationLoader() const {
+        return mode == DesktopMode::Kiosk && chamber.has_value();
+    }
+
     void setMode(DesktopMode next) {
         if (mode != DesktopMode::Kiosk) {
             previous_mode = mode;
@@ -303,6 +308,7 @@ struct ViewerUiContext {
     std::uint32_t event_draws{}, event_instances{};
     const DetectorTree *geometry{};
     bool viewer_locked{};
+    bool menu_blocked{};
 };
 
 } // namespace ui

@@ -1,4 +1,5 @@
 #include <viewer/ui/cloud_chamber.hpp>
+#include <viewer/ui/ui_context.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -74,4 +75,15 @@ TEST_CASE("CloudChamber caps mist even under continuous clicks") {
         chamber.advance(.1f);
         CHECK(chamber.droplets().size() <= 11000);
     }
+}
+
+TEST_CASE("Explore keeps progress notifications while Present shows progress in the chamber") {
+    using namespace nodehammer::viewer::ui;
+    UiState state;
+    state.chamber.emplace(800, 600);
+    CHECK_FALSE(state.showingPresentationLoader());
+    state.setMode(DesktopMode::Kiosk);
+    CHECK(state.showingPresentationLoader());
+    state.chamber.reset();
+    CHECK_FALSE(state.showingPresentationLoader());
 }

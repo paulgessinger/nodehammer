@@ -371,11 +371,15 @@ if(NOT EMSCRIPTEN AND NODEHAMMER_WITH_VIEWER)
     target_sources(nodehammer_tests PRIVATE
         viewer/test_build_controller.cpp
         viewer/test_cloud_chamber.cpp
+        viewer/test_menu_bar.cpp
         viewer/test_scene_build_job.cpp
         viewer/test_watched_filesystem_project_fs.cpp
     )
+    if(TARGET nodehammer_app)
+        target_sources(nodehammer_tests PRIVATE viewer/test_toolbar_macos.mm)
+    endif()
     # Exercise the real worker without exposing backend defines to the test suite.
-    target_link_libraries(nodehammer_tests PRIVATE $<LINK_ONLY:nodehammer_viewer>)
+    target_link_libraries(nodehammer_tests PRIVATE $<LINK_ONLY:nodehammer_viewer> sokol::headers)
 endif()
 
 target_compile_definitions(nodehammer_tests PRIVATE

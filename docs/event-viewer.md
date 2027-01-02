@@ -1,6 +1,7 @@
 # Event display
 
-Choose **Open > ODD demo event** in Explore. The two synthetic
+In Explore, choose **File > ODD demo event** in the native macOS viewer
+or **Open > ODD demo event** in other viewers. The two synthetic
 collisions and the sensor example use the C++ event builder. You can also
 start the native viewer with just the events, without loading any geometry.
 
@@ -288,9 +289,10 @@ nodehammer viewer open --event-file run.nhe --event-index 1
 
 ## Load JSON
 
-In Explore, choose **Open > Open events…**. In the native and web
-viewers the file stays local, even on a locked detector, and leaves the
-saved project unchanged. **Unload** removes the overlay. For a JSON file
+In Explore, choose **File > Open events…** in the native macOS viewer
+or **Open > Open events…** in other viewers. The file stays local,
+even on a locked detector, and leaves the saved project unchanged.
+**Unload** removes the overlay. For a JSON file
 already in **Project**, right-click it and choose **Open events**.
 
 The viewer detects Phoenix or EDM4hep from the collections inside each

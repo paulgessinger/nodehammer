@@ -21,6 +21,9 @@ namespace nodehammer::viewer {
 class App;
 class ProjectFs;
 struct Config;
+namespace ui {
+struct NativeMenu;
+}
 } // namespace nodehammer::viewer
 
 namespace nodehammer::viewer::platform {
@@ -59,16 +62,9 @@ void openNativeFiles(App &app, std::span<std::filesystem::path> files);
 struct WindowCustomizationRequest {
     std::string persistence_id{"nodehammer.viewer.window"};
     bool restore_placement{true};
-    bool hide_titlebar_chrome{false};
+    bool use_native_menu{true};
     bool track_drag_hover{true};
     bool track_platform_gestures{true};
-};
-
-struct WindowChromeState {
-    bool titlebar_transparent{false};
-    bool traffic_lights_overlap_content{false};
-    float content_top_inset{0.f};
-    float content_left_inset{0.f};
 };
 
 struct DragHoverState {
@@ -81,11 +77,10 @@ struct DragHoverState {
 };
 
 struct PlatformWindowState {
-    WindowChromeState chrome;
+    ui::NativeMenu *native_menu{}; ///< Borrowed from the platform for the viewer lifetime.
     DragHoverState drag_hover;
     bool occluded{false}; ///< Fully covered, distinct from an unfocused but visible window.
     bool supports_window_restoration{false};
-    bool supports_hidden_titlebar{false};
     bool supports_pinch_gesture{false};
     bool prefers_compact_ui{false};
     bool prefers_reduced_motion{false};

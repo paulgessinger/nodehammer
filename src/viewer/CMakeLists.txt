@@ -113,6 +113,17 @@ function(nh_add_viewer_lib name sokol_lib backend)
     add_dependencies(${name} nodehammer_shaders)
     nh_set_compiler_options(${name})
 
+    if(APPLE AND NOT EMSCRIPTEN)
+        # The CLI and Python viewer have no bundle resources. Embed the small
+        # toolbar mark in the viewer library for all three entry points.
+        set(_mark "${CMAKE_SOURCE_DIR}/branding/hexagon.png")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_mark}")
+        file(READ "${_mark}" _mark_bytes HEX)
+        string(REGEX REPLACE "(..)" "0x\\1," _mark_bytes "${_mark_bytes}")
+        file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/include/viewer/toolbar_mark.hpp"
+             CONTENT "constexpr unsigned char toolbar_mark[] = {@_mark_bytes@};\n" @ONLY)
+        target_sources(${name} PRIVATE ${_dir}/toolbar_macos.mm)
+    endif()
     if(NOT EMSCRIPTEN)
         # Native file picker (NFD-extended). The web build uses an HTML
         # <input type=file> + FileSystemAccess API, so it never needs this
