@@ -9,6 +9,7 @@
 #include <viewer/event_source.hpp>
 #include <viewer/platform.hpp>
 #include <viewer/project_fs.hpp>
+#include <viewer/web_touch_input.hpp>
 #include <viewer/zip_working_set.hpp>
 #include <web/publication.hpp>
 #include <web/runtime_locator.hpp>
@@ -764,6 +765,7 @@ struct Platform::Impl {
     WindowCustomizationRequest window_request;
     PlatformWindowState window_state;
     std::vector<PlatformGestureEvent> gesture_events;
+    WebTouchInput touch;
 };
 
 Platform::Platform(App &app) : impl_(std::make_unique<Impl>(app)) {}
@@ -796,11 +798,20 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
 #endif
 }
 
-void Platform::handleWindowEvent(const sapp_event *ev) {
+bool Platform::handleWindowEvent(const sapp_event *ev, bool compact) {
     if (ev->type == SAPP_EVENTTYPE_FILES_DROPPED) {
         impl_->window_state.drag_hover.active = false;
     }
+    return impl_->touch.handle(*ev, compact);
 }
+
+TouchFrame Platform::takeTouchInput() {
+    return {impl_->touch.takeMotion(), impl_->touch.takeTap()};
+}
+
+bool Platform::touchNavigating() const { return impl_->touch.navigating(); }
+
+void Platform::cancelTouch() { impl_->touch.cancel(); }
 
 void Platform::beginFrameWindowSync() {
     impl_->window_state.prefers_compact_ui = nh_viewer_prefers_compact() != 0;

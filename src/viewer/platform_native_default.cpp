@@ -35,10 +35,11 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
     impl_->window_state = {};
 }
 
-void Platform::handleWindowEvent(const sapp_event *ev) {
+bool Platform::handleWindowEvent(const sapp_event *ev, bool /*compact*/) {
     if (ev->type == SAPP_EVENTTYPE_FILES_DROPPED) {
         impl_->window_state.drag_hover.active = false;
     }
+    return false;
 }
 
 void Platform::beginFrameWindowSync() {}

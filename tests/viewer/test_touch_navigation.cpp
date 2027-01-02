@@ -68,6 +68,28 @@ TEST_CASE("Touch navigation combines pinch and pan without orbit or selection") 
     CHECK_FALSE(touch.end({}, one.front()));
 }
 
+TEST_CASE("Cancelling a scene gesture drops late pinch events and resets tap history") {
+    TouchNavigation touch;
+    const auto now = TouchNavigation::Clock::time_point{};
+    const std::array one{glm::vec2{10, 10}};
+    touch.begin(one, now);
+    REQUIRE(touch.end({}, one.front(), now + 10ms));
+
+    touch.begin(std::array{one.front(), glm::vec2{30, 10}}, now + 20ms);
+    touch.cancel();
+    // A focus change can cancel navigation before the fingers lift.
+    const auto motion = touch.move(std::array{one.front(), glm::vec2{50, 10}});
+    CHECK(motion.pan == glm::vec2(0));
+    CHECK(motion.zoom == 1.f);
+    CHECK_FALSE(touch.end(one, {50, 10}, now + 30ms));
+    CHECK_FALSE(touch.end({}, one.front(), now + 40ms));
+
+    touch.begin(one, now + 50ms);
+    const auto tap = touch.end({}, one.front(), now + 60ms);
+    REQUIRE(tap);
+    CHECK_FALSE(tap->double_tap);
+}
+
 TEST_CASE("Touch navigation rebases around extra or coincident fingers") {
     TouchNavigation touch;
     const std::array pair{glm::vec2{10, 10}, glm::vec2{10, 10}};

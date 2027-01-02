@@ -47,7 +47,6 @@
 #include "web_project_persistence.hpp"
 #ifdef __EMSCRIPTEN__
 #include "web_package.hpp"
-#include "web_touch_input.hpp"
 #endif
 
 #include <viewer/archive_export.hpp>
@@ -469,9 +468,6 @@ struct App::Impl {
     std::uint64_t next_modal_id{1};
     std::uint32_t upload_target{1};
     ui::UiState ui_state;
-#ifdef __EMSCRIPTEN__
-    WebTouchInput touch;
-#endif
     bool web_starting{platform::kIsWeb};
     /// Project-tree directory keys the user has expanded, persisted across
     /// sessions through a custom ImGui .ini settings handler (registered in
@@ -944,7 +940,6 @@ void App::Impl::savePersistentState(bool force) {
 void App::Impl::onInit() {
     ui_state.mode = ui::initialDesktopMode(cfg);
     platform::webStartupStatus("Preparing graphics");
-#ifdef __EMSCRIPTEN__
     // Choose the profile before restoring settings. Rotating a phone or
     // switching layouts shouldn't change the lights or trigger another bake.
     platform_->beginFrameWindowSync();
@@ -957,7 +952,6 @@ void App::Impl::onInit() {
         ibl_settings.irradiance_samples = 128;
         ibl_settings.prefilter_samples = 64;
     }
-#endif
     if (cfg.live_events) {
         ui_state.show_events = ui_state.focus_events = true;
     }
@@ -1679,13 +1673,10 @@ void App::Impl::benchCaptureReadback() {
 }
 
 void App::Impl::onEvent(const sapp_event *ev) {
-    platform_->handleWindowEvent(ev);
-#ifdef __EMSCRIPTEN__
-    if (touch.handle(*ev, ui_state.compact)) {
+    if (platform_->handleWindowEvent(ev, ui_state.compact)) {
         last_activity_time = stm_now();
         return;
     }
-#endif
     const bool imgui_handled = ImGui_ImplSokol_HandleEvent(ev);
     if (ev->type == SAPP_EVENTTYPE_MOUSE_SCROLL) {
         handleScrollEvent(ev, imgui_handled);
@@ -2053,9 +2044,7 @@ void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport, bool focus) {
 void App::Impl::tapScene(glm::vec2 pixel, bool focus) {
     if (ui_state.controls_hidden || ui_state.sheet_open) {
         ui_state.controls_hidden = ui_state.sheet_open = false;
-#ifdef __EMSCRIPTEN__
-        touch.cancel();
-#endif
+        platform_->cancelTouch();
         return;
     }
     if (quality.debug_view != DebugView::Overdraw) {
@@ -2070,9 +2059,7 @@ void App::Impl::updateCameraInput() {
     // Keep clicks on the loading screen out of the scene, including releases
     // that arrive after the first detector frame.
     const bool covered = ui_state.chamber.has_value() || web_starting;
-#ifdef __EMSCRIPTEN__
-    const auto motion = touch.takeMotion();
-    const auto tap = touch.takeTap();
+    const auto [motion, tap] = platform_->takeTouchInput();
     if (!covered && content().interactive()) {
         if (motion.orbit != glm::vec2{}) {
             camera.orbit(motion.orbit.x * 0.005f, motion.orbit.y * 0.005f);
@@ -2090,7 +2077,6 @@ void App::Impl::updateCameraInput() {
         (content().interactive() || ui_state.sheet_open || ui_state.controls_hidden)) {
         tapScene(tap->position, tap->double_tap);
     }
-#endif
     if (covered || !content().interactive()) {
         scene_click_armed = false;
         pending_scroll_x = 0.f;
@@ -3257,15 +3243,9 @@ void App::Impl::tickCameraTransition() {
         return;
     }
     // User input takes over immediately rather than fighting the transition.
-#ifdef __EMSCRIPTEN__
-    if (touch.navigating()) {
-        camera_transition_.cancel();
-        return;
-    }
-#endif
     const ImGuiIO &io = ImGui::GetIO();
-    if (io.MouseDown[0] || io.MouseDown[2] || pending_scroll_x != 0.f || pending_scroll_y != 0.f ||
-        !platform_gesture_events.empty()) {
+    if (platform_->touchNavigating() || io.MouseDown[0] || io.MouseDown[2] ||
+        pending_scroll_x != 0.f || pending_scroll_y != 0.f || !platform_gesture_events.empty()) {
         camera_transition_.cancel();
         return;
     }
