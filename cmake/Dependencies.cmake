@@ -22,6 +22,19 @@ FetchContent_Declare(CLI11
 )
 FetchContent_MakeAvailable(CLI11)
 
+# Upstream httplib checks the requested minor version and Manifold checks
+# the major. A single version range cannot cross those boundaries. Prefer
+# the existing packages, then let FetchContent try the newer line before
+# falling back to the pinned sources. Respect explicit source overrides.
+function(nh_find_existing_package name version)
+    string(TOUPPER "${name}" upper_name)
+    if(NOT TARGET ${name}::${name}
+       AND NOT FETCHCONTENT_TRY_FIND_PACKAGE_MODE STREQUAL "NEVER"
+       AND NOT FETCHCONTENT_SOURCE_DIR_${upper_name})
+        find_package(${name} ${version} CONFIG QUIET)
+    endif()
+endfunction()
+
 # ── cpp-httplib ───────────────────────────────────────────────────────────────
 # The static server behind `viewer serve`. Native only: the wasm build has no
 # sockets, and the module it would serve is the thing being served.
@@ -34,13 +47,16 @@ FetchContent_MakeAvailable(CLI11)
 # static case in a few lines, and WebSocket (since 0.33.0) plus chunked content
 # providers cover the rest without a second dependency.
 if(NOT EMSCRIPTEN)
+    nh_find_existing_package(httplib 0.65.0)
     FetchContent_Declare(httplib
         SYSTEM
         GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
         GIT_TAG        v0.65.0
-        FIND_PACKAGE_ARGS 0.65.0
+        FIND_PACKAGE_ARGS 0.73.0 CONFIG
     )
-    FetchContent_MakeAvailable(httplib)
+    if(NOT TARGET httplib::httplib)
+        FetchContent_MakeAvailable(httplib)
+    endif()
 endif()
 
 # ── toml++ ────────────────────────────────────────────────────────────────────
@@ -72,11 +88,12 @@ if(NOT TARGET tinygltf::tinygltf)
 endif()
 
 # ── Manifold (boolean mesh operations) ─────────────────────────────────────────
+nh_find_existing_package(manifold 3.5)
 FetchContent_Declare(manifold
         SYSTEM
         GIT_REPOSITORY https://github.com/elalish/manifold.git
         GIT_TAG        v3.5.1
-        FIND_PACKAGE_ARGS 3.5
+        FIND_PACKAGE_ARGS 4.0 CONFIG
     )
     set(MANIFOLD_TEST OFF CACHE BOOL "" FORCE)
     set(MANIFOLD_PYBIND OFF CACHE BOOL "" FORCE)
@@ -96,7 +113,9 @@ FetchContent_Declare(manifold
         set(MANIFOLD_USE_BUILTIN_TBB OFF CACHE BOOL "" FORCE)
         set(MANIFOLD_USE_BUILTIN_CLIPPER2 ON CACHE BOOL "" FORCE)
     endif()
-    FetchContent_MakeAvailable(manifold)
+    if(NOT TARGET manifold::manifold)
+        FetchContent_MakeAvailable(manifold)
+    endif()
 
     # Global CMAKE_CXX_FLAGS / toolchain warnings apply to subprojects too; keep third-party
     # builds quiet so nodehammer's warning level does not flood Manifold/Clipper2.

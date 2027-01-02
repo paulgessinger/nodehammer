@@ -149,6 +149,9 @@ function(nh_connector_dependencies)
         endif()
     endif()
 
+    # Keep the installed package version available for the host flatc check.
+    set(NH_FLATBUFFERS_VERSION "${flatbuffers_VERSION}" PARENT_SCOPE)
+
     # Canonical target is flatbuffers::flatbuffers (provided by Conan).
     # FetchContent creates flatbuffers or the header-only FlatBuffers target.
     if(NOT TARGET flatbuffers::flatbuffers)
