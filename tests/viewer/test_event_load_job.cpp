@@ -11,6 +11,7 @@
 #include <random>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -65,6 +66,7 @@ TEST_CASE("Native event loading opens an indexed path and prepares only the sele
     CHECK(loaded->options == options);
     CHECK(loaded->index == 1);
     REQUIRE(loaded->source.recording);
+    CHECK(job.needsWorkerSeek(loaded->source));
     CHECK(loaded->source.events.empty());
     CHECK(loaded->data.source.key() == "demo/2");
     CHECK(loaded->data.instance_count > 0);
@@ -279,6 +281,28 @@ TEST_CASE("A stale or failed native upload preserves the inspected event") {
     CHECK(session.view.current.source.key() == "demo/1");
     CHECK(session.view.current.selection == EventSelection{0, 0});
     CHECK(session.view.fields == fields);
+}
+
+TEST_CASE("Native startup owns queued picker bytes before waiting for the latest event") {
+    EventLoadJob job;
+    job.start({.request = 1, .input = demoEvents()});
+    // The first request stays active until polled. Replace the picker buffer
+    // before the second request gets a chance to run.
+    std::string bytes = R"({"first":{},"second":{}})";
+    CHECK_FALSE(job.start({.request = 2,
+                           .input = std::string_view{bytes},
+                           .index = 1,
+                           .format = "phoenix",
+                           .project_key = "run.json"}));
+    bytes.front() = '!';
+    REQUIRE(job.pending());
+    const auto loaded = job.wait();
+    REQUIRE(loaded);
+    REQUIRE_FALSE(loaded->error);
+    CHECK(loaded->request == 2);
+    CHECK(loaded->source.project_key == "run.json");
+    CHECK(loaded->data.source.key() == "second");
+    CHECK_FALSE(job.busy());
 }
 
 TEST_CASE("Native format resolution retains the original event bytes from disk or project") {

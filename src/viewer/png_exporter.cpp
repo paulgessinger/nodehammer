@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <ctime>
 #include <fstream>
 #include <ios>
 #include <print>
@@ -15,6 +16,23 @@
 #include <vector>
 
 namespace nodehammer::viewer {
+
+std::string PngExporter::defaultFilename() {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    // Keep local time in caller-owned storage while viewer workers run.
+#if defined(_WIN32)
+    const bool valid = localtime_s(&local, &now) == 0;
+#else
+    const bool valid = localtime_r(&now, &local) != nullptr;
+#endif
+    char buf[64];
+    if (!valid ||
+        std::strftime(buf, sizeof(buf), "nodehammer-screenshot-%Y%m%d-%H%M%S.png", &local) == 0) {
+        return "nodehammer-screenshot.png";
+    }
+    return buf;
+}
 
 void PngExporter::request(PngExportSettings &settings, const RenderQualitySettings &live_quality,
                           bool scene_ready, std::string explicit_path, bool quit_when_done) {
@@ -81,7 +99,9 @@ void PngExporter::request(PngExportSettings &settings, const RenderQualitySettin
     converge_count_ = 0;
     readback_started_ = false;
     readback_.reset();
-    filename_ = deps_.make_filename ? deps_.make_filename() : std::string{};
+    if (explicit_path_.empty()) {
+        filename_ = defaultFilename();
+    }
     phase_ = Phase::Rendering;
     progress_ = deps_.notifications != nullptr
                     ? deps_.notifications->startProgress("Rendering screenshot...")

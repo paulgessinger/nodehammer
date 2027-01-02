@@ -1,9 +1,5 @@
 #include <viewer/app.hpp>
 
-#if defined(SOKOL_METAL)
-#include <sokol/macos_capture.hpp>
-#endif
-
 #include "ao_denoise_pass.hpp"
 #include "ao_pass.hpp"
 #include "ao_render_target.hpp"
@@ -18,10 +14,7 @@
 #include "event/event_record_validation.hpp"
 #include "event_drop.hpp"
 #include "event_file.hpp"
-#ifndef __EMSCRIPTEN__
 #include "event_load_job.hpp"
-#include "native_job.hpp"
-#endif
 #include "event_outlines.hpp"
 #include "event_pick.hpp"
 #include "event_renderer.hpp"
@@ -45,10 +38,6 @@
 #include "ui/publish_dialog.hpp"
 #include "ui/viewer_ui.hpp"
 #include "web_project_persistence.hpp"
-#ifdef __EMSCRIPTEN__
-#include "web_package.hpp"
-#include "web_touch_input.hpp"
-#endif
 
 #include <viewer/archive_export.hpp>
 #include <viewer/archive_project_fs.hpp>
@@ -57,8 +46,9 @@
 #include <viewer/png_export.hpp>
 #include <viewer/project_change.hpp>
 #include <viewer/project_manifest.hpp>
-#include <viewer/project_recording.hpp>
+#include <viewer/project_storage.hpp>
 #include <viewer/publication.hpp>
+#include <viewer/publisher.hpp>
 #include <viewer/render_quality.hpp>
 
 #include <ir/render.hpp>
@@ -71,7 +61,6 @@
 #include <viewer/project_fs.hpp>
 #include <viewer/scene_present_gate.hpp>
 #include <viewer/viewer_connection.hpp>
-#include <web/runtime_locator.hpp>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -88,7 +77,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -112,10 +100,6 @@ namespace nodehammer::viewer {
 namespace {
 
 enum class ScrollInputMode { Wheel, Trackpad };
-
-constexpr std::string_view kRootsOmittedWarning =
-    "Kept nodehammer.toml unchanged. You may need to select the config and geometry again "
-    "when reopening the archive.";
 
 struct RetainedModal {
     std::uint64_t id{0};
@@ -173,23 +157,6 @@ void appendUrlFloat(std::string &query, std::string_view name, float value, floa
     }
 }
 
-// Timestamped default name for an exported screenshot, e.g.
-// "nodehammer-screenshot-20260524-153012.png".
-std::string makeScreenshotFilename() {
-    const std::time_t t = std::time(nullptr);
-    std::tm tm{};
-#if defined(_WIN32)
-    localtime_s(&tm, &t);
-#else
-    localtime_r(&t, &tm);
-#endif
-    char buf[64];
-    if (std::strftime(buf, sizeof(buf), "nodehammer-screenshot-%Y%m%d-%H%M%S.png", &tm) == 0) {
-        return "nodehammer-screenshot.png";
-    }
-    return std::string{buf};
-}
-
 } // namespace
 
 constexpr const char *kRenderQualityStateKey = "viewer-render-quality.toml";
@@ -228,14 +195,9 @@ struct App::Impl {
         std::function<void()> after_install;
     };
     std::optional<PendingChange> pending_change_;
-#ifndef __EMSCRIPTEN__
-    std::filesystem::path recovery_slot_;
-    PendingOpens pending_opens_;
-    // Keep recovery and the lock through promotion to an unbound archive.
-    std::unique_ptr<ProjectFs> promoted_bag_;
-
+    ProjectStorage storage_;
     void pollOpenFiles();
-#endif
+    void saveBeforeChange();
     /// Platform impl: native vs web. Constructed by App's ctor body
     /// after this Impl is in place, so the impl can hold a back-pointer
     /// to the live App. State that would otherwise live in file-static
@@ -261,13 +223,7 @@ struct App::Impl {
     std::optional<Camera> last_published_camera_;
     bool scene_presented_{false};
 
-    std::optional<ui::PublishDialog> publication;
-    std::uint32_t publish_picker_request{};
-#ifdef __EMSCRIPTEN__
-    std::optional<WebPackage> web_package;
-#else
-    NativeJob<void> publish_job;
-#endif
+    Publisher publisher;
 
     EventSession event_session;
     EventView &events = event_session.view;
@@ -282,17 +238,13 @@ struct App::Impl {
     bool browser_file_pending{};
     bool reading_publication{};
     bool initialized{};
-#ifndef __EMSCRIPTEN__
     EventLoadJob event_load;
     void pollEventLoad();
-#endif
     void cancelEventRead() {
         pending_recording.reset();
         browser_file_pending = false;
         reading_publication = false;
-#ifndef __EMSCRIPTEN__
         event_load.cancel();
-#endif
     }
     std::uint32_t requestEvents(std::optional<std::size_t> seek = {}) {
         cancelEventRead();
@@ -308,11 +260,7 @@ struct App::Impl {
         }
     }
     bool eventReadPending() const {
-#ifndef __EMSCRIPTEN__
-        return event_load.pending();
-#else
-        return browser_file_pending || pending_recording;
-#endif
+        return event_load.pending() || browser_file_pending || pending_recording;
     }
     bool canStartCycling() const {
         return event_session.canCycle() && !eventReadPending() && undecided_json.empty() &&
@@ -405,7 +353,6 @@ struct App::Impl {
     // Pending one-shot startup screenshot (set by App::requestScreenshot before
     // run()). Triggered from onFrame once the scene is loaded and settled.
     bool startup_screenshot_pending{false};
-    bool startup_screenshot_session_{false};
     std::string startup_screenshot_path;
     PngExportSettings startup_screenshot_settings;
 
@@ -469,9 +416,6 @@ struct App::Impl {
     std::uint64_t next_modal_id{1};
     std::uint32_t upload_target{1};
     ui::UiState ui_state;
-#ifdef __EMSCRIPTEN__
-    WebTouchInput touch;
-#endif
     bool web_starting{platform::kIsWeb};
     /// Project-tree directory keys the user has expanded, persisted across
     /// sessions through a custom ImGui .ini settings handler (registered in
@@ -642,14 +586,13 @@ struct App::Impl {
     // throttle to a low rate, or hold a cached still. Computed identically at
     // three sites in render()/onFrame(); centralized here.
     [[nodiscard]] bool jobsRunning(bool include_build = true) const {
-        if (publication && (publication->busy || pending_change_ || !active_modals.empty())) {
+        if (publisher.draft &&
+            (publisher.draft->busy || pending_change_ || !active_modals.empty())) {
             return true;
         }
-#ifndef __EMSCRIPTEN__
         if (event_load.busy()) {
             return true;
         }
-#endif
         const auto cut = booleanCutStatus();
         return !ibl_baker_.installed() || (include_build && cut.build_in_progress) ||
                cut.cut_upload_pending || cut.rebuild_pending ||
@@ -682,7 +625,6 @@ struct App::Impl {
     void addProjectBytes(const std::string &filename, std::span<const std::byte> bytes);
     void includeCurrentEvent();
     void bindEventAuthoring(ui::UiActions &actions, const ProjectManifest &manifest);
-    void bindPlatformActions(ui::UiActions &actions);
     void removeProjectKey(const std::string &key);
     void moveProjectKey(const std::string &from_key, const std::string &dest_dir_key);
     void openArchiveFromBytes(std::span<const std::byte> bytes);
@@ -693,7 +635,6 @@ struct App::Impl {
     void promptProjectChange();
     void finishProjectChange();
     void closeProject();
-    std::unique_ptr<ProjectFs> emptyProject();
     void installProject(std::unique_ptr<ProjectFs> proj, bool locked);
     void applyProjectManifest();
     /// Apply the archive manifest's preconfig, then (web app mode) override with
@@ -720,7 +661,6 @@ struct App::Impl {
     void onProjectBlobLoaded(std::span<const std::byte> bytes, bool success);
     void onProjectBlobSaved(std::uint32_t request, bool success);
     void restoreWebProjectFromIdb();
-    void saveActiveArchiveTo(const std::filesystem::path &path);
     void enqueueModal(RetainedModal modal);
     void enqueueProjectDropModal(ProjectDropDecision decision, std::function<void()> on_confirm);
     void promptEventDrop();
@@ -906,19 +846,15 @@ void App::Impl::savePersistentState(bool force) {
         return;
     }
 
-#ifndef __EMSCRIPTEN__
-    if (auto *bag = dynamic_cast<NativeBagProjectFs *>(project_.get())) {
-        bag->rememberRoots(
-            {build_controller_.rootConfigKey(), build_controller_.rootGeometryKey()});
-    }
-#endif
+    storage_.rememberRoots(*project_, build_controller_.rootConfigKey(),
+                           build_controller_.rootGeometryKey());
     persistViewerConfigState(force);
 
     // Bench and headless screenshot modes intentionally override quality/view
     // settings at runtime (fixed scale, one-shot background). Keep those
     // transient overrides out of persisted viewer quality so they don't clobber
     // the user's interactive profile.
-    if (!bench_pending_ && !startup_screenshot_session_) {
+    if (!bench_pending_ && !window_customization.startup_screenshot) {
         const std::string render_quality_state = currentRenderQualityStateToml();
         if (force || render_quality_state != last_saved_render_quality_state) {
             platform_->savePersistentText(render_quality_key, render_quality_state);
@@ -944,7 +880,6 @@ void App::Impl::savePersistentState(bool force) {
 void App::Impl::onInit() {
     ui_state.mode = ui::initialDesktopMode(cfg);
     platform::webStartupStatus("Preparing graphics");
-#ifdef __EMSCRIPTEN__
     // Choose the profile before restoring settings. Rotating a phone or
     // switching layouts shouldn't change the lights or trigger another bake.
     platform_->beginFrameWindowSync();
@@ -957,7 +892,6 @@ void App::Impl::onInit() {
         ibl_settings.irradiance_samples = 128;
         ibl_settings.prefilter_samples = 64;
     }
-#endif
     if (cfg.live_events) {
         ui_state.show_events = ui_state.focus_events = true;
     }
@@ -1029,12 +963,9 @@ void App::Impl::onInit() {
         }
     });
 
-    // Wire the PNG exporter: it owns the export state machine; the App owns the
-    // notification surface, the screenshot filename, the HDR capability query,
-    // the platform save (native cwd / web download), and the quit-on-done hook.
+    // The app supplies notifications, HDR support, platform delivery and quit.
     exporter_.configure(PngExporter::Deps{
         .notifications = &notifications,
-        .make_filename = [] { return makeScreenshotFilename(); },
         .hdr_supported = [] { return hdrSupported(); },
         .save_image =
             [this](const std::string &filename, std::span<const std::byte> bytes) {
@@ -1349,18 +1280,16 @@ void App::Impl::readEvents(std::uint32_t request, std::string_view json, std::st
         project_event_request = request;
     }
     last_activity_time = stm_now();
-#ifndef __EMSCRIPTEN__
-    event_load.start({.request = request,
-                      .input = std::string{json},
-                      .options = eventOptions(configuredEventScale()),
-                      .format = std::string{format},
-                      .energy_scale = scale,
-                      .project_key = std::move(project_key)});
-#else
     try {
-        auto source = loadEvents(json, format, scale);
-        source.project_key = std::move(project_key);
-        openEvents(request, std::move(source));
+        auto opened = event_load.start({.request = request,
+                                        .input = json,
+                                        .options = eventOptions(configuredEventScale()),
+                                        .format = std::string{format},
+                                        .energy_scale = scale,
+                                        .project_key = std::move(project_key)});
+        if (opened) {
+            openEvents(request, std::move(opened->source), opened->index);
+        }
     } catch (const Error &error) {
         if (error.code() == codes::kFatalEventFormatUnknown && format == "auto") {
             undecided_json = json;
@@ -1373,10 +1302,8 @@ void App::Impl::readEvents(std::uint32_t request, std::string_view json, std::st
     } catch (const std::exception &error) {
         notifications.error(error.what());
     }
-#endif
 }
 
-#ifndef __EMSCRIPTEN__
 void App::Impl::pollEventLoad() {
     auto result = event_load.poll();
     if (!result || !event_session.current(result->request)) {
@@ -1424,7 +1351,6 @@ void App::Impl::pollEventLoad() {
         notifications.error(error.what());
     }
 }
-#endif
 
 void App::Impl::eventInstalled() {
     pending_recording.reset();
@@ -1456,8 +1382,7 @@ void App::Impl::selectEvent(std::size_t index, float scale) {
                 fetchRecord(events.source.browser, index);
                 return;
             }
-#ifndef __EMSCRIPTEN__
-            if (events.source.recording) {
+            if (event_load.needsWorkerSeek(events.source)) {
                 if (index == events.index) {
                     requestEvents();
                     return; // Back to the displayed event cancels a pending seek.
@@ -1469,7 +1394,6 @@ void App::Impl::selectEvent(std::size_t index, float scale) {
                                   .index = index});
                 return;
             }
-#endif
         }
         event_session.select(index, eventOptions(scale),
                              [this](const auto &data) { event_renderer.upload(data); });
@@ -1679,13 +1603,10 @@ void App::Impl::benchCaptureReadback() {
 }
 
 void App::Impl::onEvent(const sapp_event *ev) {
-    platform_->handleWindowEvent(ev);
-#ifdef __EMSCRIPTEN__
-    if (touch.handle(*ev, ui_state.compact)) {
+    if (platform_->handleWindowEvent(ev, ui_state.compact)) {
         last_activity_time = stm_now();
         return;
     }
-#endif
     const bool imgui_handled = ImGui_ImplSokol_HandleEvent(ev);
     if (ev->type == SAPP_EVENTTYPE_MOUSE_SCROLL) {
         handleScrollEvent(ev, imgui_handled);
@@ -1707,7 +1628,7 @@ void App::Impl::onEvent(const sapp_event *ev) {
         frame_count = 0;
     } else if (ev->type == SAPP_EVENTTYPE_QUIT_REQUESTED) {
         if (cfg.presentation != PresentationMode::Surface &&
-            (publication || pending_change_ ||
+            (publisher.draft || pending_change_ ||
              projectSavePrompt(*project_, ProjectChange::Quit, platform::kIsWeb,
                                initial_generation_) != SavePrompt::None)) {
             sapp_cancel_quit();
@@ -2053,9 +1974,7 @@ void App::Impl::pickScene(glm::vec2 pixel, glm::vec2 viewport, bool focus) {
 void App::Impl::tapScene(glm::vec2 pixel, bool focus) {
     if (ui_state.controls_hidden || ui_state.sheet_open) {
         ui_state.controls_hidden = ui_state.sheet_open = false;
-#ifdef __EMSCRIPTEN__
-        touch.cancel();
-#endif
+        platform_->cancelTouch();
         return;
     }
     if (quality.debug_view != DebugView::Overdraw) {
@@ -2070,9 +1989,7 @@ void App::Impl::updateCameraInput() {
     // Keep clicks on the loading screen out of the scene, including releases
     // that arrive after the first detector frame.
     const bool covered = ui_state.chamber.has_value() || web_starting;
-#ifdef __EMSCRIPTEN__
-    const auto motion = touch.takeMotion();
-    const auto tap = touch.takeTap();
+    const auto [motion, tap] = platform_->takeTouchInput();
     if (!covered && content().interactive()) {
         if (motion.orbit != glm::vec2{}) {
             camera.orbit(motion.orbit.x * 0.005f, motion.orbit.y * 0.005f);
@@ -2090,7 +2007,6 @@ void App::Impl::updateCameraInput() {
         (content().interactive() || ui_state.sheet_open || ui_state.controls_hidden)) {
         tapScene(tap->position, tap->double_tap);
     }
-#endif
     if (covered || !content().interactive()) {
         scene_click_armed = false;
         pending_scroll_x = 0.f;
@@ -3257,15 +3173,9 @@ void App::Impl::tickCameraTransition() {
         return;
     }
     // User input takes over immediately rather than fighting the transition.
-#ifdef __EMSCRIPTEN__
-    if (touch.navigating()) {
-        camera_transition_.cancel();
-        return;
-    }
-#endif
     const ImGuiIO &io = ImGui::GetIO();
-    if (io.MouseDown[0] || io.MouseDown[2] || pending_scroll_x != 0.f || pending_scroll_y != 0.f ||
-        !platform_gesture_events.empty()) {
+    if (platform_->touchNavigating() || io.MouseDown[0] || io.MouseDown[2] ||
+        pending_scroll_x != 0.f || pending_scroll_y != 0.f || !platform_gesture_events.empty()) {
         camera_transition_.cancel();
         return;
     }
@@ -3566,7 +3476,7 @@ void App::Impl::requestProjectChange(ProjectChange action, std::unique_ptr<Proje
         PendingChange{action, std::move(next), locked, std::move(after_install)});
     // Close an idle Publish window first. A worker can finish writing the
     // current snapshot before a replacement or quit is allowed to proceed.
-    if (!publication) {
+    if (!publisher.draft) {
         promptProjectChange();
     }
 }
@@ -3600,28 +3510,19 @@ void App::Impl::promptProjectChange() {
     modal.show_cancel = true;
     modal.on_confirm = [this]() { finishProjectChange(); };
     modal.on_cancel = [this]() { pending_change_.reset(); };
-    if (prompt == SavePrompt::Download) {
-        modal.message = "Download a copy before discarding this project. Check that the download "
-                        "finished, then choose Discard to continue.";
-        modal.first_label = "Download archive...";
-        modal.keep_after_first = true;
-        modal.on_first = [this]() {
-            try {
-                const auto &archive = static_cast<const ArchiveProjectFs &>(*project_);
-                platform_->downloadArchive("project.nhproj", archive.serialize());
-            } catch (const std::exception &error) {
-                notifications.error(std::format("Could not download archive: {}", error.what()));
-            }
-        };
-    } else if (prompt == SavePrompt::Save) {
-        modal.first_label = "Save";
-        modal.on_first = [this]() {
-            const auto &archive = static_cast<const ArchiveProjectFs &>(*project_);
-            saveActiveArchiveTo(archive.path());
-        };
-    } else {
+    if (prompt == SavePrompt::SaveAs) {
         modal.first_label = "Save archive as...";
         modal.on_first = [this]() { platform_->saveArchivePicker(); };
+    } else {
+        modal.first_label = "Save";
+        if (prompt == SavePrompt::Download) {
+            modal.message =
+                "Download a copy before discarding this project. Check that the download "
+                "finished, then choose Discard to continue.";
+            modal.first_label = "Download archive...";
+            modal.keep_after_first = true;
+        }
+        modal.on_first = [this]() { saveBeforeChange(); };
     }
     if (const auto *archive = dynamic_cast<const ArchiveProjectFs *>(project_.get())) {
         modal.event_files = archiveEventFiles(*archive);
@@ -3643,15 +3544,9 @@ void App::Impl::finishProjectChange() {
     }
     auto change = std::move(*pending_change_);
     pending_change_.reset();
-#ifndef __EMSCRIPTEN__
-    auto *bag =
-        dynamic_cast<NativeBagProjectFs *>(promoted_bag_ ? promoted_bag_.get() : project_.get());
-    if (bag && !bag->discardSession()) {
-        notifications.error("Could not clear the recovery session. The project is still open.");
+    if (!storage_.discard(*project_, notifications)) {
         return;
     }
-    promoted_bag_.reset();
-#endif
     switch (change.action) {
     case ProjectChange::Close:
         closeProject();
@@ -3687,7 +3582,7 @@ void App::Impl::closeProject() {
     const bool clear_slot = webAppModeProject() && web_persistence_.writable();
     project_.reset(); // release any old recovery lock before opening a fresh slot
     ++upload_target;
-    project_ = emptyProject();
+    project_ = storage_.empty(notifications);
     web_root_keys_applied_ = true;
     initial_generation_ = project_->generation();
     quality.background_override = startup_overrides.background;
@@ -3782,42 +3677,32 @@ void App::Impl::openProjectEvent(const ArchiveProjectFs &archive, const ProjectM
     // Its selector belongs to that source alone. Honor a pending private
     // picker, an explicit native launch file and live producers as well.
     if (manifest.event_source.empty() || cfg.live_events || event_session.attached() ||
-        events.current.source.valid() || browser_file_pending || pending_recording ||
-        !undecided_json.empty() ||
+        events.current.source.valid() || eventReadPending() || !undecided_json.empty() ||
         (cfg.published_events && archive.provenance() == ArchiveProjectFs::Provenance::Remote)) {
         return;
     }
-#ifndef __EMSCRIPTEN__
-    if (event_load.pending()) {
-        return;
-    }
-#endif
     try {
         auto member = archive.eventMember(manifest.event_source);
         const auto request = requestEvents();
         project_event_request = request;
         requested_project_key = manifest.event_source;
-#ifndef __EMSCRIPTEN__
         // CLI selectors are launch-only. Never transfer one to the next project.
         const auto key = initialized ? std::string{} : cfg.event_key;
         auto index = initialized ? std::optional<std::size_t>{} : cfg.event_index;
         if (key.empty() && !index) {
             index = manifest.initial_index;
         }
-        event_load.start({.request = request,
-                          .input = std::move(member),
-                          .options = eventOptions(configuredEventScale()),
-                          .index = index,
-                          .key = key,
-                          .project_key = manifest.event_source});
-        ui_state.show_events = ui_state.focus_events = true;
-#else
-        EventSource source;
-        source.project_key = manifest.event_source;
-        source.recording = std::make_shared<EventRecording>(projectRecording(std::move(member)));
-        const auto index = source.find({}, manifest.initial_index);
-        openEvents(request, std::move(source), index);
-#endif
+        auto opened = event_load.start({.request = request,
+                                        .input = std::move(member),
+                                        .options = eventOptions(configuredEventScale()),
+                                        .index = index,
+                                        .key = key,
+                                        .project_key = manifest.event_source});
+        if (opened) {
+            openEvents(request, std::move(opened->source), opened->index);
+        } else {
+            ui_state.show_events = ui_state.focus_events = true;
+        }
     } catch (const std::exception &error) {
         if (!initialized && (!cfg.event_key.empty() || cfg.event_index ||
                              startup_screenshot_pending || bench_pending_)) {
@@ -4118,7 +4003,7 @@ void App::Impl::restoreWebProjectFromIdb() {
 
 void App::Impl::beginPublish() try {
     const auto *archive = dynamic_cast<const ArchiveProjectFs *>(project_.get());
-    if (!project_ || archive_fetch_pending || publication || pending_change_ ||
+    if (!project_ || archive_fetch_pending || publisher.draft || pending_change_ ||
         !active_modals.empty()) {
         return;
     }
@@ -4133,47 +4018,34 @@ void App::Impl::beginPublish() try {
             draft.project.assign(name.begin(), name.end());
         }
     }
-#ifdef __EMSCRIPTEN__
     // A replacement local project must never silently pick up a previous
     // deployment's recording. The same applies to a private live session.
     if ((archive && archive->provenance() == ArchiveProjectFs::Provenance::Remote) ||
         (upload_target == 1 && cfg.web_archive_url.empty() && cfg.published_events)) {
-        auto site = platform_->publishedSite();
-        draft.published = std::move(site.events);
-        draft.locked_copy = viewer_locked_;
-        draft.lock = site.lock;
-        draft.title = std::move(site.title);
-        draft.view_defaults = std::move(site.view_defaults);
-        draft.omitted_settings = site.omitted_settings;
-        if (!draft.published.source.empty()) {
-            draft.source = ui::PublishSource::Published;
-        }
+        publisher.applySiteDefaults(draft, *platform_, viewer_locked_);
     }
-#endif
     if (draft.project.empty() && draft.source == ui::PublishSource::Project) {
         draft.source = ui::PublishSource::File;
     }
     draft.setUnits(project_world_scale, cfg.event_world_scale_explicit
                                             ? std::optional{cfg.event_world_scale}
                                             : std::nullopt);
-    publication = std::move(draft);
+    publisher.draft = std::move(draft);
 } catch (const std::exception &error) {
     notifications.error(std::format("Cannot prepare publication: {}", error.what()));
 }
 
 void App::Impl::publishFailed(std::string_view error) {
-#ifdef __EMSCRIPTEN__
-    web_package.reset();
-#endif
-    publication->busy = false;
-    publication->error = std::format("Could not publish package: {}", error);
+    auto &draft = *publisher.draft;
+    draft.busy = false;
+    draft.error = std::format("Could not publish package: {}", error);
     if (pending_change_ || !active_modals.empty()) {
-        notifications.error(publication->error);
+        notifications.error(draft.error);
     }
 }
 
 void App::Impl::publishPackage() try {
-    auto &draft = *publication;
+    auto &draft = *publisher.draft;
     const auto *archive = dynamic_cast<const ArchiveProjectFs *>(project_.get());
     if (!project_ || (!draft.project.empty() && !archive) || upload_target != draft.project_id ||
         draft.generation != project_->generation() || pending_change_) {
@@ -4181,58 +4053,31 @@ void App::Impl::publishPackage() try {
         return;
     }
     draft.error.clear();
-    const auto options = draft.selection();
+    auto options = draft.selection();
     draft.busy = true;
     auto bytes = draft.project.empty() ? std::vector<std::byte>{} : archive->serialize();
-#ifdef __EMSCRIPTEN__
-    const bool reuse = draft.source == ui::PublishSource::Published;
-    std::optional<bool> nhe;
-    if (draft.source != ui::PublishSource::Project) {
-        nhe = !draft.isJson();
-    }
-    web_package.emplace(std::move(bytes), draft.outputLocked(), options, nhe, draft.title,
-                        draft.view_defaults);
-    platform_->fetchRuntimeForPublish(nhe.has_value(), reuse);
-#else
-    const auto path = [](std::string_view text) {
-        return std::filesystem::path{std::u8string(text.begin(), text.end())};
-    };
-    // Only the working-set snapshot needs the viewer thread. Validation,
-    // copying a large run and writing the site use an independent worker.
-    const auto recording =
-        draft.source == ui::PublishSource::File ? path(draft.recording) : std::filesystem::path{};
-    web::LadderInputs runtime{.explicitDir = path(draft.runtime),
-                              .embedderDir = launch.bundled_runtime};
-    publish_job.start([bytes = std::move(bytes), target = path(draft.destination), recording,
-                       options, lock = draft.lock, runtime = std::move(runtime)] {
-        publishNative(bytes, target, recording, options, lock, runtime);
-    });
-#endif
+    publisher.start(*platform_, std::move(bytes), std::move(options), launch.bundled_runtime);
 } catch (const std::exception &error) {
     publishFailed(error.what());
 }
 
 void App::Impl::drawPublishDialog(const ui::UiActions &actions) {
-#ifndef __EMSCRIPTEN__
-    if (publication->busy && publish_job.poll()) {
+    auto &draft = *publisher.draft;
+    if (draft.busy) {
         try {
-            publish_job.take();
-            publication->finished = true;
-            notifications.info("Web package published to " + publication->destination);
+            if (auto message = publisher.poll()) {
+                draft.finished = true;
+                notifications.info(*message);
+            }
         } catch (const std::exception &error) {
             publishFailed(error.what());
         }
     }
-#endif
-    if (publication->yieldsToPrompt(pending_change_.has_value() || !active_modals.empty())) {
-        publication->finished = true;
+    if (draft.yieldsToPrompt(pending_change_.has_value() || !active_modals.empty())) {
+        draft.finished = true;
     }
-    if (!ui::renderPublishDialog(*publication, actions)) {
-#ifdef __EMSCRIPTEN__
-        platform_->clearPublishFile();
-#endif
-        ++publish_picker_request;
-        publication.reset();
+    if (!ui::renderPublishDialog(draft, actions)) {
+        publisher.close(*platform_);
         if (pending_change_) {
             promptProjectChange();
         }
@@ -4268,11 +4113,7 @@ void App::Impl::createArchiveFromScene() try {
     // Swap in a live, unbound archive seeded with the collected content, then
     // re-seed the same root keys so the identical scene rebuilds from the bundle.
     auto archive = std::make_unique<ArchiveProjectFs>(std::move(ws));
-#ifndef __EMSCRIPTEN__
-    if (auto *bag = dynamic_cast<NativeBagProjectFs *>(project_.get()); bag && bag->persistent()) {
-        promoted_bag_ = std::move(project_);
-    }
-#endif
+    storage_.promote(std::move(project_));
     project_ = std::move(archive);
     ++upload_target;
     project_->setLogSink(&notifications);
@@ -4294,76 +4135,6 @@ void App::Impl::createArchiveFromScene() try {
     notifications.info("Archive bundle created — drop files to add, then Save");
 } catch (const std::exception &error) {
     notifications.error(std::format("Could not create archive: {}", error.what()));
-}
-
-void App::Impl::saveActiveArchiveTo(const std::filesystem::path &path) {
-#ifndef __EMSCRIPTEN__
-    if (path.empty()) {
-        pending_change_.reset(); // picker cancelled or unavailable
-        return;
-    }
-    try {
-        auto *archive = dynamic_cast<ArchiveProjectFs *>(project_.get());
-        auto *bag = dynamic_cast<NativeBagProjectFs *>(promoted_bag_ ? promoted_bag_.get()
-                                                                     : project_.get());
-        if (bag && path.has_parent_path() &&
-            (std::filesystem::equivalent(path.parent_path(), bag->storageDir()) ||
-             (bag->persistent() &&
-              std::filesystem::equivalent(path.parent_path(), bag->storageDir().parent_path())))) {
-            notifications.error("Choose a save location outside the loose project storage.");
-            pending_change_.reset();
-            return;
-        }
-        bool roots_omitted = false;
-        std::optional<ArchiveProjectFs> exported;
-        if (!archive) {
-            // A loose project can be incomplete. Export it without promoting
-            // or changing the active project if the write fails.
-            auto ws = buildLooseArchive(*project_, build_controller_.rootConfigKey(),
-                                        build_controller_.rootGeometryKey(), &roots_omitted);
-            exported.emplace(std::move(ws));
-            exported->setLogSink(&notifications);
-            archive = &*exported;
-        }
-        if (!archive->saveTo(path)) {
-            pending_change_.reset();
-            return;
-        }
-        notifications.info("Saved archive to " + path.filename().string());
-        if (roots_omitted) {
-            notifications.warning(kRootsOmittedWarning);
-        }
-        if (pending_change_) {
-            // The incoming archive was read before we saved. Reopening the
-            // same file must present the saved contents, never its old bytes.
-            auto &next = pending_change_->replacement;
-            auto *incoming = dynamic_cast<ArchiveProjectFs *>(next.get());
-            std::error_code ec;
-            if (incoming && incoming->isBound() &&
-                std::filesystem::equivalent(incoming->path(), path, ec)) {
-                next = std::make_unique<ArchiveProjectFs>(path);
-                if (next->status() == ProjectFsStatus::Error) {
-                    next->setLogSink(&notifications);
-                    notifications.error("Could not reopen the saved archive");
-                    pending_change_.reset();
-                    return;
-                }
-            }
-            finishProjectChange();
-        } else if (promoted_bag_) {
-            if (static_cast<NativeBagProjectFs &>(*promoted_bag_).discardSession()) {
-                promoted_bag_.reset();
-            } else {
-                notifications.warning("Saved the archive but could not clear loose-file recovery");
-            }
-        }
-    } catch (const std::exception &error) {
-        notifications.error(std::format("Could not save archive: {}", error.what()));
-        pending_change_.reset();
-    }
-#else
-    (void)path;
-#endif
 }
 
 void App::Impl::enqueueProjectDropModal(ProjectDropDecision decision,
@@ -4510,10 +4281,8 @@ void App::Impl::onFrame() {
             selectEvent(*next, eventScale());
         }
     }
-#ifndef __EMSCRIPTEN__
     pollOpenFiles();
     pollEventLoad();
-#endif
     // Resolve idle-mode once per frame: shouldThrottleIdle reads
     // event-loop state (input timestamp, focus, drag hover) that
     // doesn't change during onFrame, so a single read is fine. Used
@@ -4858,20 +4627,21 @@ void App::Impl::onFrame() {
     ui::UiActions ui_actions;
     ui_actions.bindProjectRequests(project_request);
     bindEventAuthoring(ui_actions, archive_manifest);
-    bindPlatformActions(ui_actions);
+    publisher.bindPicker(ui_actions, *platform_);
     ui_actions.export_png = [this]() {
         if (!launch.choose_export_path) {
             exporter_.request(export_settings, quality, displayReady());
             return;
         }
-        launch.choose_export_path(
-            *platform_, makeScreenshotFilename(), [this](std::string path, std::string error) {
-                if (path.empty()) {
-                    notifications.error(error);
-                    return;
-                }
-                exporter_.request(export_settings, quality, displayReady(), std::move(path));
-            });
+        launch.choose_export_path(*platform_, PngExporter::defaultFilename(),
+                                  [this](std::string path, std::string error) {
+                                      if (path.empty()) {
+                                          notifications.error(error);
+                                          return;
+                                      }
+                                      exporter_.request(export_settings, quality, displayReady(),
+                                                        std::move(path));
+                                  });
     };
     ui_actions.geometry_tree = [this]() { return geometryTree(); };
     ui_actions.geometry_action = [this](GeometryAction action, std::size_t index) {
@@ -4978,7 +4748,12 @@ void App::Impl::onFrame() {
         // Only a confirmed file choice supersedes an in-flight seek.
         platform_->openEventPicker();
     };
-    if (!undecided_json.empty() && !ui_actions.cancel_event_load) {
+    if (event_load.pending() && !events.loading_index) {
+        ui_actions.cancel_event_load = [this]() {
+            requestEvents();
+            undecided_json.clear();
+        };
+    } else if (!undecided_json.empty()) {
         ui_actions.resolve_format = [this](std::string_view format, std::optional<double> scale) {
             if (format.empty()) {
                 undecided_json = {};
@@ -5040,19 +4815,7 @@ void App::Impl::onFrame() {
                 notifications.warning("The project changed. Review the files and save again.");
                 return;
             }
-#ifdef __EMSCRIPTEN__
-            try {
-                platform_->downloadArchive("project.nhproj", archive->serialize());
-            } catch (const std::exception &error) {
-                notifications.error(std::format("Could not download archive: {}", error.what()));
-            }
-#else
-            if (!archive->isBound()) {
-                platform_->saveArchivePicker();
-            } else if (archive->save()) {
-                notifications.info("Archive saved");
-            }
-#endif
+            storage_.saveArchive(*archive, *platform_, notifications);
         };
         RetainedModal modal;
         modal.event_files = archiveEventFiles(*archive);
@@ -5142,7 +4905,7 @@ void App::Impl::onFrame() {
         } else if (project_request == ProjectRequest::CreateArchive) {
             createArchiveFromScene();
         }
-        if (publication) {
+        if (publisher.draft) {
             drawPublishDialog(ui_actions);
         } else {
             renderActiveModal();
@@ -5260,38 +5023,6 @@ void App::Impl::onCleanup() {
     sg_shutdown();
 }
 
-#ifndef __EMSCRIPTEN__
-void App::startEventFile(std::optional<double> energy_scale) {
-    auto &app = *impl_;
-    const auto request = app.requestEvents();
-    app.ui_state.show_events = app.ui_state.focus_events = true;
-    app.event_load.start({.request = request,
-                          .input = std::filesystem::path{app.cfg.event_file},
-                          .options = app.eventOptions(app.configuredEventScale()),
-                          .index = app.cfg.event_index,
-                          .format = app.cfg.event_format,
-                          .energy_scale = energy_scale,
-                          .key = app.cfg.event_key});
-}
-
-void App::onEventPath(const std::filesystem::path &path) {
-    if (impl_->event_session.attached()) {
-        impl_->notifications.info("Stop the live event before opening a file.");
-        return;
-    }
-    impl_->requested_project_key.clear();
-    impl_->event_load.start({.request = impl_->requestEvents(),
-                             .input = path,
-                             .options = impl_->eventOptions(impl_->configuredEventScale()),
-                             .format = impl_->picker_format,
-                             .energy_scale = impl_->picker_energy_scale});
-}
-
-void App::onEventPickerError(std::string message) {
-    impl_->notifications.error(std::move(message));
-}
-#endif
-
 void App::onEventFile(std::uint32_t request_id, std::span<const std::byte> bytes) {
     impl_->readEvents(request_id, {reinterpret_cast<const char *>(bytes.data()), bytes.size()},
                       impl_->picker_format, impl_->picker_energy_scale);
@@ -5392,7 +5123,7 @@ void App::setScene(std::shared_ptr<const ir::render::Scene> scene) {
 
 void App::requestScreenshot(std::string path, PngExportSettings settings) {
     impl_->startup_screenshot_pending = true;
-    impl_->startup_screenshot_session_ = true;
+    impl_->window_customization.startup_screenshot = true;
     impl_->startup_screenshot_path = std::move(path);
     impl_->startup_screenshot_settings = settings;
 }
@@ -5417,20 +5148,15 @@ void App::Impl::onPlatformReady() {
     platform::webStartupStatus(archive_fetch_pending ? "Loading project" : "Preparing lighting");
 }
 
-std::unique_ptr<ProjectFs> App::Impl::emptyProject() { return platform::makeEmptyBag(); }
+void App::Impl::pollOpenFiles() {} // Browser picks and drops deliver bytes via callbacks.
 
-void App::Impl::bindPlatformActions(ui::UiActions &actions) {
-    actions.pick_publish_path = [this](ui::PublishPath) {
-        platform_->choosePublishFile(++publish_picker_request);
-    };
+void App::Impl::saveBeforeChange() {
+    // Leave the prompt open until the user confirms the download finished.
+    storage_.saveArchive(static_cast<ArchiveProjectFs &>(*project_), *platform_, notifications);
 }
 #else
-std::unique_ptr<ProjectFs> App::Impl::emptyProject() {
-    if (auto bag = NativeBagProjectFs::openSession(recovery_slot_, /*restore=*/false)) {
-        return bag;
-    }
-    notifications.warning("Loose files are temporary. Save an archive before quitting.");
-    return platform::makeEmptyBag();
+void App::Impl::saveBeforeChange() {
+    owner.saveActiveArchiveTo(static_cast<const ArchiveProjectFs &>(*project_).path());
 }
 
 void App::Impl::onPlatformReady() {
@@ -5444,14 +5170,14 @@ void App::Impl::onPlatformReady() {
         }
         break;
     case LaunchHooks::InitialProject::Empty:
-        recovery_slot_ = platform::nativeRecoverySlot();
+        storage_.enableRecovery();
         break;
     case LaunchHooks::InitialProject::OpenFiles:
-        recovery_slot_ = platform::nativeRecoverySlot();
-        pending_opens_.deferStartup(upload_target);
+        storage_.enableRecovery();
+        storage_.opens().deferStartup(upload_target);
         return;
     }
-    installProject(emptyProject(), false);
+    installProject(storage_.empty(notifications), false);
 }
 
 void App::Impl::pollOpenFiles() {
@@ -5460,7 +5186,7 @@ void App::Impl::pollOpenFiles() {
     if (pending_change_ || !active_modals.empty() || quit) {
         return;
     }
-    auto files = pending_opens_.next(launch);
+    auto files = storage_.opens().next(launch);
     if (files.empty()) {
         return;
     }
@@ -5470,40 +5196,39 @@ void App::Impl::pollOpenFiles() {
     } catch (const std::exception &error) {
         notifications.error(std::format("Could not open files: {}", error.what()));
     }
-    if (pending_opens_.needsEmptyProject(upload_target)) {
-        installProject(emptyProject(), false);
+    if (storage_.opens().needsEmptyProject(upload_target)) {
+        installProject(storage_.empty(notifications), false);
     }
 }
 
-void App::Impl::bindPlatformActions(ui::UiActions &actions) {
-    if (event_load.pending() && !events.loading_index) {
-        actions.cancel_event_load = [this]() {
-            requestEvents();
-            undecided_json.clear();
-        };
+void App::startEventFile(std::optional<double> energy_scale) {
+    auto &app = *impl_;
+    const auto request = app.requestEvents();
+    app.ui_state.show_events = app.ui_state.focus_events = true;
+    app.event_load.start({.request = request,
+                          .input = std::filesystem::path{app.cfg.event_file},
+                          .options = app.eventOptions(app.configuredEventScale()),
+                          .index = app.cfg.event_index,
+                          .format = app.cfg.event_format,
+                          .energy_scale = energy_scale,
+                          .key = app.cfg.event_key});
+}
+
+void App::onEventPath(const std::filesystem::path &path) {
+    if (impl_->event_session.attached()) {
+        impl_->notifications.info("Stop the live event before opening a file.");
+        return;
     }
-#ifdef NH_VIEWER_NATIVE_DIALOG
-    actions.pick_publish_path = [this](ui::PublishPath field) {
-        const auto request = ++publish_picker_request;
-        platform_->pickPublishPath(
-            field != ui::PublishPath::Recording,
-            [this, field, request](std::filesystem::path path) {
-                if (!publication || publication->busy || request != publish_picker_request) {
-                    return;
-                }
-                auto &draft = *publication;
-                auto &dest = field == ui::PublishPath::Recording ? draft.recording
-                             : field == ui::PublishPath::Runtime ? draft.runtime
-                                                                 : draft.destination;
-                const auto text = path.u8string();
-                dest.assign(text.begin(), text.end());
-                if (field == ui::PublishPath::Recording) {
-                    draft.recordingChanged();
-                }
-                draft.error.clear();
-            });
-    };
-#endif
+    impl_->requested_project_key.clear();
+    impl_->event_load.start({.request = impl_->requestEvents(),
+                             .input = path,
+                             .options = impl_->eventOptions(impl_->configuredEventScale()),
+                             .format = impl_->picker_format,
+                             .energy_scale = impl_->picker_energy_scale});
+}
+
+void App::onEventPickerError(std::string message) {
+    impl_->notifications.error(std::move(message));
 }
 
 void App::queueOpenFiles(std::vector<std::filesystem::path> files) {
@@ -5533,7 +5258,7 @@ void App::addProjectPaths(std::span<std::filesystem::path> paths) {
         std::vector<std::filesystem::path> companions(paths.begin() + 1, paths.end());
         impl_->requestProjectChange(ProjectChange::Replace, std::move(archive), false,
                                     [this, files = std::move(companions)]() mutable {
-                                        impl_->pending_opens_.afterInstall(std::move(files));
+                                        impl_->storage_.opens().afterInstall(std::move(files));
                                     });
         return;
     }
@@ -5550,22 +5275,32 @@ void App::addProjectPaths(std::span<std::filesystem::path> paths) {
 }
 
 bool App::restoreNativeProject() {
-    impl_->recovery_slot_ = platform::nativeRecoverySlot();
-    std::string warning;
-    auto bag = NativeBagProjectFs::openSession(impl_->recovery_slot_, /*restore=*/true, &warning);
+    ProjectManifest roots;
+    auto bag = impl_->storage_.restore(roots, impl_->notifications);
     if (!bag) {
-        if (!warning.empty()) {
-            impl_->notifications.warning(std::move(warning));
-        }
         return false;
     }
-    const auto roots = bag->roots();
     setProject(std::move(bag));
     if (!roots.config_key.empty() && !roots.geometry_key.empty()) {
         setRootKeys(roots.config_key, roots.geometry_key);
     }
     impl_->notifications.info("Restored loose files");
     return true;
+}
+
+void App::saveActiveArchiveTo(const std::filesystem::path &path, std::string_view error) {
+    auto &app = *impl_;
+    if (!error.empty()) {
+        app.notifications.error(std::format("Could not save archive: {}", error));
+    }
+    auto *replacement = app.pending_change_ ? &app.pending_change_->replacement : nullptr;
+    if (!app.storage_.saveTo(*app.project_, path, app.build_controller_.rootConfigKey(),
+                             app.build_controller_.rootGeometryKey(), replacement,
+                             app.notifications)) {
+        app.pending_change_.reset();
+    } else if (app.pending_change_) {
+        app.finishProjectChange();
+    }
 }
 #endif
 
@@ -5619,43 +5354,7 @@ void App::onArchiveFetchError(int status) {
     }
 }
 
-#ifdef __EMSCRIPTEN__
-bool App::onPublishFile(std::uint32_t request, std::string_view name, std::string_view error) {
-    auto &draft = impl_->publication;
-    if (!draft || draft->busy || request != impl_->publish_picker_request) {
-        return false;
-    }
-    draft->recording = error.empty() ? name : std::string_view{};
-    draft->recordingChanged();
-    draft->error = error;
-    return true;
-}
-
-void App::addPackageFile(const std::string &name, std::span<const std::byte> bytes) try {
-    if (impl_->web_package) {
-        impl_->web_package->add(name, bytes);
-    }
-} catch (const std::exception &error) {
-    impl_->publishFailed(error.what());
-}
-
-void App::finalizePackage(std::string_view error) try {
-    if (!impl_->web_package) {
-        return;
-    }
-    if (!error.empty()) {
-        impl_->publishFailed(error);
-        return;
-    }
-    auto zip = impl_->web_package->finish();
-    impl_->web_package.reset();
-    impl_->platform_->downloadArchive("nodehammer-package.zip", zip);
-    impl_->publication->finished = true;
-    impl_->notifications.info("Package download started. Unzip it onto any static host.");
-} catch (const std::exception &e) {
-    impl_->publishFailed(e.what());
-}
-#endif
+Publisher &App::publisher() { return impl_->publisher; }
 
 void App::onProjectBlobLoaded(std::span<const std::byte> bytes, bool success) {
     impl_->onProjectBlobLoaded(bytes, success);
@@ -5682,15 +5381,6 @@ void App::createArchiveFromScene() { impl_->createArchiveFromScene(); }
 void App::setCameraPose(const Camera &camera, bool animate) {
     impl_->setCameraPose(camera, animate);
 }
-
-#ifndef __EMSCRIPTEN__
-void App::saveActiveArchiveTo(const std::filesystem::path &path, std::string_view error) {
-    if (!error.empty()) {
-        impl_->notifications.error(std::format("Could not save archive: {}", error));
-    }
-    impl_->saveActiveArchiveTo(path);
-}
-#endif
 
 void App::savePersistentState() { impl_->savePersistentState(true); }
 
@@ -5742,7 +5432,6 @@ App *App::Handle::operator->() const noexcept { return slot().get(); }
 App &App::Handle::operator*() const noexcept { return *slot(); }
 
 int App::run() {
-#ifndef __EMSCRIPTEN__
     // Report explicit CLI errors here because the macOS event loop never
     // returns to its caller. A broken optional example leaves the detector usable.
     if (auto result = impl_->event_load.wait()) {
@@ -5764,7 +5453,6 @@ int App::run() {
                 [](const auto &) {}, std::move(result->data));
         }
     }
-#endif
     sapp_desc desc{};
     desc.user_data = impl_.get();
     desc.init_userdata_cb = &Impl::initCb;
@@ -5787,11 +5475,6 @@ int App::run() {
     desc.max_dropped_files = 8;
     desc.max_dropped_file_path_length = 1024;
     impl_->platform_->configureWindowDesc(desc, impl_->cfg, impl_->window_customization);
-#if defined(SOKOL_METAL)
-    if (impl_->startup_screenshot_pending) {
-        platform::watchScreenshotFrames();
-    }
-#endif
     // sapp_run on emscripten registers the main loop and returns (older
     // sokol versions did a stack-unwind, current ones don't). The Impl
     // outlives the unwind anyway because App lives in the static slot()

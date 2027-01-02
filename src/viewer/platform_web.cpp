@@ -9,6 +9,8 @@
 #include <viewer/event_source.hpp>
 #include <viewer/platform.hpp>
 #include <viewer/project_fs.hpp>
+#include <viewer/publisher.hpp>
+#include <viewer/web_touch_input.hpp>
 #include <viewer/zip_working_set.hpp>
 #include <web/publication.hpp>
 #include <web/runtime_locator.hpp>
@@ -764,6 +766,7 @@ struct Platform::Impl {
     WindowCustomizationRequest window_request;
     PlatformWindowState window_state;
     std::vector<PlatformGestureEvent> gesture_events;
+    WebTouchInput touch;
 };
 
 Platform::Platform(App &app) : impl_(std::make_unique<Impl>(app)) {}
@@ -796,11 +799,20 @@ void Platform::attachWindow(const WindowCustomizationRequest &request) {
 #endif
 }
 
-void Platform::handleWindowEvent(const sapp_event *ev) {
+bool Platform::handleWindowEvent(const sapp_event *ev, bool compact) {
     if (ev->type == SAPP_EVENTTYPE_FILES_DROPPED) {
         impl_->window_state.drag_hover.active = false;
     }
+    return impl_->touch.handle(*ev, compact);
 }
+
+TouchFrame Platform::takeTouchInput() {
+    return {impl_->touch.takeMotion(), impl_->touch.takeTap()};
+}
+
+bool Platform::touchNavigating() const { return impl_->touch.navigating(); }
+
+void Platform::cancelTouch() { impl_->touch.cancel(); }
 
 void Platform::beginFrameWindowSync() {
     impl_->window_state.prefers_compact_ui = nh_viewer_prefers_compact() != 0;
@@ -1143,7 +1155,7 @@ void nh_viewer_open_archive(const std::uint8_t *data, std::size_t size) {
 EMSCRIPTEN_KEEPALIVE
 int nh_viewer_publish_file(std::uint32_t request, const char *name, const char *error) {
     auto *app = nodehammer::viewer::App::instance();
-    return app && name && error && app->onPublishFile(request, name, error);
+    return app && name && error && app->publisher().onPublishFile(request, name, error);
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -1152,14 +1164,14 @@ void nh_viewer_publish_add_file(const char *name, const std::uint8_t *data, std:
     if (app == nullptr || name == nullptr) {
         return;
     }
-    app->addPackageFile(name, std::as_bytes(std::span{data, size}));
+    app->publisher().addPackageFile(name, std::as_bytes(std::span{data, size}));
 }
 
 EMSCRIPTEN_KEEPALIVE
 void nh_viewer_publish_finalize(const char *error) {
     auto *app = nodehammer::viewer::App::instance();
     if (app != nullptr) {
-        app->finalizePackage(error ? error : "");
+        app->publisher().finalizePackage(error ? error : "");
     }
 }
 

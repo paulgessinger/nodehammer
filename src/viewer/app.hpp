@@ -22,6 +22,7 @@ struct Scene;
 namespace nodehammer::viewer {
 
 class ProjectFs;
+class Publisher;
 struct EventSource;
 struct BrowserRecording;
 
@@ -145,13 +146,8 @@ class App {
     void openArchiveRemote(std::span<const std::byte> bytes, bool locked);
     void onArchiveFetchError(int status);
 
-#ifdef __EMSCRIPTEN__
-    /// Web callbacks for the Publish dialog. A chosen file remains in the
-    /// browser until the user explicitly submits the package.
-    bool onPublishFile(std::uint32_t request, std::string_view name, std::string_view error);
-    void addPackageFile(const std::string &name, std::span<const std::byte> bytes);
-    void finalizePackage(std::string_view error);
-#endif
+    /// Target for browser file-selection and package download callbacks.
+    [[nodiscard]] Publisher &publisher();
 
     /// Web persistence and tab-close hooks. Only application mode writes to IndexedDB.
     ///   - `restoreWebProjectFromIdb()` kicks the async cold-load at startup.

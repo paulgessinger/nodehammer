@@ -357,6 +357,8 @@ set(NH_APP_SOURCES
     src/viewer/event_track_path.cpp
     src/viewer/event_source.cpp
     src/viewer/event_session.cpp
+    src/viewer/event_load_job_common.cpp
+    $<IF:$<BOOL:${EMSCRIPTEN}>,src/viewer/event_load_job_web.cpp,src/viewer/event_load_job_native.cpp>
     src/viewer/outline_data.cpp
     src/viewer/event_outlines.cpp
     src/viewer/event_pick.cpp
@@ -527,7 +529,7 @@ if(NOT EMSCRIPTEN)
     )
     # The native event listener depends on the viewer mailbox, which lives
     # in the application archive, outside the installed headless library.
-    list(APPEND NH_APP_SOURCES src/web/event_server.cpp src/viewer/event_load_job_native.cpp)
+    list(APPEND NH_APP_SOURCES src/web/event_server.cpp)
     include(cmake/EventHttp.cmake)
     add_executable(nodehammer_event_producer examples/event_display/producer.cpp)
     add_executable(nodehammer_live_probe examples/event_display/live_probe/producer.cpp)

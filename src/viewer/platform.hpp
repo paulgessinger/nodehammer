@@ -1,5 +1,7 @@
 #pragma once
 
+#include <viewer/touch_navigation.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -62,6 +64,7 @@ struct WindowCustomizationRequest {
     bool hide_titlebar_chrome{false};
     bool track_drag_hover{true};
     bool track_platform_gestures{true};
+    bool startup_screenshot{false}; ///< One-shot capture for the entire window lifetime.
 };
 
 struct WindowChromeState {
@@ -101,6 +104,11 @@ struct PlatformGestureEvent {
     uint32_t modifiers{0};
 };
 
+struct TouchFrame {
+    TouchMotion motion;
+    std::optional<TouchTap> tap;
+};
+
 /// Platform surface owned by the App. Concrete pImpl: `struct Impl` is
 /// forward-declared here and defined differently in `platform_native.cpp`
 /// vs `platform_web.cpp` — exactly one TU is linked per executable, so
@@ -132,9 +140,14 @@ class Platform {
     /// created the OS window.
     void attachWindow(const WindowCustomizationRequest &request);
 
-    /// Let platform-specific code observe raw sokol events before the App
-    /// handles its portable state transitions.
-    void handleWindowEvent(const sapp_event *ev);
+    /// A consumed touch must not also reach ImGui as a mouse event.
+    [[nodiscard]] bool handleWindowEvent(const sapp_event *ev, bool compact);
+
+    /// Drain scene motion and taps once per frame. An active gesture can
+    /// interrupt a camera transition even before the first drag delta.
+    [[nodiscard]] TouchFrame takeTouchInput();
+    [[nodiscard]] bool touchNavigating() const;
+    void cancelTouch();
 
     /// Poll/synchronise any native state that is easiest to observe once
     /// per frame.
@@ -207,8 +220,8 @@ class Platform {
     [[nodiscard]] PublishedSite publishedSite() const;
     void choosePublishFile(std::uint32_t request);
     void clearPublishFile();
-    /// Stage the runtime and optional recording via App::addPackageFile and
-    /// App::finalizePackage. The recording can come from the site or a File.
+    /// Stage the runtime and optional recording via Publisher::addPackageFile
+    /// and Publisher::finalizePackage. The recording can come from the site or a File.
     void fetchRuntimeForPublish(bool include_recording, bool reuse_published);
 #endif
 

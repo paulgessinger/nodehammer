@@ -1,5 +1,5 @@
 #include <viewer/event_load_job.hpp>
-#include <viewer/project_recording.hpp>
+#include <viewer/native_job.hpp>
 
 #include <utility>
 
@@ -12,23 +12,13 @@ EventLoadResult load(EventLoadRequest job) {
     result.options = std::move(job.options);
     try {
         if (const auto *path = std::get_if<std::filesystem::path>(&job.input)) {
-            result.source =
-                openEventPath(*path, job.format, job.energy_scale, &result.undecided_json);
-        } else if (const auto *bytes = std::get_if<std::string>(&job.input)) {
-            result.source =
-                loadEvents(*bytes, job.format, job.energy_scale, &result.undecided_json);
-        } else if (auto *member = std::get_if<ByteBuffer>(&job.input)) {
-            result.source.recording =
-                std::make_shared<EventRecording>(projectRecording(std::move(*member)));
-        } else {
-            result.source = std::get<EventSource>(std::move(job.input));
+            job.input = openEventPath(*path, job.format, job.energy_scale, &result.undecided_json);
         }
-        if (!job.project_key.empty()) {
-            result.source.project_key = std::move(job.project_key);
-        }
-        result.index = result.source.find(job.key, job.index);
-        const auto scene =
-            job.decoded.valid() ? std::move(job.decoded) : result.source.read(result.index);
+        auto decoded = std::move(job.decoded);
+        auto opened = std::move(job).open(&result.undecided_json);
+        result.source = std::move(opened.source);
+        result.index = opened.index;
+        const auto scene = decoded.valid() ? std::move(decoded) : result.source.read(result.index);
         result.data = prepareEvent(scene, result.options);
     } catch (...) {
         result.error = std::current_exception();
@@ -38,40 +28,62 @@ EventLoadResult load(EventLoadRequest job) {
 
 } // namespace
 
-void EventLoadJob::start(EventLoadRequest job) {
-    if (busy()) {
-        waiting_ = std::move(job);
-        return;
+struct EventLoadJob::Impl {
+    NativeJob<EventLoadResult> worker;
+    std::optional<std::uint32_t> active;
+    std::optional<EventLoadRequest> waiting;
+    bool cancelled{};
+};
+
+EventLoadJob::EventLoadJob() : impl_(std::make_unique<Impl>()) {}
+EventLoadJob::~EventLoadJob() = default;
+
+bool EventLoadJob::needsWorkerSeek(const EventSource &source) const {
+    return source.recording != nullptr;
+}
+
+bool EventLoadJob::busy() const { return impl_->active.has_value(); }
+bool EventLoadJob::pending() const { return busy() && (!impl_->cancelled || impl_->waiting); }
+
+std::optional<OpenedEvent> EventLoadJob::start(EventLoadRequest job) {
+    // Neither the queued request nor the worker can borrow the caller's buffer.
+    if (const auto *bytes = std::get_if<std::string_view>(&job.input)) {
+        job.input = std::string{*bytes};
     }
-    active_ = job.request;
-    cancelled_ = false;
-    worker_.start([job = std::move(job)]() mutable { return load(std::move(job)); });
+    if (busy()) {
+        impl_->waiting = std::move(job);
+        return std::nullopt;
+    }
+    impl_->active = job.request;
+    impl_->cancelled = false;
+    impl_->worker.start([job = std::move(job)]() mutable { return load(std::move(job)); });
+    return std::nullopt;
 }
 
 void EventLoadJob::cancel() {
-    waiting_.reset();
-    cancelled_ = true;
+    impl_->waiting.reset();
+    impl_->cancelled = true;
 }
 
 std::optional<EventLoadResult> EventLoadJob::poll() {
-    if (!active_ || !worker_.poll()) {
+    if (!impl_->active || !impl_->worker.poll()) {
         return std::nullopt;
     }
     EventLoadResult result;
     try {
-        result = worker_.take();
+        result = impl_->worker.take();
     } catch (...) {
-        result.request = *active_;
+        result.request = *impl_->active;
         result.error = std::current_exception();
     }
-    active_.reset();
-    if (waiting_) {
-        auto next = std::move(*waiting_);
-        waiting_.reset();
+    impl_->active.reset();
+    if (impl_->waiting) {
+        auto next = std::move(*impl_->waiting);
+        impl_->waiting.reset();
         start(std::move(next));
         return std::nullopt;
     }
-    if (cancelled_) {
+    if (impl_->cancelled) {
         return std::nullopt;
     }
     return result;
@@ -79,7 +91,7 @@ std::optional<EventLoadResult> EventLoadJob::poll() {
 
 std::optional<EventLoadResult> EventLoadJob::wait() {
     while (busy()) {
-        worker_.wait();
+        impl_->worker.wait();
         if (auto result = poll()) {
             return result;
         }

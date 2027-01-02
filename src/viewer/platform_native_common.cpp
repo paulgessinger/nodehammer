@@ -37,6 +37,11 @@ std::filesystem::path persistentTextPath(const std::string &key) {
 
 } // namespace
 
+// Native trackpad gestures arrive separately through takeGestureEvents().
+TouchFrame Platform::takeTouchInput() { return {}; }
+bool Platform::touchNavigating() const { return false; }
+void Platform::cancelTouch() {}
+
 void openNativeFiles(App &app, std::span<std::filesystem::path> files) {
     // Folder drops replace the project and take priority over sibling files.
     for (const auto &path : files) {
