@@ -375,6 +375,7 @@ if(NOT EMSCRIPTEN AND NODEHAMMER_WITH_VIEWER)
         viewer/test_build_controller.cpp
         viewer/test_cloud_chamber.cpp
         viewer/test_launch_hooks.cpp
+        viewer/test_project_storage.cpp
         viewer/test_scene_build_job.cpp
         viewer/test_watched_filesystem_project_fs.cpp
     )

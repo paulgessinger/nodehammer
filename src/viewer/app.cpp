@@ -46,6 +46,7 @@
 #include <viewer/png_export.hpp>
 #include <viewer/project_change.hpp>
 #include <viewer/project_manifest.hpp>
+#include <viewer/project_storage.hpp>
 #include <viewer/publication.hpp>
 #include <viewer/publisher.hpp>
 #include <viewer/render_quality.hpp>
@@ -99,10 +100,6 @@ namespace nodehammer::viewer {
 namespace {
 
 enum class ScrollInputMode { Wheel, Trackpad };
-
-constexpr std::string_view kRootsOmittedWarning =
-    "Kept nodehammer.toml unchanged. You may need to select the config and geometry again "
-    "when reopening the archive.";
 
 struct RetainedModal {
     std::uint64_t id{0};
@@ -198,14 +195,9 @@ struct App::Impl {
         std::function<void()> after_install;
     };
     std::optional<PendingChange> pending_change_;
-#ifndef __EMSCRIPTEN__
-    std::filesystem::path recovery_slot_;
-    PendingOpens pending_opens_;
-    // Keep recovery and the lock through promotion to an unbound archive.
-    std::unique_ptr<ProjectFs> promoted_bag_;
-
+    ProjectStorage storage_;
     void pollOpenFiles();
-#endif
+    void saveBeforeChange();
     /// Platform impl: native vs web. Constructed by App's ctor body
     /// after this Impl is in place, so the impl can hold a back-pointer
     /// to the live App. State that would otherwise live in file-static
@@ -643,7 +635,6 @@ struct App::Impl {
     void promptProjectChange();
     void finishProjectChange();
     void closeProject();
-    std::unique_ptr<ProjectFs> emptyProject();
     void installProject(std::unique_ptr<ProjectFs> proj, bool locked);
     void applyProjectManifest();
     /// Apply the archive manifest's preconfig, then (web app mode) override with
@@ -670,7 +661,6 @@ struct App::Impl {
     void onProjectBlobLoaded(std::span<const std::byte> bytes, bool success);
     void onProjectBlobSaved(std::uint32_t request, bool success);
     void restoreWebProjectFromIdb();
-    void saveActiveArchiveTo(const std::filesystem::path &path);
     void enqueueModal(RetainedModal modal);
     void enqueueProjectDropModal(ProjectDropDecision decision, std::function<void()> on_confirm);
     void promptEventDrop();
@@ -856,12 +846,8 @@ void App::Impl::savePersistentState(bool force) {
         return;
     }
 
-#ifndef __EMSCRIPTEN__
-    if (auto *bag = dynamic_cast<NativeBagProjectFs *>(project_.get())) {
-        bag->rememberRoots(
-            {build_controller_.rootConfigKey(), build_controller_.rootGeometryKey()});
-    }
-#endif
+    storage_.rememberRoots(*project_, build_controller_.rootConfigKey(),
+                           build_controller_.rootGeometryKey());
     persistViewerConfigState(force);
 
     // Bench and headless screenshot modes intentionally override quality/view
@@ -3524,28 +3510,19 @@ void App::Impl::promptProjectChange() {
     modal.show_cancel = true;
     modal.on_confirm = [this]() { finishProjectChange(); };
     modal.on_cancel = [this]() { pending_change_.reset(); };
-    if (prompt == SavePrompt::Download) {
-        modal.message = "Download a copy before discarding this project. Check that the download "
-                        "finished, then choose Discard to continue.";
-        modal.first_label = "Download archive...";
-        modal.keep_after_first = true;
-        modal.on_first = [this]() {
-            try {
-                const auto &archive = static_cast<const ArchiveProjectFs &>(*project_);
-                platform_->downloadArchive("project.nhproj", archive.serialize());
-            } catch (const std::exception &error) {
-                notifications.error(std::format("Could not download archive: {}", error.what()));
-            }
-        };
-    } else if (prompt == SavePrompt::Save) {
-        modal.first_label = "Save";
-        modal.on_first = [this]() {
-            const auto &archive = static_cast<const ArchiveProjectFs &>(*project_);
-            saveActiveArchiveTo(archive.path());
-        };
-    } else {
+    if (prompt == SavePrompt::SaveAs) {
         modal.first_label = "Save archive as...";
         modal.on_first = [this]() { platform_->saveArchivePicker(); };
+    } else {
+        modal.first_label = "Save";
+        if (prompt == SavePrompt::Download) {
+            modal.message =
+                "Download a copy before discarding this project. Check that the download "
+                "finished, then choose Discard to continue.";
+            modal.first_label = "Download archive...";
+            modal.keep_after_first = true;
+        }
+        modal.on_first = [this]() { saveBeforeChange(); };
     }
     if (const auto *archive = dynamic_cast<const ArchiveProjectFs *>(project_.get())) {
         modal.event_files = archiveEventFiles(*archive);
@@ -3567,15 +3544,9 @@ void App::Impl::finishProjectChange() {
     }
     auto change = std::move(*pending_change_);
     pending_change_.reset();
-#ifndef __EMSCRIPTEN__
-    auto *bag =
-        dynamic_cast<NativeBagProjectFs *>(promoted_bag_ ? promoted_bag_.get() : project_.get());
-    if (bag && !bag->discardSession()) {
-        notifications.error("Could not clear the recovery session. The project is still open.");
+    if (!storage_.discard(*project_, notifications)) {
         return;
     }
-    promoted_bag_.reset();
-#endif
     switch (change.action) {
     case ProjectChange::Close:
         closeProject();
@@ -3611,7 +3582,7 @@ void App::Impl::closeProject() {
     const bool clear_slot = webAppModeProject() && web_persistence_.writable();
     project_.reset(); // release any old recovery lock before opening a fresh slot
     ++upload_target;
-    project_ = emptyProject();
+    project_ = storage_.empty(notifications);
     web_root_keys_applied_ = true;
     initial_generation_ = project_->generation();
     quality.background_override = startup_overrides.background;
@@ -4142,11 +4113,7 @@ void App::Impl::createArchiveFromScene() try {
     // Swap in a live, unbound archive seeded with the collected content, then
     // re-seed the same root keys so the identical scene rebuilds from the bundle.
     auto archive = std::make_unique<ArchiveProjectFs>(std::move(ws));
-#ifndef __EMSCRIPTEN__
-    if (auto *bag = dynamic_cast<NativeBagProjectFs *>(project_.get()); bag && bag->persistent()) {
-        promoted_bag_ = std::move(project_);
-    }
-#endif
+    storage_.promote(std::move(project_));
     project_ = std::move(archive);
     ++upload_target;
     project_->setLogSink(&notifications);
@@ -4168,76 +4135,6 @@ void App::Impl::createArchiveFromScene() try {
     notifications.info("Archive bundle created — drop files to add, then Save");
 } catch (const std::exception &error) {
     notifications.error(std::format("Could not create archive: {}", error.what()));
-}
-
-void App::Impl::saveActiveArchiveTo(const std::filesystem::path &path) {
-#ifndef __EMSCRIPTEN__
-    if (path.empty()) {
-        pending_change_.reset(); // picker cancelled or unavailable
-        return;
-    }
-    try {
-        auto *archive = dynamic_cast<ArchiveProjectFs *>(project_.get());
-        auto *bag = dynamic_cast<NativeBagProjectFs *>(promoted_bag_ ? promoted_bag_.get()
-                                                                     : project_.get());
-        if (bag && path.has_parent_path() &&
-            (std::filesystem::equivalent(path.parent_path(), bag->storageDir()) ||
-             (bag->persistent() &&
-              std::filesystem::equivalent(path.parent_path(), bag->storageDir().parent_path())))) {
-            notifications.error("Choose a save location outside the loose project storage.");
-            pending_change_.reset();
-            return;
-        }
-        bool roots_omitted = false;
-        std::optional<ArchiveProjectFs> exported;
-        if (!archive) {
-            // A loose project can be incomplete. Export it without promoting
-            // or changing the active project if the write fails.
-            auto ws = buildLooseArchive(*project_, build_controller_.rootConfigKey(),
-                                        build_controller_.rootGeometryKey(), &roots_omitted);
-            exported.emplace(std::move(ws));
-            exported->setLogSink(&notifications);
-            archive = &*exported;
-        }
-        if (!archive->saveTo(path)) {
-            pending_change_.reset();
-            return;
-        }
-        notifications.info("Saved archive to " + path.filename().string());
-        if (roots_omitted) {
-            notifications.warning(kRootsOmittedWarning);
-        }
-        if (pending_change_) {
-            // The incoming archive was read before we saved. Reopening the
-            // same file must present the saved contents, never its old bytes.
-            auto &next = pending_change_->replacement;
-            auto *incoming = dynamic_cast<ArchiveProjectFs *>(next.get());
-            std::error_code ec;
-            if (incoming && incoming->isBound() &&
-                std::filesystem::equivalent(incoming->path(), path, ec)) {
-                next = std::make_unique<ArchiveProjectFs>(path);
-                if (next->status() == ProjectFsStatus::Error) {
-                    next->setLogSink(&notifications);
-                    notifications.error("Could not reopen the saved archive");
-                    pending_change_.reset();
-                    return;
-                }
-            }
-            finishProjectChange();
-        } else if (promoted_bag_) {
-            if (static_cast<NativeBagProjectFs &>(*promoted_bag_).discardSession()) {
-                promoted_bag_.reset();
-            } else {
-                notifications.warning("Saved the archive but could not clear loose-file recovery");
-            }
-        }
-    } catch (const std::exception &error) {
-        notifications.error(std::format("Could not save archive: {}", error.what()));
-        pending_change_.reset();
-    }
-#else
-    (void)path;
-#endif
 }
 
 void App::Impl::enqueueProjectDropModal(ProjectDropDecision decision,
@@ -4384,9 +4281,7 @@ void App::Impl::onFrame() {
             selectEvent(*next, eventScale());
         }
     }
-#ifndef __EMSCRIPTEN__
     pollOpenFiles();
-#endif
     pollEventLoad();
     // Resolve idle-mode once per frame: shouldThrottleIdle reads
     // event-loop state (input timestamp, focus, drag hover) that
@@ -4920,19 +4815,7 @@ void App::Impl::onFrame() {
                 notifications.warning("The project changed. Review the files and save again.");
                 return;
             }
-#ifdef __EMSCRIPTEN__
-            try {
-                platform_->downloadArchive("project.nhproj", archive->serialize());
-            } catch (const std::exception &error) {
-                notifications.error(std::format("Could not download archive: {}", error.what()));
-            }
-#else
-            if (!archive->isBound()) {
-                platform_->saveArchivePicker();
-            } else if (archive->save()) {
-                notifications.info("Archive saved");
-            }
-#endif
+            storage_.saveArchive(*archive, *platform_, notifications);
         };
         RetainedModal modal;
         modal.event_files = archiveEventFiles(*archive);
@@ -5265,15 +5148,15 @@ void App::Impl::onPlatformReady() {
     platform::webStartupStatus(archive_fetch_pending ? "Loading project" : "Preparing lighting");
 }
 
-std::unique_ptr<ProjectFs> App::Impl::emptyProject() { return platform::makeEmptyBag(); }
+void App::Impl::pollOpenFiles() {} // Browser picks and drops deliver bytes via callbacks.
 
+void App::Impl::saveBeforeChange() {
+    // Leave the prompt open until the user confirms the download finished.
+    storage_.saveArchive(static_cast<ArchiveProjectFs &>(*project_), *platform_, notifications);
+}
 #else
-std::unique_ptr<ProjectFs> App::Impl::emptyProject() {
-    if (auto bag = NativeBagProjectFs::openSession(recovery_slot_, /*restore=*/false)) {
-        return bag;
-    }
-    notifications.warning("Loose files are temporary. Save an archive before quitting.");
-    return platform::makeEmptyBag();
+void App::Impl::saveBeforeChange() {
+    owner.saveActiveArchiveTo(static_cast<const ArchiveProjectFs &>(*project_).path());
 }
 
 void App::Impl::onPlatformReady() {
@@ -5287,14 +5170,14 @@ void App::Impl::onPlatformReady() {
         }
         break;
     case LaunchHooks::InitialProject::Empty:
-        recovery_slot_ = platform::nativeRecoverySlot();
+        storage_.enableRecovery();
         break;
     case LaunchHooks::InitialProject::OpenFiles:
-        recovery_slot_ = platform::nativeRecoverySlot();
-        pending_opens_.deferStartup(upload_target);
+        storage_.enableRecovery();
+        storage_.opens().deferStartup(upload_target);
         return;
     }
-    installProject(emptyProject(), false);
+    installProject(storage_.empty(notifications), false);
 }
 
 void App::Impl::pollOpenFiles() {
@@ -5303,7 +5186,7 @@ void App::Impl::pollOpenFiles() {
     if (pending_change_ || !active_modals.empty() || quit) {
         return;
     }
-    auto files = pending_opens_.next(launch);
+    auto files = storage_.opens().next(launch);
     if (files.empty()) {
         return;
     }
@@ -5313,8 +5196,8 @@ void App::Impl::pollOpenFiles() {
     } catch (const std::exception &error) {
         notifications.error(std::format("Could not open files: {}", error.what()));
     }
-    if (pending_opens_.needsEmptyProject(upload_target)) {
-        installProject(emptyProject(), false);
+    if (storage_.opens().needsEmptyProject(upload_target)) {
+        installProject(storage_.empty(notifications), false);
     }
 }
 
@@ -5375,7 +5258,7 @@ void App::addProjectPaths(std::span<std::filesystem::path> paths) {
         std::vector<std::filesystem::path> companions(paths.begin() + 1, paths.end());
         impl_->requestProjectChange(ProjectChange::Replace, std::move(archive), false,
                                     [this, files = std::move(companions)]() mutable {
-                                        impl_->pending_opens_.afterInstall(std::move(files));
+                                        impl_->storage_.opens().afterInstall(std::move(files));
                                     });
         return;
     }
@@ -5392,22 +5275,32 @@ void App::addProjectPaths(std::span<std::filesystem::path> paths) {
 }
 
 bool App::restoreNativeProject() {
-    impl_->recovery_slot_ = platform::nativeRecoverySlot();
-    std::string warning;
-    auto bag = NativeBagProjectFs::openSession(impl_->recovery_slot_, /*restore=*/true, &warning);
+    ProjectManifest roots;
+    auto bag = impl_->storage_.restore(roots, impl_->notifications);
     if (!bag) {
-        if (!warning.empty()) {
-            impl_->notifications.warning(std::move(warning));
-        }
         return false;
     }
-    const auto roots = bag->roots();
     setProject(std::move(bag));
     if (!roots.config_key.empty() && !roots.geometry_key.empty()) {
         setRootKeys(roots.config_key, roots.geometry_key);
     }
     impl_->notifications.info("Restored loose files");
     return true;
+}
+
+void App::saveActiveArchiveTo(const std::filesystem::path &path, std::string_view error) {
+    auto &app = *impl_;
+    if (!error.empty()) {
+        app.notifications.error(std::format("Could not save archive: {}", error));
+    }
+    auto *replacement = app.pending_change_ ? &app.pending_change_->replacement : nullptr;
+    if (!app.storage_.saveTo(*app.project_, path, app.build_controller_.rootConfigKey(),
+                             app.build_controller_.rootGeometryKey(), replacement,
+                             app.notifications)) {
+        app.pending_change_.reset();
+    } else if (app.pending_change_) {
+        app.finishProjectChange();
+    }
 }
 #endif
 
@@ -5488,15 +5381,6 @@ void App::createArchiveFromScene() { impl_->createArchiveFromScene(); }
 void App::setCameraPose(const Camera &camera, bool animate) {
     impl_->setCameraPose(camera, animate);
 }
-
-#ifndef __EMSCRIPTEN__
-void App::saveActiveArchiveTo(const std::filesystem::path &path, std::string_view error) {
-    if (!error.empty()) {
-        impl_->notifications.error(std::format("Could not save archive: {}", error));
-    }
-    impl_->saveActiveArchiveTo(path);
-}
-#endif
 
 void App::savePersistentState() { impl_->savePersistentState(true); }
 
