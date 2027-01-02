@@ -1,18 +1,16 @@
 #pragma once
 
 #include <viewer/archive_project_fs.hpp>
-#include <viewer/event_file.hpp>
+#include <viewer/launch_hooks.hpp>
 #include <viewer/web_project_persistence.hpp>
 #ifndef __EMSCRIPTEN__
 #include <viewer/bag_project_fs.hpp>
 #include <viewer/native_bag_project_fs.hpp>
 #endif
 
-#include <algorithm>
 #include <cstdint>
-#include <filesystem>
+#include <deque>
 #include <optional>
-#include <span>
 #include <utility>
 
 namespace nodehammer::viewer {
@@ -20,24 +18,30 @@ namespace nodehammer::viewer {
 enum class ProjectChange { Close, Replace, Quit };
 enum class SavePrompt { None, Save, SaveAs, Download };
 
-/// An explicit archive can replace the startup bag without touching recovery.
-/// If that first Open batch fails, the bag still needs normal loose-file setup.
-class DesktopProjectLaunch {
+/// File pickers and drops can replace a project even without a desktop
+/// launcher. Finish that batch before accepting the next OS Open event.
+class PendingOpens {
   public:
-    bool deferForArchive(std::span<const std::filesystem::path> files, std::uint32_t project_id) {
-        if (std::ranges::any_of(files, [](const auto &path) {
-                return isProjectArchive(path.filename().string());
-            })) {
-            startup_project_ = project_id;
+    void deferStartup(std::uint32_t project_id) { startup_project_ = project_id; }
+
+    void afterInstall(LaunchHooks::Files files) { companions_.push_front(std::move(files)); }
+
+    LaunchHooks::Files next(const LaunchHooks &launch) {
+        if (companions_.empty()) {
+            return launch.poll_files ? launch.poll_files() : LaunchHooks::Files{};
         }
-        return startup_project_.has_value();
+        auto files = std::move(companions_.front());
+        companions_.pop_front();
+        return files;
     }
 
+    /// Only a rejected initial Open leaves the temporary startup bag in place.
     bool needsEmptyProject(std::uint32_t project_id) {
         return std::exchange(startup_project_, std::nullopt) == project_id;
     }
 
   private:
+    std::deque<LaunchHooks::Files> companions_;
     std::optional<std::uint32_t> startup_project_;
 };
 

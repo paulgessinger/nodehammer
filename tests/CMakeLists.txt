@@ -366,11 +366,13 @@ if(NOT EMSCRIPTEN)
     target_sources(nodehammer_tests PRIVATE project/test_pack.cpp)
 endif()
 
-# WatchedFilesystemProjectFs and the native SceneBuildJob need the native viewer.
+# WatchedFilesystemProjectFs, SceneBuildJob and the desktop launcher need the native viewer.
 if(NOT EMSCRIPTEN AND NODEHAMMER_WITH_VIEWER)
     target_sources(nodehammer_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/desktop/launch.cpp
         viewer/test_build_controller.cpp
         viewer/test_cloud_chamber.cpp
+        viewer/test_launch_hooks.cpp
         viewer/test_scene_build_job.cpp
         viewer/test_watched_filesystem_project_fs.cpp
     )
